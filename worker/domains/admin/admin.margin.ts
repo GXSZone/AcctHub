@@ -1,10 +1,9 @@
 import { roundUpCurrency as roundUp2 } from '@shared/domain/money';
-import { asc, desc, eq } from 'drizzle-orm';
-import { agentTiers, products } from '../../db/schema/index';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
 import { safeJsonParse } from '../../infra/http';
+import { getLowestMainAgentTierRepo, listActiveMainProductsForMarginRepo } from './admin.catalog.repo';
 
 export interface MarginLossItem {
   product_id?: number;
@@ -21,15 +20,7 @@ export interface MarginLossItem {
 
 /** 读取主站最低代理拿货折率等级（100% Drizzle ORM） */
 async function getLowestAgentTier(env: Env): Promise<{ name: string; discount_rate: number } | null> {
-  const rows = await createDb(env.DB)
-    .select({ name: agentTiers.name, discountRate: agentTiers.discountRate })
-    .from(agentTiers)
-    .where(eq(agentTiers.ownerAgentId, 0))
-    .orderBy(asc(agentTiers.discountRate), desc(agentTiers.levelRank))
-    .limit(1);
-  const row = rows[0];
-  if (!row) return null;
-  return { name: String(row.name), discount_rate: Number(row.discountRate) };
+  return getLowestMainAgentTierRepo(createDb(env.DB));
 }
 
 /** 校验商品售价及各规格价格在最低代理折扣下是否跌破成本价 */
@@ -90,24 +81,13 @@ export async function checkProductLossAgainstTiers(
   return { lowestTier, losses };
 }
 
-/** 校验调整某主站代理等级折扣后，全站在售商品是否存在倒贴亏损项 */
+/** 校验调整某主站代理等级折扣后，主站全部在售商品是否存在倒贴亏损项（严格隔离分站私有商品） */
 export async function checkTierDiscountAgainstProducts(
   env: Env,
   tierName: string,
   discountRate: number
 ): Promise<{ losses: MarginLossItem[]; safe_min_discount: number }> {
-  const prods = await createDb(env.DB)
-    .select({
-      id: products.id,
-      title: products.title,
-      basePrice: products.basePrice,
-      costPrice: products.costPrice,
-      upstreamCost: products.upstreamCost,
-      specsJson: products.specsJson,
-    })
-    .from(products)
-    .where(eq(products.isActive, 1))
-    .orderBy(asc(products.id));
+  const prods = await listActiveMainProductsForMarginRepo(createDb(env.DB));
 
   const losses: MarginLossItem[] = [];
   let maxCostRatio = 0;

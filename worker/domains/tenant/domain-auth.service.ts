@@ -9,6 +9,7 @@ import {
 } from '../../infra/cloudflare-saas';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { isRedirectStatus } from '../../infra/http';
 import type { ActiveAgentContext } from '../agent/agent.guard';
 import {
   countAgentCustomDomainsRepo,
@@ -38,9 +39,13 @@ async function checkTxtOwnershipViaDoh(hostname: string, expectedToken: string):
     const queryHost = `_accthub-verify.${hostname}`;
     const res = await fetch(
       `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(queryHost)}&type=TXT`,
-      { headers: { Accept: 'application/dns-json' } }
+      {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: 'application/dns-json' },
+      }
     );
-    if (!res.ok) return false;
+    if (isRedirectStatus(res.status) || !res.ok) return false;
     const data = (await res.json()) as { Answer?: Array<{ data?: string }> };
     const answers = data.Answer ?? [];
     return answers.some(
@@ -61,9 +66,13 @@ async function checkCnameTargetViaDoh(hostname: string, expectedTarget: string):
   try {
     const res = await fetch(
       `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=CNAME`,
-      { headers: { Accept: 'application/dns-json' } }
+      {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: 'application/dns-json' },
+      }
     );
-    if (!res.ok) return false;
+    if (isRedirectStatus(res.status) || !res.ok) return false;
     const data = (await res.json()) as { Answer?: Array<{ data?: string }> };
     const answers = data.Answer ?? [];
     return answers.some(

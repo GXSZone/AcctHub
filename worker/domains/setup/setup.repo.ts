@@ -1,5 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+import { and, eq, notExists, sql } from 'drizzle-orm';
 import { adminAuditLogs, paymentPlugins, siteSettings, users } from '../../db/schema/core';
 import type { AppDatabase } from '../../infra/db';
 
@@ -118,51 +117,164 @@ export async function commitSystemSetupRepo(
   }
 ): Promise<SetupAdmin | null> {
   const { email, passwordHash } = input;
-  const pending = sql`NOT EXISTS (SELECT 1 FROM ${siteSettings} WHERE key = 'system_initialized' AND value = '1')`;
-  const eligibleAdmin = sql`FROM ${users}
-    WHERE site_agent_id = 0 AND role = 'admin' AND email = ${email} AND password_hash = ${passwordHash}
-    AND (SELECT count(*) FROM ${users} WHERE site_agent_id = 0 AND role = 'admin') = 1 AND ${pending}`;
-  const settings = [
+  const pendingCond = notExists(
+    db
+      .select({ key: siteSettings.key })
+      .from(siteSettings)
+      .where(and(eq(siteSettings.key, 'system_initialized'), eq(siteSettings.value, '1')))
+  );
+  const existingAdminCond = and(eq(users.siteAgentId, 0), eq(users.role, 'admin'));
+  const eligibleAdminCond = and(
+    eq(users.siteAgentId, 0),
+    eq(users.role, 'admin'),
+    eq(users.email, email),
+    eq(users.passwordHash, passwordHash),
+    sql`(SELECT count(*) FROM ${users} WHERE site_agent_id = 0 AND role = 'admin') = 1`,
+    pendingCond
+  );
+
+  const settingsEntries: Array<[string, string]> = [
     ['brand_name', input.brandName],
     ['brand_tagline', input.brandTagline],
     ['brand_tagline_en', input.brandTagline],
     ['announcement_banner', '欢迎光临 · 极速自动交付平台已就绪'],
     ['announcement_banner_en', 'Welcome · Automated digital fulfillment storefront is ready.'],
   ];
-  const updateExisting = input.resume
-    ? sql`DO NOTHING`
-    : sql`DO UPDATE SET value = excluded.value, updated_at = datetime('now')`;
-  const statements = [
-    sql`INSERT INTO ${users} (site_agent_id, email, display_name, password_hash, role)
-      SELECT 0, ${email}, ${input.displayName}, ${passwordHash}, 'admin'
-      WHERE ${input.resume ? 0 : 1} AND ${pending}
-      AND NOT EXISTS (SELECT 1 FROM ${users} WHERE site_agent_id = 0 AND role = 'admin')`,
-    sql`SELECT id, email, display_name, balance, total_recharged ${eligibleAdmin}`,
-    ...settings.map(
-      ([key, value]) => sql`INSERT INTO ${siteSettings} (key, value)
-      SELECT ${key}, ${value} ${eligibleAdmin} ON CONFLICT(key) ${updateExisting}`
-    ),
-    ...productionPlugins.map(
-      (plugin) => sql`INSERT INTO ${paymentPlugins} (id, name, description, enabled, config_json)
-      SELECT ${plugin.id}, ${plugin.name}, ${plugin.description}, ${plugin.enabled}, ${plugin.configJson}
-      ${eligibleAdmin} ON CONFLICT(id) DO NOTHING`
-    ),
-    sql`INSERT INTO ${adminAuditLogs}
-      (actor_user_id, actor_email, actor_role, action, target_type, target_id, summary, after_json, ip, user_agent)
-      SELECT id, substr(email, 1, 120), 'admin', 'setup.initialize', 'system', CAST(id AS TEXT),
-      ${`完成系统冷启动初始化（品牌：${input.brandName}）`},
-      ${JSON.stringify({ admin_email: email, brand_name: input.brandName })},
-      ${input.ip.slice(0, 64)}, ${input.userAgent.slice(0, 200)} ${eligibleAdmin}`,
-    sql`INSERT INTO ${siteSettings} (key, value)
-      SELECT 'system_initialized', '1' ${eligibleAdmin}
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
-  ];
-  // Drizzle D1 的 batch 无法绑定 raw 查询参数。用其 SQLite 方言生成参数化语句，再提交原子批次。
-  const dialect = new SQLiteSyncDialect();
-  const batch = statements.map((statement) => {
-    const query = dialect.sqlToQuery(statement);
-    return db.$client.prepare(query.sql).bind(...query.params);
+
+  // 第一步：非续办模式且尚无管理员时条件插入超级管理员账号（纯 Drizzle INSERT...SELECT，id 传 NULL 触发自增）
+  const insertAdminStmt = db.insert(users).select(
+    db
+      .select({
+        id: sql<number>`NULL`.as('id'),
+        siteAgentId: sql<number>`0`.as('site_agent_id'),
+        email: sql<string>`${email}`.as('email'),
+        displayName: sql<string>`${input.displayName}`.as('display_name'),
+        passwordHash: sql<string>`${passwordHash}`.as('password_hash'),
+        sessionVersion: sql<number>`0`.as('session_version'),
+        role: sql<string>`'admin'`.as('role'),
+        balance: sql<number>`0`.as('balance'),
+        totalRecharged: sql<number>`0`.as('total_recharged'),
+        referralCode: sql<string | null>`NULL`.as('referral_code'),
+        referredByUserId: sql<number | null>`NULL`.as('referred_by_user_id'),
+        promoBalance: sql<number>`0`.as('promo_balance'),
+        createdAt: sql<string>`datetime('now')`.as('created_at'),
+        status: sql<string>`'active'`.as('status'),
+        statusNote: sql<string>`''`.as('status_note'),
+        totpSecretEnc: sql<string>`''`.as('totp_secret_enc'),
+        totpEnabled: sql<number>`0`.as('totp_enabled'),
+      })
+      .from(sql`(SELECT 1)`)
+      .where(
+        and(
+          sql`${input.resume ? 0 : 1}`,
+          pendingCond,
+          notExists(db.select({ id: users.id }).from(users).where(existingAdminCond))
+        )
+      )
+  );
+
+  // 第二步：在同一 D1 批次内复验并读取唯一合法管理员行
+  const selectAdminStmt = db
+    .select({
+      id: users.id,
+      email: users.email,
+      display_name: users.displayName,
+      balance: users.balance,
+      total_recharged: users.totalRecharged,
+    })
+    .from(users)
+    .where(eligibleAdminCond);
+
+  // 第三步：写入品牌与公告初始配置（续办模式下不覆盖管理员已修改的值）
+  const settingsStmts = settingsEntries.map(([key, value]) => {
+    const baseInsert = db.insert(siteSettings).select(
+      db
+        .select({
+          key: sql<string>`${key}`.as('key'),
+          value: sql<string>`${value}`.as('value'),
+          updatedAt: sql<string>`datetime('now')`.as('updated_at'),
+        })
+        .from(users)
+        .where(eligibleAdminCond)
+    );
+    return input.resume
+      ? baseInsert.onConflictDoNothing({ target: siteSettings.key })
+      : baseInsert.onConflictDoUpdate({
+          target: siteSettings.key,
+          set: { value: sql`excluded.value`, updatedAt: sql`datetime('now')` },
+        });
   });
-  const [, result] = await db.$client.batch<SetupAdmin>(batch);
-  return result.results[0] ?? null;
+
+  // 第四步：初始化生产支付通道插件
+  const pluginStmts = productionPlugins.map((plugin) =>
+    db
+      .insert(paymentPlugins)
+      .select(
+        db
+          .select({
+            id: sql<string>`${plugin.id}`.as('id'),
+            name: sql<string>`${plugin.name}`.as('name'),
+            description: sql<string>`${plugin.description}`.as('description'),
+            enabled: sql<number>`${plugin.enabled}`.as('enabled'),
+            configJson: sql<string>`${plugin.configJson}`.as('config_json'),
+            updatedAt: sql<string>`datetime('now')`.as('updated_at'),
+          })
+          .from(users)
+          .where(eligibleAdminCond)
+      )
+      .onConflictDoNothing({ target: paymentPlugins.id })
+  );
+
+  // 第五步：写入系统初始化审计日志
+  const auditStmt = db.insert(adminAuditLogs).select(
+    db
+      .select({
+        id: sql<number>`NULL`.as('id'),
+        actorUserId: users.id,
+        actorEmail: sql<string>`substr(${users.email}, 1, 120)`.as('actor_email'),
+        actorRole: sql<string>`'admin'`.as('actor_role'),
+        action: sql<string>`'setup.initialize'`.as('action'),
+        targetType: sql<string>`'system'`.as('target_type'),
+        targetId: sql<string>`CAST(${users.id} AS TEXT)`.as('target_id'),
+        summary: sql<string>`${`完成系统冷启动初始化（品牌：${input.brandName}）`}`.as('summary'),
+        beforeJson: sql<string>`'{}'`.as('before_json'),
+        afterJson: sql<string>`${JSON.stringify({ admin_email: email, brand_name: input.brandName })}`.as(
+          'after_json'
+        ),
+        ip: sql<string>`${input.ip.slice(0, 64)}`.as('ip'),
+        userAgent: sql<string>`${input.userAgent.slice(0, 200)}`.as('user_agent'),
+        requestId: sql<string>`''`.as('request_id'),
+        createdAt: sql<string>`datetime('now')`.as('created_at'),
+      })
+      .from(users)
+      .where(eligibleAdminCond)
+  );
+
+  // 第六步：标记系统已完成初始化
+  const initializedStmt = db
+    .insert(siteSettings)
+    .select(
+      db
+        .select({
+          key: sql<string>`'system_initialized'`.as('key'),
+          value: sql<string>`'1'`.as('value'),
+          updatedAt: sql<string>`datetime('now')`.as('updated_at'),
+        })
+        .from(users)
+        .where(eligibleAdminCond)
+    )
+    .onConflictDoUpdate({
+      target: siteSettings.key,
+      set: { value: sql`excluded.value`, updatedAt: sql`datetime('now')` },
+    });
+
+  const [, adminRows] = await db.batch([
+    insertAdminStmt,
+    selectAdminStmt,
+    ...settingsStmts,
+    ...pluginStmts,
+    auditStmt,
+    initializedStmt,
+  ]);
+  return adminRows[0] ?? null;
 }

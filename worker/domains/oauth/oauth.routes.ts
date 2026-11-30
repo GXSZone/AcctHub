@@ -5,8 +5,9 @@ import {
   oauthStartInputSchema,
 } from '@shared/index';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import type { AppBindings } from '../../env';
-import { parseJsonBody } from '../../middleware/validate.middleware';
+import { parseJsonBody, parseRouteParams } from '../../middleware/validate.middleware';
 import {
   exchangeOAuthTicket,
   getSiteOAuthConfig,
@@ -59,8 +60,10 @@ oauthPublicRoutes.get('/bindings', async (c) =>
   c.json(await listMyOAuthBindings(c.env, c.req.raw, c.get('tenant')))
 );
 
+const oauthProviderParamSchema = z.object({ provider: oauthProviderSchema });
+
 oauthPublicRoutes.delete('/bindings/:provider', async (c) => {
-  const provider = oauthProviderSchema.parse(c.req.param('provider'));
+  const { provider } = parseRouteParams(c, oauthProviderParamSchema);
   return c.json(await unbindMyOAuthIdentity(c.env, c.req.raw, c.get('tenant'), provider));
 });
 
@@ -71,14 +74,5 @@ oauthAdminRoutes.get('/config', async (c) => {
 
 oauthAdminRoutes.put('/config', async (c) => {
   const body = await parseJsonBody(c, adminOAuthConfigUpdateSchema);
-  const adminUser = c.get('user');
-  return c.json(
-    await updateSiteOAuthConfig(c.env, 0, body, {
-      actorUserId: adminUser?.id ?? 0,
-      actorEmail: adminUser?.email ?? 'admin',
-      actorRole: adminUser?.role ?? 'admin',
-      ip: c.req.header('CF-Connecting-IP') || '',
-      userAgent: c.req.header('User-Agent') || '',
-    })
-  );
+  return c.json(await updateSiteOAuthConfig(c.env, 0, body));
 });

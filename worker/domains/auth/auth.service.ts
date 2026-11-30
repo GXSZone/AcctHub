@@ -279,15 +279,24 @@ export async function registerUser(env: Env, req: Request, tenant: TenantContext
 
   const passwordHash = await hashPassword(input.password);
   const referredByUserId = await resolveReferrerUserIdOnRegister(db, input.referral_code, currentSiteAgentId);
-  const userId = await createUserRecord(db, {
-    siteAgentId: currentSiteAgentId,
-    email,
-    displayName,
-    passwordHash,
-    role: 'user',
-    balance: welcomeBonus,
-    referredByUserId,
-  });
+  let userId: number;
+  try {
+    userId = await createUserRecord(db, {
+      siteAgentId: currentSiteAgentId,
+      email,
+      displayName,
+      passwordHash,
+      role: 'user',
+      balance: welcomeBonus,
+      referredByUserId,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      throw Errors.conflict('该邮箱已在本站注册，请直接登录');
+    }
+    throw err;
+  }
   const referralCode = await issueReferralCodeIfEnabledForSite(db, userId, currentSiteAgentId);
 
   const token = await issueAuthSession(db, env, {
@@ -331,6 +340,8 @@ export async function registerUser(env: Env, req: Request, tenant: TenantContext
   };
 }
 
+const DUMMY_PBKDF2_HASH = 'AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
 /** 会员/店主登录业务编排（禁止总控 admin 从代理分站登录以防反溯源） */
 export async function loginUser(env: Env, req: Request, tenant: TenantContext, input: LoginInput) {
   const tsCheck = await verifyTurnstileIfConfigured(
@@ -350,7 +361,12 @@ export async function loginUser(env: Env, req: Request, tenant: TenantContext, i
     userRow = await findUserByIdAndEmail(db, tenant.ownerUserId, email);
   }
 
-  if (!userRow || !(await verifyPassword(input.password, userRow.passwordHash))) {
+  // 用户不存在时执行等开销虚拟 PBKDF2 计算，防止时序侧信道枚举邮箱
+  if (!userRow) {
+    await verifyPassword(input.password, DUMMY_PBKDF2_HASH);
+    throw Errors.unauthorized('邮箱或密码不正确');
+  }
+  if (!(await verifyPassword(input.password, userRow.passwordHash))) {
     throw Errors.unauthorized('邮箱或密码不正确');
   }
   if (

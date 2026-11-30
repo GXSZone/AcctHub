@@ -92,7 +92,7 @@ export async function importInventoryCredentials(
         fingerprint: await keyedDataDigest(
           env,
           'inventory-raw',
-          JSON.stringify([productId, item.plaintext, Date.now(), idx, Math.random()])
+          JSON.stringify([productId, item.plaintext, Date.now(), idx, crypto.randomUUID()])
         ),
         content: await encryptSecret(env, item.plaintext, INVENTORY_CREDENTIAL_SCOPE),
         publicLabel: item.publicLabel,

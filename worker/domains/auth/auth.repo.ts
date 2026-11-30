@@ -1,12 +1,16 @@
 import { discountDisplay } from '@shared/domain/money';
-import { and, asc, desc, eq, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, lte, sql } from 'drizzle-orm';
 import {
   type AgentRow,
   type AgentTierRow,
   agents,
   agentTiers,
+  passwordResetCodes,
+  siteSettings,
+  tenantSsoTickets,
   type UserRow,
   userLoginLogs,
+  userSessions,
   users,
   walletTransactions,
 } from '../../db/schema/index';
@@ -377,4 +381,235 @@ export async function isEmailBlacklisted(db: AppDatabase, email: string): Promis
     .where(and(eq(sql`lower(${users.email})`, normalized), eq(users.status, 'blacklisted')))
     .limit(1);
   return rows.length > 0;
+}
+
+// =========================================================================
+// 管理员 2FA、密码重置、跨站 SSO 票据与会话管理（从 Service 下沉至 Repo）
+// =========================================================================
+
+export async function findAdminTotpStateByUserIdRepo(db: AppDatabase, userId: number) {
+  const [row] = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      totpEnabled: users.totpEnabled,
+      totpSecretEnc: users.totpSecretEnc,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function enableAdminTotpRepo(
+  db: AppDatabase,
+  userId: number,
+  encryptedSecret: string
+): Promise<boolean> {
+  const updated = await db
+    .update(users)
+    .set({ totpSecretEnc: encryptedSecret, totpEnabled: 1 })
+    .where(and(eq(users.id, userId), eq(users.totpEnabled, 0)))
+    .returning({ id: users.id });
+  return updated.length === 1;
+}
+
+export async function disableAdminTotpRepo(db: AppDatabase, userId: number): Promise<void> {
+  const stepKey = `admin_totp_last_step:${userId}`;
+  await db.batch([
+    db.update(users).set({ totpSecretEnc: '', totpEnabled: 0 }).where(eq(users.id, userId)),
+    db.delete(siteSettings).where(eq(siteSettings.key, stepKey)),
+  ]);
+}
+
+/** 原子声明单调递增的 TOTP 时间步长，阻止同一验证码在 90 秒窗口内重复登录 */
+export async function claimTotpStepIfFreshRepo(
+  db: AppDatabase,
+  userId: number,
+  step: number
+): Promise<boolean> {
+  const stepKey = `admin_totp_last_step:${userId}`;
+  await db
+    .insert(siteSettings)
+    .values({ key: stepKey, value: '-1' })
+    .onConflictDoNothing({ target: siteSettings.key });
+
+  const updated = await db
+    .update(siteSettings)
+    .set({ value: String(step), updatedAt: sql`datetime('now')` })
+    .where(and(eq(siteSettings.key, stepKey), sql`CAST(${siteSettings.value} AS INTEGER) < ${step}`))
+    .returning({ key: siteSettings.key });
+  return updated.length === 1;
+}
+
+export async function hasRecentPasswordResetRequestRepo(
+  db: AppDatabase,
+  siteAgentId: number,
+  email: string
+): Promise<boolean> {
+  const recent = await db
+    .select({ id: passwordResetCodes.id })
+    .from(passwordResetCodes)
+    .where(
+      and(
+        eq(passwordResetCodes.siteAgentId, siteAgentId),
+        eq(passwordResetCodes.email, email),
+        sql`${passwordResetCodes.createdAt} >= datetime('now', '-60 seconds')`
+      )
+    )
+    .limit(1);
+  return recent.length > 0;
+}
+
+export async function insertPasswordResetCodeRepo(
+  db: AppDatabase,
+  input: { siteAgentId: number; userId: number; email: string; codeHash: string; expiresAt: string }
+): Promise<void> {
+  await db.insert(passwordResetCodes).values(input);
+}
+
+export async function findLatestActivePasswordResetCodeRepo(
+  db: AppDatabase,
+  siteAgentId: number,
+  email: string
+) {
+  const rows = await db
+    .select()
+    .from(passwordResetCodes)
+    .where(
+      and(
+        eq(passwordResetCodes.siteAgentId, siteAgentId),
+        eq(passwordResetCodes.email, email),
+        isNull(passwordResetCodes.usedAt),
+        sql`${passwordResetCodes.expiresAt} > datetime('now')`
+      )
+    )
+    .orderBy(desc(passwordResetCodes.id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function incrementPasswordResetAttemptsRepo(db: AppDatabase, id: number): Promise<void> {
+  await db
+    .update(passwordResetCodes)
+    .set({ attempts: sql`${passwordResetCodes.attempts} + 1` })
+    .where(eq(passwordResetCodes.id, id));
+}
+
+export async function consumePasswordResetCodeAtomicRepo(db: AppDatabase, id: number): Promise<boolean> {
+  const consumed = await db
+    .update(passwordResetCodes)
+    .set({ usedAt: sql`datetime('now')` })
+    .where(and(eq(passwordResetCodes.id, id), isNull(passwordResetCodes.usedAt)))
+    .returning({ id: passwordResetCodes.id });
+  return consumed.length === 1;
+}
+
+export async function updatePasswordAndRevokeSessionsRepo(
+  db: AppDatabase,
+  userId: number,
+  passwordHash: string,
+  nextSessionVersion?: number
+): Promise<void> {
+  await db.batch([
+    db
+      .update(users)
+      .set({
+        passwordHash,
+        sessionVersion:
+          nextSessionVersion !== undefined ? nextSessionVersion : sql`${users.sessionVersion} + 1`,
+      })
+      .where(eq(users.id, userId)),
+    db.delete(userSessions).where(eq(userSessions.userId, userId)),
+  ]);
+}
+
+export async function insertTenantSsoTicketRepo(
+  db: AppDatabase,
+  input: {
+    ticketHash: string;
+    userId: number;
+    targetAgentId: number;
+    redirectPath: string;
+    expiresAt: number;
+  }
+): Promise<void> {
+  await db.insert(tenantSsoTickets).values(input);
+}
+
+export async function consumeTenantSsoTicketAtomicRepo(
+  db: AppDatabase,
+  ticketHash: string,
+  targetAgentId: number,
+  nowMs: number
+) {
+  const claimed = await db
+    .update(tenantSsoTickets)
+    .set({ usedAt: nowMs })
+    .where(
+      and(
+        eq(tenantSsoTickets.ticketHash, ticketHash),
+        eq(tenantSsoTickets.targetAgentId, targetAgentId),
+        isNull(tenantSsoTickets.usedAt),
+        gt(tenantSsoTickets.expiresAt, nowMs)
+      )
+    )
+    .returning();
+  return claimed[0] ?? null;
+}
+
+export async function purgeExpiredTenantSsoTicketsRepo(db: AppDatabase, beforeMs: number): Promise<void> {
+  await db
+    .delete(tenantSsoTickets)
+    .where(sql`${tenantSsoTickets.expiresAt} < ${beforeMs}`)
+    .catch(() => undefined);
+}
+
+export async function rotateUserSessionRepo(
+  db: AppDatabase,
+  input: {
+    userId: number;
+    tokenHash: string;
+    sessionVersion: number;
+    expiresAt: number;
+    now: number;
+  }
+): Promise<void> {
+  await db.batch([
+    db
+      .delete(userSessions)
+      .where(and(eq(userSessions.userId, input.userId), lte(userSessions.expiresAt, input.now))),
+    db.insert(userSessions).values({
+      tokenHash: input.tokenHash,
+      userId: input.userId,
+      sessionVersion: input.sessionVersion,
+      expiresAt: input.expiresAt,
+    }),
+  ]);
+}
+
+export async function findActiveUserSessionRepo(
+  db: AppDatabase,
+  tokenHash: string,
+  userId: number,
+  now: number
+): Promise<UserRow | null> {
+  const [row] = await db
+    .select({ user: users })
+    .from(userSessions)
+    .innerJoin(users, eq(users.id, userSessions.userId))
+    .where(
+      and(
+        eq(userSessions.tokenHash, tokenHash),
+        eq(userSessions.userId, userId),
+        eq(userSessions.sessionVersion, users.sessionVersion),
+        gt(userSessions.expiresAt, now)
+      )
+    )
+    .limit(1);
+  return row?.user ?? null;
+}
+
+export async function deleteUserSessionByHashRepo(db: AppDatabase, tokenHash: string): Promise<void> {
+  await db.delete(userSessions).where(eq(userSessions.tokenHash, tokenHash));
 }

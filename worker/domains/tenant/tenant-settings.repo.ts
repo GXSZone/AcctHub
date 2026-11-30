@@ -1,6 +1,9 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { siteSettings, tenantSettings } from '../../db/schema/index';
+import type { Env } from '../../env';
+import type { CloudflareSaasConfig } from '../../infra/cloudflare-saas';
 import type { AppDatabase } from '../../infra/db';
+import { readSiteCredential } from '../../infra/site-credential';
 
 export interface GlobalSaasPolicy {
   mainHostnames: string[];
@@ -80,8 +83,10 @@ export async function getGlobalSaasPolicyRepo(
     .select({ key: siteSettings.key, value: siteSettings.value })
     .from(siteSettings)
     .where(inArray(siteSettings.key, [...GLOBAL_SAAS_POLICY_KEYS]));
-  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return buildGlobalSaasPolicyFromMap(new Map(rows.map((r) => [r.key, r.value])), envMainHostnames);
+}
 
+function buildGlobalSaasPolicyFromMap(map: Map<string, string>, envMainHostnames?: string): GlobalSaasPolicy {
   const hostSet = new Set<string>([
     ...parseHostnameList(envMainHostnames),
     ...parseHostnameList(map.get('main_hostnames')),
@@ -93,5 +98,36 @@ export async function getGlobalSaasPolicyRepo(
     allowPrivateProductsGlobal: map.get('saas_allow_private_products_global') === '1',
     allowOwnPaymentGlobal: map.get('saas_allow_own_payment_global') === '1',
     privateProductPlatformFeePct: Number.isFinite(feeRaw) ? Math.min(50, Math.max(0, feeRaw)) : 0,
+  };
+}
+
+const TENANT_BOOTSTRAP_SETTING_KEYS = [
+  ...GLOBAL_SAAS_POLICY_KEYS,
+  'cf_saas_zone_id',
+  'cf_saas_api_token',
+  'saas_cname_target',
+  'neutral_base_domain',
+] as const;
+
+/** 合并单次查询读取租户路由所需全部 SaaS 配置与全局策略（减少一半每请求 D1 读取） */
+export async function loadTenantBootstrapSettingsRepo(
+  env: Env,
+  db: AppDatabase,
+  envMainHostnames?: string
+): Promise<{ saasCfg: CloudflareSaasConfig; policy: GlobalSaasPolicy }> {
+  const rows = await db
+    .select({ key: siteSettings.key, value: siteSettings.value })
+    .from(siteSettings)
+    .where(inArray(siteSettings.key, [...TENANT_BOOTSTRAP_SETTING_KEYS]));
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const saasCfg: CloudflareSaasConfig = {
+    zoneId: (map.get('cf_saas_zone_id') || '').trim(),
+    apiToken: await readSiteCredential(env, 'cf_saas_api_token', map.get('cf_saas_api_token') || ''),
+    cnameTarget: (map.get('saas_cname_target') || '').trim().toLowerCase(),
+    neutralBaseDomain: (map.get('neutral_base_domain') || '').trim().toLowerCase(),
+  };
+  return {
+    saasCfg,
+    policy: buildGlobalSaasPolicyFromMap(map, envMainHostnames),
   };
 }

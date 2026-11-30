@@ -1,5 +1,5 @@
-import { and, desc, eq } from 'drizzle-orm';
-import { type OutboundWebhookRow, outboundWebhooks } from '../../db/schema/index';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import { type OutboundWebhookRow, orders, outboundWebhooks } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 
 export async function listOutboundWebhooksRepo(
@@ -85,4 +85,28 @@ export async function recordWebhookDeliveryResultRepo(
       lastTriggeredAt: new Date().toISOString(),
     })
     .where(eq(outboundWebhooks.id, id));
+}
+
+export async function findOrderForWebhookFulfillRepo(db: AppDatabase, orderNo: string) {
+  const rows = await db.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1);
+  return rows[0] ?? null;
+}
+
+/** CAS 原子将允许范围内的订单推进至已交付，拦截已退款/未付款/风控待审/已交付订单 */
+export async function applyWebhookOrderFulfillCasRepo(
+  db: AppDatabase,
+  orderNo: string,
+  allowedStatuses: string[],
+  sealedPayload: string
+): Promise<boolean> {
+  const updated = await db
+    .update(orders)
+    .set({
+      status: 'delivered',
+      deliveredPayload: sealedPayload,
+      deliveredAt: new Date().toISOString(),
+    })
+    .where(and(eq(orders.orderNo, orderNo), inArray(orders.status, allowedStatuses)))
+    .returning({ id: orders.id });
+  return updated.length === 1;
 }

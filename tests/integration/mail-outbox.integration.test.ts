@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { categories, categoryGroups, products } from '../../worker/db/schema/index';
 import { importAdminProductCards } from '../../worker/domains/admin/admin.product.service';
 import { resendAdminOrderEmail } from '../../worker/domains/admin/admin.support.service';
 import { upsertRestockSubscriptionRepo } from '../../worker/domains/storefront/storefront.repo';
@@ -36,6 +37,23 @@ describe('邮件投递与补货订阅', () => {
   it('[B08] 精确补货规格的全部订阅入队，失败的收件人单独重试', async () => {
     const ctx = createTestApp();
     try {
+      const [grp] = await ctx.db
+        .insert(categoryGroups)
+        .values({ slug: 'g-mail-outbox', name: '测试大类', sortOrder: 1 })
+        .returning({ id: categoryGroups.id });
+      const [cat] = await ctx.db
+        .insert(categories)
+        .values({ groupId: grp.id, slug: 'c-mail-outbox', name: '测试分类', sortOrder: 1 })
+        .returning({ id: categories.id });
+      await ctx.db.insert(products).values({
+        id: 700,
+        ownerAgentId: 0,
+        categoryId: cat.id,
+        slug: 'mail-outbox-prod-700',
+        title: '补货测试商品',
+        basePrice: 10,
+        stockMode: 'cards',
+      });
       await configure(ctx.env, 0);
       await configure(ctx.env, 12);
       const seen: Array<{ to: string; from_name: string }> = [];

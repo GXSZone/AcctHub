@@ -247,4 +247,48 @@ describe('B1 垂直领域集成测试：Auth 鉴权与 Tenant 多租户隔离（
       prodCtx.close();
     }
   });
+
+  it('L2 & M5 加固：分站域名屏蔽 /api/setup* 返回 404，且 /sso/issue 与 /topup-demo 非法 JSON 返回 400', async () => {
+    const [agent] = await ctx.db
+      .insert(agents)
+      .values({
+        userId: 1,
+        slug: 'setup-blocked',
+        brandName: 'Setup Blocked Shop',
+        apiKey: 'ak-setup-blocked-01',
+        status: 'active',
+      })
+      .returning({ slug: agents.slug });
+
+    // 分站子域访问 /api/setup/status 与 /api/setup/initialize 必须全部返回 404
+    const subSetupStatus = await ctx.jsonRequest(`http://${agent.slug}.localhost/api/setup/status`);
+    expect(subSetupStatus.status).toBe(404);
+
+    const subSetupInit = await ctx.jsonRequest(`http://${agent.slug}.localhost/api/setup/initialize`, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'hacker@example.com' }),
+    });
+    expect(subSetupInit.status).toBe(404);
+
+    // 注册登录一个普通用户测试 /sso/issue 与 /topup-demo 非法 JSON 入参校验
+    const reg = await ctx.jsonRequest<{ token: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'jsoncheck@example.com', password: 'Password123!' }),
+    });
+    const headers = { Authorization: `Bearer ${reg.data.token}`, 'Content-Type': 'application/json' };
+
+    const badSso = await ctx.request('/api/auth/sso/issue', {
+      method: 'POST',
+      headers,
+      body: '{invalid-json',
+    });
+    expect(badSso.status).toBe(400);
+
+    const badTopup = await ctx.request('/api/auth/topup-demo', {
+      method: 'POST',
+      headers,
+      body: '{invalid-json',
+    });
+    expect(badTopup.status).toBe(400);
+  });
 });

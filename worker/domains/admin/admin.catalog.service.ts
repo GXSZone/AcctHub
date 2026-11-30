@@ -1,22 +1,21 @@
 import { sanitizeHeaderLinksJson } from '@shared/domain/header-links';
 import { normalizeTierPricingRules } from '@shared/index';
 import { type Env, isDevOrTestEnv, isSandboxEnabled } from '../../env';
-import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
 import { maskSecret } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { getSiteMailConfigSafe, listSiteMailLogs } from '../../infra/mail';
-import { getOpsNotifyConfig } from '../../infra/notify';
+import type { OpsNotifyEvent } from '../../infra/notify';
 import { bumpEdgeCacheVersion } from '../../infra/security';
 import { sanitizeHexColor, sanitizeSafeMediaUrl } from '../../infra/seo';
+import { readSiteCredential } from '../../infra/site-credential';
 import {
   appendDownlinePopupHistoryRepo,
   MAIN_DOWNLINE_POPUP_HISTORY_KEY,
   removeDownlinePopupHistoryRepo,
 } from '../agent/downline-popup-history.repo';
 import { attachOrderInfoToTickets } from '../orders/order-snapshot.repo';
-import { loadCachedFxSnapshot } from '../payment/payment.fx';
 import { ensureExtendedPaymentPluginsRepo } from '../payment/payment.repo';
 import { upsertTenantSettingsRepo } from '../tenant/tenant-settings.repo';
 
@@ -29,6 +28,7 @@ import {
   createCategoryRepo,
   deleteCategoryGroupRepo,
   deleteCategoryRepo,
+  getSiteSettingValueRepo,
   reorderCategoriesRepo,
   reorderCategoryGroupsRepo,
   updateCategoryGroupRepo,
@@ -37,18 +37,60 @@ import {
 } from './admin.catalog.repo';
 import { loadAdminOverviewRaw } from './admin.overview.repo';
 
+const DEFAULT_NOTIFY_EVENTS: OpsNotifyEvent[] = [
+  'new_order',
+  'new_ticket',
+  'low_stock',
+  'withdrawal',
+  'restock',
+  'upstream_alert',
+];
+
 /** 总控后台全量初始化概览数据（严格屏蔽 AI/SaaS/通知敏感密钥，仅返掩码） */
 export async function getAdminOverview(env: Env) {
   const db = createDb(env.DB);
   await ensureExtendedPaymentPluginsRepo(db).catch(() => undefined);
-  const [raw, saasCfg, notifyCfg, mailCfg, mailLogs, fxSnapshot] = await Promise.all([
+  const [raw, mailCfg, mailLogs] = await Promise.all([
     loadAdminOverviewRaw(db),
-    getCloudflareSaasConfig(env),
-    getOpsNotifyConfig(env),
     getSiteMailConfigSafe(env, 0),
     listSiteMailLogs(env, 0, 25),
-    loadCachedFxSnapshot(env),
   ]);
+
+  const rawSettingsMap = new Map(raw.settingsRows.map((r) => [r.key, r.value]));
+  const [cfApiToken, notifyTgBotToken] = await Promise.all([
+    readSiteCredential(env, 'cf_saas_api_token', rawSettingsMap.get('cf_saas_api_token') || ''),
+    readSiteCredential(env, 'notify_tg_bot_token', rawSettingsMap.get('notify_tg_bot_token') || ''),
+  ]);
+
+  const saasCfg = {
+    zoneId: (rawSettingsMap.get('cf_saas_zone_id') || '').trim(),
+    apiToken: cfApiToken,
+    cnameTarget: (rawSettingsMap.get('saas_cname_target') || '').trim().toLowerCase(),
+    neutralBaseDomain: (rawSettingsMap.get('neutral_base_domain') || '').trim().toLowerCase(),
+  };
+
+  let notifyEvents: OpsNotifyEvent[] = DEFAULT_NOTIFY_EVENTS;
+  const rawEventsJson = (rawSettingsMap.get('notify_events_json') || '').trim();
+  if (rawEventsJson) {
+    const parsedEvents = safeJsonParse<unknown>(rawEventsJson, null);
+    if (Array.isArray(parsedEvents)) notifyEvents = parsedEvents as OpsNotifyEvent[];
+  }
+  const notifyCfg = {
+    tgBotToken: notifyTgBotToken,
+    tgChatId: (rawSettingsMap.get('notify_tg_chat_id') || '').trim(),
+    webhookUrl: (rawSettingsMap.get('notify_webhook_url') || '').trim(),
+    events: notifyEvents,
+    lowStockThreshold: Math.max(0, Number(rawSettingsMap.get('notify_low_stock_threshold') ?? 3) || 3),
+  };
+
+  const rawUsd = Number(rawSettingsMap.get('fx_usd_cny') || 6.7);
+  const rawUsdt = Number(rawSettingsMap.get('fx_usdt_cny') || 6.72);
+  const fxSnapshot = {
+    usd_cny: Number.isFinite(rawUsd) && rawUsd > 0 ? Number(rawUsd.toFixed(4)) : 6.7,
+    usdt_cny: Number.isFinite(rawUsdt) && rawUsdt > 0 ? Number(rawUsdt.toFixed(4)) : 6.72,
+    updated_at: rawSettingsMap.get('fx_updated_at') || '',
+    source: rawSettingsMap.get('fx_last_source') || 'default',
+  };
 
   const settingsObj: Record<string, string> = {};
   for (const r of raw.settingsRows) {
@@ -85,7 +127,7 @@ export async function getAdminOverview(env: Env) {
       product_gmv: Number(raw.stats.productGmv.toFixed(2)),
       agent_upgrade_total: Number(raw.stats.agentUpgradeTotal.toFixed(2)),
       total_products: raw.products.length,
-      total_agents: raw.agents.length,
+      total_agents: raw.stats.totalAgents,
       upstream_exceptions: raw.stats.upstreamExceptions,
     },
     security_warnings: securityWarnings,
@@ -145,22 +187,41 @@ export async function getAdminOverview(env: Env) {
   };
 }
 
-/** 更新主站运营基础设置（拒绝覆盖敏感前缀键，并在推送直属下级弹窗时记录历史） */
+const PROTECTED_SETTING_EXACT_KEYS = new Set([
+  MAIN_DOWNLINE_POPUP_HISTORY_KEY,
+  'system_initialized',
+  'main_hostnames',
+  'private_product_platform_fee_pct',
+  'agent_signup_platform_fee_pct',
+  'agent_withdrawal_fee_pct',
+  'neutral_base_domain',
+  'demo_last_reset_date',
+  'demo_seed_pack_version',
+]);
+
+const PROTECTED_SETTING_PREFIXES = [
+  'ai_',
+  'cf_saas_',
+  'saas_',
+  'notify_',
+  'risk_',
+  'oauth_',
+  'setup_',
+  'admin_totp_last_step:',
+  'admin_totp_',
+];
+
+/** 更新主站运营基础设置（拒绝覆盖敏感或专有策略键，并在推送直属下级弹窗时记录历史） */
 export async function updateSiteSettings(env: Env, body: Record<string, string>) {
   const db = createDb(env.DB);
-  let prevPopupVersion = '';
-  if (body.downline_popup_version !== undefined) {
-    const existing = await getAdminOverviewPrevPopupVersion(db);
-    prevPopupVersion = existing;
-  }
-  for (const [key, value] of Object.entries(body)) {
+  const normalizedEntries = new Map<string, string>();
+  for (const [rawKey, value] of Object.entries(body)) {
+    // 统一归一化配置键（去首尾空白并转小写），防止大小写/空白绕过受保护配置键检查或漏写弹窗历史
+    const key = rawKey.trim().toLowerCase();
+    if (!key) continue;
     if (
-      key.startsWith('ai_') ||
-      key.startsWith('cf_saas_') ||
-      key.startsWith('notify_') ||
-      key.startsWith('risk_') ||
-      key.startsWith('oauth_') ||
-      key === MAIN_DOWNLINE_POPUP_HISTORY_KEY
+      PROTECTED_SETTING_EXACT_KEYS.has(key) ||
+      PROTECTED_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix))
     ) {
       continue;
     }
@@ -181,37 +242,41 @@ export async function updateSiteSettings(env: Env, body: Record<string, string>)
     } else if (key === 'header_links_json') {
       nextValue = sanitizeHeaderLinksJson(nextValue);
     }
+    normalizedEntries.set(key, nextValue);
+  }
+
+  let prevPopupVersion = '';
+  if (normalizedEntries.has('downline_popup_version')) {
+    prevPopupVersion = await getSiteSettingValueRepo(db, 'downline_popup_version');
+  }
+
+  for (const [key, nextValue] of normalizedEntries.entries()) {
     await upsertSiteSettingRepo(db, key, nextValue);
     if (key.startsWith('affiliate_')) {
       await upsertTenantSettingsRepo(db, 0, [[key, nextValue]]);
     }
   }
+
+  const nextPopupVersion = normalizedEntries.get('downline_popup_version') || '';
+  const nextPopupEnabled = normalizedEntries.get('downline_popup_enabled') || '';
+  const nextPopupTitle = normalizedEntries.get('downline_popup_title') || '';
+  const nextPopupContent = normalizedEntries.get('downline_popup_content') || '';
+  const nextPopupFrequency = normalizedEntries.get('downline_popup_frequency') || '';
   if (
-    body.downline_popup_version &&
-    body.downline_popup_version !== prevPopupVersion &&
-    (body.downline_popup_enabled === 'true' || body.downline_popup_title || body.downline_popup_content)
+    nextPopupVersion &&
+    nextPopupVersion !== prevPopupVersion &&
+    (nextPopupEnabled === 'true' || nextPopupTitle || nextPopupContent)
   ) {
     await appendDownlinePopupHistoryRepo(db, MAIN_DOWNLINE_POPUP_HISTORY_KEY, {
-      version: String(body.downline_popup_version),
-      enabled: body.downline_popup_enabled === 'true',
-      frequency: String(body.downline_popup_frequency || 'once_per_day'),
-      title: String(body.downline_popup_title || '').trim(),
-      content: String(body.downline_popup_content || ''),
+      version: nextPopupVersion,
+      enabled: nextPopupEnabled === 'true',
+      frequency: nextPopupFrequency || 'once_per_day',
+      title: nextPopupTitle.trim(),
+      content: nextPopupContent,
     });
   }
   bumpEdgeCacheVersion();
   return { ok: true };
-}
-
-async function getAdminOverviewPrevPopupVersion(db: ReturnType<typeof createDb>): Promise<string> {
-  const { siteSettings } = await import('../../db/schema/core');
-  const { eq } = await import('drizzle-orm');
-  const [row] = await db
-    .select({ value: siteSettings.value })
-    .from(siteSettings)
-    .where(eq(siteSettings.key, 'downline_popup_version'))
-    .limit(1);
-  return row?.value || '';
 }
 
 export async function deleteAdminDownlinePopupHistory(env: Env, historyId: string) {
@@ -281,10 +346,11 @@ export async function createCategory(
     sort_order?: number;
   }
 ) {
-  const slug = (body.slug || `cat-${Date.now()}`)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '');
+  const slug =
+    (body.slug || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '') || `cat-${Date.now()}`;
   const id = await createCategoryRepo(createDb(env.DB), {
     groupId: Number(body.group_id),
     slug,

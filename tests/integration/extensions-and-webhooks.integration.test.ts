@@ -1,7 +1,19 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { categories, categoryGroups, orders, paymentPlugins } from '../../worker/db/schema/index';
-import { computeWebhookHmacHex } from '../../worker/domains/webhooks/webhooks.service';
+import {
+  categories,
+  categoryGroups,
+  orders,
+  outboundWebhooks,
+  paymentPlugins,
+  productCards,
+  products,
+} from '../../worker/db/schema/index';
+import {
+  computeWebhookHmacHex,
+  dispatchBusinessWebhookEvent,
+} from '../../worker/domains/webhooks/webhooks.service';
+import { readDeliveryPayload } from '../../worker/infra/credential-storage';
 import { saveSiteMailConfig } from '../../worker/infra/mail';
 import { resetRateLimitBucketsForTest } from '../../worker/infra/security';
 import { generateCurrentTotpCode } from '../../worker/infra/totp';
@@ -358,5 +370,269 @@ describe('扩展能力：卡密预选、游客/会员价分离、多币种汇率
       body: JSON.stringify({ email: adminEmail, password: adminPassword }),
     });
     expect(loginAfterDisable.status).toBe(200);
+  });
+
+  it('H2 & Webhook 加固：2FA 已开启禁止覆写、登录步长防重放、Webhook 拦截 SSRF 与错签及 CAS 幂等', async () => {
+    // 1) 开启 2FA 后重复 setup/enable 必须返回 409，且同一 TOTP 动态码不可在同窗口二次登录
+    const setup1 = await ctx.jsonRequest<{ secret: string }>('/api/admin/2fa/setup', {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    expect(setup1.status).toBe(200);
+    const code = await generateCurrentTotpCode(setup1.data.secret);
+
+    const en = await ctx.jsonRequest('/api/admin/2fa/enable', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ secret: setup1.data.secret, code }),
+    });
+    expect(en.status).toBe(200);
+
+    const setupConflict = await ctx.jsonRequest<{ code: string }>('/api/admin/2fa/setup', {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    expect(setupConflict.status).toBe(409);
+
+    const enableConflict = await ctx.jsonRequest<{ code: string }>('/api/admin/2fa/enable', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ secret: setup1.data.secret, code }),
+    });
+    expect(enableConflict.status).toBe(409);
+
+    const adminEmail = 'test-operator@example.test';
+    const adminPassword = 'FixtureAdminPassword123!';
+    const firstLogin = await ctx.jsonRequest<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: adminEmail, password: adminPassword, totp_code: code }),
+    });
+    expect(firstLogin.status).toBe(200);
+
+    // 同一动态码在相同时间步内重放登录必须被拒
+    const replayLogin = await ctx.jsonRequest<{ code: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: adminEmail, password: adminPassword, totp_code: code }),
+    });
+    expect(replayLogin.status).toBe(401);
+
+    // 2) 创建 Webhook 时拦截 SSRF 内网地址
+    const ssrfWh = await ctx.jsonRequest('/api/admin/webhooks', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'SSRF Hook',
+        url: 'http://127.0.0.1:9000/hook',
+        events: ['order.delivered'],
+      }),
+    });
+    expect(ssrfWh.status).toBe(400);
+
+    // 3) 校验出站 Webhook 合法创建与入站回调错误签名拒绝
+    const whSecret = 'whsec_cas_test_secret_888';
+    const validWh = await ctx.jsonRequest<{ webhook: { id: number } }>('/api/admin/webhooks', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Safe Hook',
+        url: 'https://hook.partner.example.com/events',
+        secret: whSecret,
+        events: ['order.delivered'],
+        enabled: true,
+        allow_fulfill_override: true,
+      }),
+    });
+    expect(validWh.status).toBe(201);
+
+    const badSigTs = String(Math.floor(Date.now() / 1000));
+    const badSigCb = await ctx.jsonRequest('/api/webhooks/fulfill-callback', {
+      method: 'POST',
+      headers: {
+        'X-AcctHub-Timestamp': badSigTs,
+        'X-AcctHub-Signature': `sha256=${'0'.repeat(64)}`,
+      },
+      body: JSON.stringify({ order_no: 'ORD-NOT-EXIST', delivered_payload: 'hacked' }),
+    });
+    expect(badSigCb.status).toBe(401);
+
+    // 4) 对已 delivered 订单发送合法签名回调，不得覆盖其已交付凭证（CAS 状态限定）
+    const [existingOrder] = await ctx.db
+      .insert(orders)
+      .values({
+        orderNo: 'ORD-CAS-LOCKED-1',
+        publicOrderNo: 'PUB-CAS-LOCKED-1',
+        agentId: 0,
+        productId: 1,
+        productTitle: '已交付商品',
+        specId: 'default',
+        specName: '月卡',
+        quantity: 1,
+        unitPrice: 10,
+        totalAmount: 10,
+        contactEmail: 'buyer@example.com',
+        paymentMethod: 'balance',
+        status: 'delivered',
+        deliveredPayload: 'ORIGINAL_CREDENTIALS',
+      })
+      .returning();
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const cbBody = JSON.stringify({
+      order_no: existingOrder.orderNo,
+      delivered_payload: 'TAMPERED_CREDENTIALS',
+    });
+    const sig = `sha256=${await computeWebhookHmacHex(whSecret, ts, cbBody)}`;
+    const casCb = await ctx.jsonRequest('/api/webhooks/fulfill-callback', {
+      method: 'POST',
+      headers: {
+        'X-AcctHub-Timestamp': ts,
+        'X-AcctHub-Signature': sig,
+      },
+      body: cbBody,
+    });
+    expect(casCb.status).toBe(409);
+
+    const [afterOrder] = await ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNo, existingOrder.orderNo))
+      .limit(1);
+    expect(afterOrder?.deliveredPayload).toBe('ORIGINAL_CREDENTIALS');
+  });
+
+  it('4. 出入站状态守卫分化：order.delivered 支持同步覆写、并发退款单禁止覆盖、302 重定向拦截', async () => {
+    const whSecret = 'whsec_override_guard_2026';
+    const [whRow] = await ctx.db
+      .insert(outboundWebhooks)
+      .values({
+        ownerAgentId: 0,
+        name: 'OverrideHook',
+        url: 'https://override.partner.example.com/hook',
+        secretEnc: '',
+        eventsJson: JSON.stringify(['order.delivered', 'order.created']),
+        enabled: 1,
+        allowFulfillOverride: 1,
+      })
+      .returning();
+
+    const [prod] = await ctx.db
+      .insert(products)
+      .values({
+        categoryId,
+        slug: 'wh-override-prod',
+        title: '出站同步覆写商品',
+        basePrice: 20,
+        stockMode: 'cards',
+        specsJson: JSON.stringify([{ id: 'std', name: '标准', price: 20 }]),
+        isActive: 1,
+      })
+      .returning();
+    await ctx.db.insert(productCards).values({
+      productId: prod.id,
+      specId: 'std',
+      cardContent: 'LOCAL-INIT-CARD-1',
+      status: 'available',
+    });
+
+    const reg = await ctx.jsonRequest<{ token: string; user: { id: number } }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'wh-ov@example.com', password: 'Password123!', display_name: 'WHOV' }),
+    });
+    await ctx.jsonRequest(`/api/admin/members/${reg.data.user.id}/adjust-balance`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ amount: 200, reason: '注资' }),
+    });
+
+    // 1) order.delivered 出站同步返回 delivered_payload 可正常覆写（不再因 delivered 不在白名单而静默失败）
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('override.partner.example.com')) {
+          return Response.json({ delivered_payload: 'SYNC-ACTIVATION-CODE-999' }, { status: 200 });
+        }
+        return Response.json({ ok: true });
+      })
+    );
+
+    const ordRes = await ctx.jsonRequest<{
+      order: { order_no: string; status: string; delivered_payload: string };
+    }>('/api/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${reg.data.token}` },
+      body: JSON.stringify({
+        product_id: prod.id,
+        spec_id: 'std',
+        quantity: 1,
+        contact_email: 'wh-ov@example.com',
+        payment_method: 'balance',
+      }),
+    });
+    expect(ordRes.status).toBe(200);
+    expect(ordRes.data.order.status).toBe('delivered');
+    expect(ordRes.data.order.delivered_payload).toBe('SYNC-ACTIVATION-CODE-999');
+
+    const [ordDb] = await ctx.db.select().from(orders).where(eq(orders.orderNo, ordRes.data.order.order_no));
+    expect(await readDeliveryPayload(ctx.env, ordDb.orderNo, ordDb.deliveredPayload)).toBe(
+      'SYNC-ACTIVATION-CODE-999'
+    );
+
+    // 2) 出站请求期间订单并发变为 refunded 时，同步返回的 delivered_payload 不得覆写退款单
+    await ctx.db.insert(orders).values({
+      orderNo: 'ORD-CONCURRENT-REFUND',
+      publicOrderNo: 'PUB-CONCURRENT-REFUND',
+      agentId: 0,
+      productId: prod.id,
+      productTitle: '并发退款单',
+      specId: 'std',
+      specName: '标准',
+      quantity: 1,
+      unitPrice: 20,
+      totalAmount: 20,
+      contactEmail: 'wh-ov@example.com',
+      paymentMethod: 'balance',
+      status: 'delivered',
+      deliveredPayload: 'SAFE-REFUNDED-SNAPSHOT',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        await ctx.db
+          .update(orders)
+          .set({ status: 'refunded' })
+          .where(eq(orders.orderNo, 'ORD-CONCURRENT-REFUND'));
+        return Response.json({ delivered_payload: 'SHOULD-NOT-OVERWRITE' }, { status: 200 });
+      })
+    );
+    const raceHook = await dispatchBusinessWebhookEvent(ctx.env, 'order.delivered', {
+      order_no: 'ORD-CONCURRENT-REFUND',
+    });
+    expect(raceHook.deliveredPayloadOverride).toBeUndefined();
+    const [refundedOrd] = await ctx.db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNo, 'ORD-CONCURRENT-REFUND'));
+    expect(refundedOrd.status).toBe('refunded');
+    expect(refundedOrd.deliveredPayload).toBe('SAFE-REFUNDED-SNAPSHOT');
+
+    // 3) 出站 Webhook 响应 302 重定向时被 isRedirectStatus 拦截并记录错误日志
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.redirect).toBe('manual');
+        return new Response(null, { status: 302, headers: { Location: 'http://127.0.0.1/internal' } });
+      })
+    );
+    const testHook = await ctx.jsonRequest<{ ok: boolean; status: number; error: string }>(
+      `/api/admin/webhooks/${whRow.id}/test`,
+      { method: 'POST', headers: adminHeaders }
+    );
+    expect(testHook.status).toBe(200);
+    expect(testHook.data.ok).toBe(false);
+    expect(testHook.data.status).toBe(302);
+    expect(testHook.data.error).toContain('重定向');
+    void whSecret;
   });
 });

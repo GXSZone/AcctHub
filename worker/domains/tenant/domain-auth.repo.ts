@@ -87,14 +87,16 @@ export async function setPrimaryTenantDomainRepo(
   agentId: number,
   domainId: number
 ): Promise<void> {
-  await db
-    .update(tenantDomains)
-    .set({ isPrimary: 0, updatedAt: sql`datetime('now')` })
-    .where(and(eq(tenantDomains.agentId, agentId), ne(tenantDomains.id, domainId)));
-  await db
-    .update(tenantDomains)
-    .set({ isPrimary: 1, updatedAt: sql`datetime('now')` })
-    .where(and(eq(tenantDomains.agentId, agentId), eq(tenantDomains.id, domainId)));
+  await db.batch([
+    db
+      .update(tenantDomains)
+      .set({ isPrimary: 0, updatedAt: sql`datetime('now')` })
+      .where(and(eq(tenantDomains.agentId, agentId), ne(tenantDomains.id, domainId))),
+    db
+      .update(tenantDomains)
+      .set({ isPrimary: 1, updatedAt: sql`datetime('now')` })
+      .where(and(eq(tenantDomains.agentId, agentId), eq(tenantDomains.id, domainId))),
+  ]);
 }
 
 export async function deleteTenantDomainRepo(db: AppDatabase, domainId: number): Promise<void> {

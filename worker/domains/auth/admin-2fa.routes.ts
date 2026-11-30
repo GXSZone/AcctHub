@@ -24,37 +24,11 @@ admin2FaRoutes.post('/setup', async (c) => {
 admin2FaRoutes.post('/enable', async (c) => {
   const admin = c.get('user');
   const body = await parseJsonBody(c, admin2FaEnableSchema);
-  return c.json(
-    await enableAdmin2Fa(
-      c.env,
-      admin?.id ?? 0,
-      {
-        actorUserId: admin?.id ?? 0,
-        actorEmail: admin?.email ?? 'admin',
-        actorRole: admin?.role ?? 'admin',
-        ip: c.req.header('CF-Connecting-IP') || '',
-        userAgent: c.req.header('User-Agent') || '',
-      },
-      body
-    )
-  );
+  return c.json(await enableAdmin2Fa(c.env, admin?.id ?? 0, body));
 });
 
 admin2FaRoutes.post('/disable', async (c) => {
   const admin = c.get('user');
   const body = await parseJsonBody(c, admin2FaDisableSchema);
-  return c.json(
-    await disableAdmin2Fa(
-      c.env,
-      admin?.id ?? 0,
-      {
-        actorUserId: admin?.id ?? 0,
-        actorEmail: admin?.email ?? 'admin',
-        actorRole: admin?.role ?? 'admin',
-        ip: c.req.header('CF-Connecting-IP') || '',
-        userAgent: c.req.header('User-Agent') || '',
-      },
-      body
-    )
-  );
+  return c.json(await disableAdmin2Fa(c.env, admin?.id ?? 0, body));
 });

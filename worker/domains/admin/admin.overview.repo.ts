@@ -1,6 +1,6 @@
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import { paymentPluginPublicFields, paymentPluginSecretFields } from '@shared/domain/payment-plugin-settings';
-import { asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   agents,
   agentTiers,
@@ -31,8 +31,27 @@ import { safeJsonParse } from '../../infra/http';
 import { mapAgentRow, mapAgentTierRow } from '../auth/auth.repo';
 import { mapProductRowToSnake } from '../storefront/storefront.repo';
 
-/** 批量并行加载运营总控后台全量概览数据（100% Drizzle ORM + 并行 groupBy 消除相关子查询） */
+const ADMIN_OVERVIEW_IN_CHUNK_SIZE = 50;
+
+/** 按固定分片大小串行执行 IN 查询，避免超过 Cloudflare D1 单条 SQL 100 绑定参数硬上限 */
+async function queryByIdChunks<T>(ids: number[], runChunk: (chunk: number[]) => Promise<T[]>): Promise<T[]> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0)));
+  if (uniqueIds.length === 0) return [];
+  const out: T[] = [];
+  for (let i = 0; i < uniqueIds.length; i += ADMIN_OVERVIEW_IN_CHUNK_SIZE) {
+    out.push(...(await runChunk(uniqueIds.slice(i, i + ADMIN_OVERVIEW_IN_CHUNK_SIZE))));
+  }
+  return out;
+}
+
+/** 批量并行加载运营总控后台全量概览数据（100% Drizzle ORM + 合并聚合与前缀索引过滤） */
 export async function loadAdminOverviewRaw(db: AppDatabase) {
+  const recognizedStatusList = sql.join(
+    RECOGNIZED_ORDER_STATUSES.map((st) => sql`${st}`),
+    sql`, `
+  );
+
+  // 第一波并行：核心实体列表、全局配置与合并后的订单统计（含独立代理总数统计）
   const [
     settingsRows,
     groupRows,
@@ -40,6 +59,7 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
     productRows,
     orderRows,
     agentRows,
+    agentCountRows,
     agentTierRows,
     announcementRows,
     helpArticleRows,
@@ -48,26 +68,27 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
     couponRows,
     cdkRows,
     ticketRows,
-    ticketMsgCountRows,
-    restockRows,
-    cardCountRows,
-    bindingCountRows,
-    statsRows,
+    orderStatsRows,
     upgradeStatsRows,
-    upExcRows,
   ] = await Promise.all([
     db.select({ key: siteSettings.key, value: siteSettings.value }).from(siteSettings),
-    db.select().from(categoryGroups).orderBy(asc(categoryGroups.sortOrder), asc(categoryGroups.id)),
+    db
+      .select()
+      .from(categoryGroups)
+      .orderBy(asc(categoryGroups.sortOrder), asc(categoryGroups.id))
+      .limit(200),
     db
       .select()
       .from(categories)
       .where(eq(categories.ownerAgentId, 0))
-      .orderBy(asc(categories.groupId), asc(categories.sortOrder), asc(categories.id)),
+      .orderBy(asc(categories.groupId), asc(categories.sortOrder), asc(categories.id))
+      .limit(500),
     db
       .select()
       .from(products)
       .where(eq(products.ownerAgentId, 0))
-      .orderBy(asc(products.sortOrder), asc(products.id)),
+      .orderBy(asc(products.sortOrder), asc(products.id))
+      .limit(1000),
     db
       .select({
         order: orders,
@@ -90,36 +111,32 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
         totalRecharged: users.totalRecharged,
         tierName: agentTiers.name,
         tierDiscountRate: agentTiers.discountRate,
-        primaryDomain: sql<string | null>`(
-          select ${tenantDomains.hostname} from ${tenantDomains}
-          where ${tenantDomains.agentId} = ${agents.id} and ${tenantDomains.status} = 'active'
-          order by ${tenantDomains.isPrimary} desc, ${tenantDomains.id} asc limit 1
-        )`,
-        domainsCount: sql<number>`(
-          select count(*) from ${tenantDomains}
-          where ${tenantDomains.agentId} = ${agents.id}
-        )`,
       })
       .from(agents)
       .innerJoin(users, eq(users.id, agents.userId))
       .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
-      .orderBy(asc(agents.depth), desc(agents.id)),
+      .orderBy(asc(agents.depth), desc(agents.id))
+      .limit(500),
+    db.select({ c: sql<number>`count(*)` }).from(agents),
     db
       .select()
       .from(agentTiers)
       .where(eq(agentTiers.ownerAgentId, 0))
-      .orderBy(asc(agentTiers.levelRank), asc(agentTiers.minRecharge)),
+      .orderBy(asc(agentTiers.levelRank), asc(agentTiers.minRecharge))
+      .limit(100),
     db
       .select()
       .from(announcements)
       .where(eq(announcements.ownerAgentId, 0))
-      .orderBy(desc(announcements.isPinned), desc(announcements.id)),
+      .orderBy(desc(announcements.isPinned), desc(announcements.id))
+      .limit(200),
     db
       .select()
       .from(helpArticles)
       .where(eq(helpArticles.ownerAgentId, 0))
-      .orderBy(asc(helpArticles.sortOrder), asc(helpArticles.id)),
-    db.select().from(paymentPlugins).orderBy(asc(paymentPlugins.id)),
+      .orderBy(asc(helpArticles.sortOrder), asc(helpArticles.id))
+      .limit(200),
+    db.select().from(paymentPlugins).orderBy(asc(paymentPlugins.id)).limit(100),
     db
       .select({
         w: agentWithdrawals,
@@ -150,51 +167,87 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
         desc(supportTickets.updatedAt)
       )
       .limit(100),
-    db
-      .select({ ticketId: ticketMessages.ticketId, c: sql<number>`count(*)` })
-      .from(ticketMessages)
-      .groupBy(ticketMessages.ticketId),
-    db
-      .select({ productId: restockSubscriptions.productId, waiting: sql<number>`count(*)` })
-      .from(restockSubscriptions)
-      .where(eq(restockSubscriptions.status, 'waiting'))
-      .groupBy(restockSubscriptions.productId),
-    db
-      .select({ productId: productCards.productId, available: sql<number>`count(*)` })
-      .from(productCards)
-      .where(eq(productCards.status, 'available'))
-      .groupBy(productCards.productId),
+    // 单次扫描聚合主站历史总单数、有效已付 GMV 与全站上游待人工处理异常单数
     db
       .select({
-        productId: productUpstreamBindings.productId,
-        cnt: sql<number>`count(*)`,
-        upStock: sql<number>`COALESCE(SUM(${productUpstreamBindings.cachedStock}), 0)`,
+        totalOrders: sql<number>`COALESCE(SUM(CASE WHEN ${orders.productOwnerAgentId} = 0 THEN 1 ELSE 0 END), 0)`,
+        totalGmv: sql<number>`COALESCE(SUM(CASE WHEN ${orders.productOwnerAgentId} = 0 AND ${orders.status} IN (${recognizedStatusList}) THEN ${orders.totalAmount} ELSE 0 END), 0)`,
+        upstreamExceptions: sql<number>`COALESCE(SUM(CASE WHEN ${orders.status} IN ('upstream_pending', 'fulfillment_failed') THEN 1 ELSE 0 END), 0)`,
       })
-      .from(productUpstreamBindings)
-      .where(eq(productUpstreamBindings.isEnabled, 1))
-      .groupBy(productUpstreamBindings.productId),
-    // 统计主站历史总单数与有效已付 GMV（GMV 严格剔除未付款、已过期、已退款与分站私有商品）
-    db
-      .select({
-        totalOrders: sql<number>`count(*)`,
-        totalGmv: sql<number>`COALESCE(SUM(CASE WHEN ${orders.status} IN (${sql.join(
-          RECOGNIZED_ORDER_STATUSES.map((st) => sql`${st}`),
-          sql`, `
-        )}) THEN ${orders.totalAmount} ELSE 0 END), 0)`,
-      })
-      .from(orders)
-      .where(eq(orders.productOwnerAgentId, 0)),
+      .from(orders),
     // 代理开户/升级费总流水
     db
       .select({
         upgradeTotal: sql<number>`COALESCE(SUM(${rechargeRecords.amount}), 0)`,
       })
       .from(rechargeRecords),
-    db
-      .select({ c: sql<number>`count(*)` })
-      .from(orders)
-      .where(inArray(orders.status, ['upstream_pending', 'fulfillment_failed'])),
   ]);
+
+  const mainProductIds = productRows.map((p) => p.id);
+  const ticketIds = ticketRows.map((r) => r.ticket.id);
+  const agentIds = agentRows.map((r) => r.agent.id);
+
+  // 第二波并行：按需键集分片精确查询（单片 <= 50 避免命中 D1 100 绑定参数上限），彻底避免全表 GROUP BY 与相关子查询
+  const [ticketMsgCountRows, domainRows, restockRows, cardCountRows, bindingCountRows] = await Promise.all([
+    queryByIdChunks(ticketIds, (chunk) =>
+      db
+        .select({ ticketId: ticketMessages.ticketId, c: sql<number>`count(*)` })
+        .from(ticketMessages)
+        .where(inArray(ticketMessages.ticketId, chunk))
+        .groupBy(ticketMessages.ticketId)
+    ),
+    queryByIdChunks(agentIds, (chunk) =>
+      db
+        .select({
+          id: tenantDomains.id,
+          agentId: tenantDomains.agentId,
+          hostname: tenantDomains.hostname,
+          status: tenantDomains.status,
+          isPrimary: tenantDomains.isPrimary,
+        })
+        .from(tenantDomains)
+        .where(inArray(tenantDomains.agentId, chunk))
+        .orderBy(desc(tenantDomains.isPrimary), asc(tenantDomains.id))
+    ),
+    queryByIdChunks(mainProductIds, (chunk) =>
+      db
+        .select({ productId: restockSubscriptions.productId, waiting: sql<number>`count(*)` })
+        .from(restockSubscriptions)
+        .where(
+          and(inArray(restockSubscriptions.productId, chunk), eq(restockSubscriptions.status, 'waiting'))
+        )
+        .groupBy(restockSubscriptions.productId)
+    ),
+    queryByIdChunks(mainProductIds, (chunk) =>
+      db
+        .select({ productId: productCards.productId, available: sql<number>`count(*)` })
+        .from(productCards)
+        .where(and(inArray(productCards.productId, chunk), eq(productCards.status, 'available')))
+        .groupBy(productCards.productId)
+    ),
+    queryByIdChunks(mainProductIds, (chunk) =>
+      db
+        .select({
+          productId: productUpstreamBindings.productId,
+          cnt: sql<number>`count(*)`,
+          upStock: sql<number>`COALESCE(SUM(${productUpstreamBindings.cachedStock}), 0)`,
+        })
+        .from(productUpstreamBindings)
+        .where(
+          and(inArray(productUpstreamBindings.productId, chunk), eq(productUpstreamBindings.isEnabled, 1))
+        )
+        .groupBy(productUpstreamBindings.productId)
+    ),
+  ]);
+
+  const primaryDomainByAgentId = new Map<number, string>();
+  const domainsCountByAgentId = new Map<number, number>();
+  for (const d of domainRows) {
+    domainsCountByAgentId.set(d.agentId, (domainsCountByAgentId.get(d.agentId) ?? 0) + 1);
+    if (d.status === 'active' && !primaryDomainByAgentId.has(d.agentId)) {
+      primaryDomainByAgentId.set(d.agentId, d.hostname);
+    }
+  }
 
   const slugByAgentId = new Map(agentRows.map((r) => [r.agent.id, r.agent.slug]));
   const downlineCountByAgentId = new Map<number, number>();
@@ -285,8 +338,8 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
       tier_discount_rate: r.tierDiscountRate,
       parent_slug: r.agent.parentAgentId ? (slugByAgentId.get(r.agent.parentAgentId) ?? null) : null,
       downline_count: downlineCountByAgentId.get(r.agent.id) ?? 0,
-      primary_domain: r.primaryDomain ?? null,
-      domains_count: Number(r.domainsCount || 0),
+      primary_domain: primaryDomainByAgentId.get(r.agent.id) ?? null,
+      domains_count: domainsCountByAgentId.get(r.agent.id) ?? 0,
     })),
     agentTiers: agentTierRows.map(mapAgentTierRow),
     announcements: announcementRows.map((a) => ({
@@ -415,11 +468,12 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
       ])
     ),
     stats: {
-      totalOrders: Number(statsRows[0]?.totalOrders || 0),
-      productGmv: Number(statsRows[0]?.totalGmv || 0),
+      totalOrders: Number(orderStatsRows[0]?.totalOrders || 0),
+      productGmv: Number(orderStatsRows[0]?.totalGmv || 0),
       agentUpgradeTotal: Number(upgradeStatsRows[0]?.upgradeTotal || 0),
-      totalGmv: Number(statsRows[0]?.totalGmv || 0) + Number(upgradeStatsRows[0]?.upgradeTotal || 0),
-      upstreamExceptions: Number(upExcRows[0]?.c || 0),
+      totalGmv: Number(orderStatsRows[0]?.totalGmv || 0) + Number(upgradeStatsRows[0]?.upgradeTotal || 0),
+      upstreamExceptions: Number(orderStatsRows[0]?.upstreamExceptions || 0),
+      totalAgents: Number(agentCountRows[0]?.c || 0),
     },
   };
 }

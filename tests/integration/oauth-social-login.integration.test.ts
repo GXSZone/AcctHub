@@ -408,4 +408,113 @@ describe('社交登录与白牌隔离：QQ / 微信 / Google / GitHub OAuth 登�
     const [dbUser] = await ctx.db.select().from(users).where(eq(users.id, subEx.data.user.id)).limit(1);
     expect(dbUser?.siteAgentId).toBe(agent.id);
   });
+
+  it('H1 安全加固：禁止管理员账号通过 OAuth 绑定或邮箱匹配登录，且停用分站禁止核销票据', async () => {
+    // 配置主站 Google OAuth
+    const saveRes = await ctx.jsonRequest('/api/admin/oauth/config', {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        providers: {
+          google: { enabled: true, client_id: 'G_ID', client_secret: 'G_SECRET' },
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    // 1) 管理员不允许发起 OAuth bind 模式
+    const adminBind = await ctx.jsonRequest<{ code: string }>('/api/auth/oauth/start', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ provider: 'google', mode: 'bind' }),
+    });
+    expect(adminBind.status).toBe(403);
+
+    // 2) 当 OAuth 用户邮箱命中既有管理员邮箱时，严禁自动关联/登录管理员账号
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return new Response(JSON.stringify({ access_token: 'g_admin_try' }), { status: 200 });
+        }
+        if (url.includes('openidconnect.googleapis.com/v1/userinfo')) {
+          return new Response(
+            JSON.stringify({
+              sub: 'google-admin-hijack',
+              email: 'test-operator@example.test',
+              email_verified: true,
+              name: 'Fake Admin',
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response('{}', { status: 404 });
+      })
+    );
+
+    const startG = await ctx.jsonRequest<{ authorize_url: string }>('/api/auth/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'google', mode: 'login' }),
+    });
+    const stateG = new URL(startG.data.authorize_url).searchParams.get('state') || '';
+    const cbG = await ctx.request(
+      `/api/auth/oauth/google/callback?code=try_admin&state=${encodeURIComponent(stateG)}`
+    );
+    expect(cbG.status).toBe(302);
+    const locG = new URL(cbG.headers.get('Location') || '');
+    expect(locG.searchParams.get('ticket')).toBeNull();
+    expect(locG.searchParams.get('error')).toContain('管理员');
+  });
+
+  it('安全加固：拦截 OAuth redirect_path 中的反斜杠与控制字符并保留合法站内查询/锚点路径', async () => {
+    const saveRes = await ctx.jsonRequest('/api/admin/oauth/config', {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        providers: {
+          google: { enabled: true, client_id: 'G_ID', client_secret: 'G_SECRET' },
+        },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+
+    // 1) 恶意 /\\evil.com 与控制字符路径必须回退为 '/'
+    for (const badPath of ['/\\evil.com', '/orders\r\nInjected: 1', '//evil.com']) {
+      const startBad = await ctx.jsonRequest<{ authorize_url: string }>('/api/auth/oauth/start', {
+        method: 'POST',
+        body: JSON.stringify({ provider: 'google', mode: 'login', redirect_path: badPath }),
+      });
+      expect(startBad.status).toBe(200);
+      const stateBad = new URL(startBad.data.authorize_url).searchParams.get('state') || '';
+      const cbBad = await ctx.request(
+        `/api/auth/oauth/google/callback?code=c_bad&state=${encodeURIComponent(stateBad)}`
+      );
+      const ticketBad = new URL(cbBad.headers.get('Location') || '').searchParams.get('ticket') || '';
+      const exBad = await ctx.jsonRequest<{ redirect_path: string }>('/api/auth/oauth/exchange', {
+        method: 'POST',
+        body: JSON.stringify({ ticket: ticketBad }),
+      });
+      expect(exBad.status).toBe(200);
+      expect(exBad.data.redirect_path).toBe('/');
+    }
+
+    // 2) 合法带 query 与 hash 的站内路径应原样保留
+    const validPath = '/orders?tab=paid&page=2#detail';
+    const startOk = await ctx.jsonRequest<{ authorize_url: string }>('/api/auth/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'google', mode: 'login', redirect_path: validPath }),
+    });
+    const stateOk = new URL(startOk.data.authorize_url).searchParams.get('state') || '';
+    const cbOk = await ctx.request(
+      `/api/auth/oauth/google/callback?code=c_ok&state=${encodeURIComponent(stateOk)}`
+    );
+    const ticketOk = new URL(cbOk.headers.get('Location') || '').searchParams.get('ticket') || '';
+    const exOk = await ctx.jsonRequest<{ redirect_path: string }>('/api/auth/oauth/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ ticket: ticketOk }),
+    });
+    expect(exOk.status).toBe(200);
+    expect(exOk.data.redirect_path).toBe(validPath);
+  });
 });

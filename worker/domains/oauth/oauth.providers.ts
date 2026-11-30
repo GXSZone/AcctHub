@@ -1,5 +1,24 @@
 import type { OAuthProvider } from '@shared/contracts/oauth.contract';
 import { Errors } from '../../infra/errors';
+import { isRedirectStatus } from '../../infra/http';
+
+const OAUTH_FETCH_TIMEOUT_MS = 10_000;
+
+async function fetchOAuthJson(
+  url: string,
+  init?: RequestInit
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const res = await fetch(url, {
+    ...init,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
+  });
+  if (isRedirectStatus(res.status)) {
+    throw Errors.unauthorized('第三方授权服务返回异常重定向，已安全拦截');
+  }
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
 
 export interface OAuthProviderCredentials {
   provider: OAuthProvider;
@@ -98,7 +117,7 @@ export async function fetchOAuthUserProfile(params: {
   const { creds, code, redirectUri, codeVerifier } = params;
 
   if (creds.provider === 'google') {
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    const tokenRes = await fetchOAuthJson('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -110,13 +129,13 @@ export async function fetchOAuthUserProfile(params: {
         code_verifier: codeVerifier,
       }),
     });
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+    const tokenData = tokenRes.data as { access_token?: string };
     if (!tokenRes.ok || !tokenData.access_token) throw Errors.unauthorized('Google 授权令牌交换失败');
 
-    const userRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    const userRes = await fetchOAuthJson('https://openidconnect.googleapis.com/v1/userinfo', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
-    const u = (await userRes.json().catch(() => ({}))) as {
+    const u = userRes.data as {
       sub?: string;
       email?: string;
       email_verified?: boolean;
@@ -136,7 +155,7 @@ export async function fetchOAuthUserProfile(params: {
   }
 
   if (creds.provider === 'github') {
-    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+    const tokenRes = await fetchOAuthJson('https://github.com/login/oauth/access_token', {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -146,7 +165,7 @@ export async function fetchOAuthUserProfile(params: {
         redirect_uri: redirectUri,
       }),
     });
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+    const tokenData = tokenRes.data as { access_token?: string };
     if (!tokenRes.ok || !tokenData.access_token) throw Errors.unauthorized('GitHub 授权令牌交换失败');
 
     const ghHeaders = {
@@ -155,10 +174,10 @@ export async function fetchOAuthUserProfile(params: {
       'User-Agent': 'AcctHub-OAuth',
     };
     const [uRes, eRes] = await Promise.all([
-      fetch('https://api.github.com/user', { headers: ghHeaders }),
-      fetch('https://api.github.com/user/emails', { headers: ghHeaders }),
+      fetchOAuthJson('https://api.github.com/user', { headers: ghHeaders }),
+      fetchOAuthJson('https://api.github.com/user/emails', { headers: ghHeaders }),
     ]);
-    const u = (await uRes.json().catch(() => ({}))) as {
+    const u = uRes.data as {
       id?: number;
       login?: string;
       name?: string;
@@ -166,7 +185,7 @@ export async function fetchOAuthUserProfile(params: {
       avatar_url?: string;
     };
     if (!uRes.ok || !u.id) throw Errors.unauthorized('获取 GitHub 用户信息失败');
-    const emails = (await eRes.json().catch(() => [])) as Array<{
+    const emails = eRes.data as Array<{
       email?: string;
       primary?: boolean;
       verified?: boolean;
@@ -194,22 +213,22 @@ export async function fetchOAuthUserProfile(params: {
     tokenUrl.searchParams.set('code', code);
     tokenUrl.searchParams.set('redirect_uri', redirectUri);
     tokenUrl.searchParams.set('fmt', 'json');
-    const tokenRes = await fetch(tokenUrl.toString());
-    const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+    const tokenRes = await fetchOAuthJson(tokenUrl.toString());
+    const tokenData = tokenRes.data as { access_token?: string };
     if (!tokenRes.ok || !tokenData.access_token) throw Errors.unauthorized('QQ 互联授权令牌交换失败');
 
-    const meRes = await fetch(
+    const meRes = await fetchOAuthJson(
       `https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(tokenData.access_token)}&unionid=1&fmt=json`
     );
-    const me = (await meRes.json().catch(() => ({}))) as { openid?: string; unionid?: string };
+    const me = meRes.data as { openid?: string; unionid?: string };
     if (!meRes.ok || !me.openid) throw Errors.unauthorized('获取 QQ OpenID 失败');
 
     const infoUrl = new URL('https://graph.qq.com/user/get_user_info');
     infoUrl.searchParams.set('access_token', tokenData.access_token);
     infoUrl.searchParams.set('oauth_consumer_key', creds.clientId);
     infoUrl.searchParams.set('openid', me.openid);
-    const infoRes = await fetch(infoUrl.toString());
-    const info = (await infoRes.json().catch(() => ({}))) as {
+    const infoRes = await fetchOAuthJson(infoUrl.toString());
+    const info = infoRes.data as {
       nickname?: string;
       figureurl_qq_2?: string;
       figureurl_qq_1?: string;
@@ -231,8 +250,8 @@ export async function fetchOAuthUserProfile(params: {
   tokenUrl.searchParams.set('secret', creds.clientSecret);
   tokenUrl.searchParams.set('code', code);
   tokenUrl.searchParams.set('grant_type', 'authorization_code');
-  const tokenRes = await fetch(tokenUrl.toString());
-  const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+  const tokenRes = await fetchOAuthJson(tokenUrl.toString());
+  const tokenData = tokenRes.data as {
     access_token?: string;
     openid?: string;
     unionid?: string;
@@ -245,8 +264,8 @@ export async function fetchOAuthUserProfile(params: {
   infoUrl.searchParams.set('access_token', tokenData.access_token);
   infoUrl.searchParams.set('openid', tokenData.openid);
   infoUrl.searchParams.set('lang', 'zh_CN');
-  const infoRes = await fetch(infoUrl.toString());
-  const info = (await infoRes.json().catch(() => ({}))) as {
+  const infoRes = await fetchOAuthJson(infoUrl.toString());
+  const info = infoRes.data as {
     openid?: string;
     unionid?: string;
     nickname?: string;

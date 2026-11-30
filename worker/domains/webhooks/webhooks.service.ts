@@ -1,16 +1,18 @@
 import type { BusinessWebhookEvent, OutboundWebhookDto } from '@shared/contracts/extensions.contract';
-import { eq } from 'drizzle-orm';
-import { type OutboundWebhookRow, orders } from '../../db/schema/index';
+import type { OutboundWebhookRow } from '../../db/schema/index';
 import type { Env } from '../../env';
 import { sealDeliveryPayload } from '../../infra/credential-storage';
-import { decryptSecret, encryptSecret, maskSecret } from '../../infra/crypto';
+import { decryptSecret, encryptSecret, maskSecret, timingSafeEqual } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
-import { safeJsonParse } from '../../infra/http';
-import { sendQueuedOrderEmails } from '../../infra/mail.outbox';
+import { assertSafeOutboundUrl, isRedirectStatus, safeJsonParse } from '../../infra/http';
+import { dispatchOrderDeliveryEmail } from '../../infra/mail';
+import { resolveSiteBrandName } from '../payment/payment.order.repo';
 import {
+  applyWebhookOrderFulfillCasRepo,
   createOutboundWebhookRepo,
   deleteOutboundWebhookRepo,
+  findOrderForWebhookFulfillRepo,
   findOutboundWebhookByIdRepo,
   listEnabledOutboundWebhooksRepo,
   listOutboundWebhooksRepo,
@@ -18,28 +20,13 @@ import {
   updateOutboundWebhookRepo,
 } from './webhooks.repo';
 
+// 出站同步覆写仅允许从已支付或刚交付瞬间回填交付凭证，严防并发退款后被覆盖回 delivered
+const WEBHOOK_OUTBOUND_OVERRIDE_STATUSES = ['paid', 'delivered'];
+// 入站异步回调仅允许对尚未交付的订单执行回填交付
+const WEBHOOK_INBOUND_CALLBACK_STATUSES = ['paid', 'upstream_pending', 'fulfillment_failed'];
+
 function assertSafeWebhookUrl(rawUrl: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw Errors.validation('Webhook URL 格式无效');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw Errors.validation('Webhook 仅支持 HTTP/HTTPS 协议');
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('169.254.')
-  ) {
-    throw Errors.validation('出于 SSRF 安全限制，禁止配置本地或内网 IP 作为 Webhook 推送地址');
-  }
-  return parsed.toString();
+  return assertSafeOutboundUrl(rawUrl).toString();
 }
 
 /** 计算业务出站 Webhook HMAC-SHA256 签名（hex） */
@@ -169,7 +156,19 @@ async function deliverSingleWebhook(
   }
 
   try {
-    const res = await fetch(row.url, { method: 'POST', headers, body: bodyText });
+    const safeUrl = assertSafeOutboundUrl(row.url).toString();
+    const res = await fetch(safeUrl, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+      headers,
+      body: bodyText,
+    });
+    if (isRedirectStatus(res.status)) {
+      const errMsg = `安全拦截：出站 Webhook 拒绝 HTTP ${res.status} 重定向`;
+      await recordWebhookDeliveryResultRepo(db, row.id, res.status, errMsg);
+      return { ok: false, status: res.status, error: errMsg };
+    }
     const text = await res.text().catch(() => '');
     const errMsg = res.ok ? '' : `HTTP ${res.status}: ${text.slice(0, 160)}`;
     await recordWebhookDeliveryResultRepo(db, row.id, res.status, errMsg);
@@ -202,7 +201,7 @@ export async function testAdminWebhook(env: Env, id: number) {
   return { ok: res.ok, status: res.status, error: res.error };
 }
 
-/** 广播业务出站事件（若外部开通服务同步返回 delivered_payload，自动更新订单交付凭证） */
+/** 广播业务出站事件（并行投递 + 外部同步返回 delivered_payload 时严格按状态前置 CAS 覆写） */
 export async function dispatchBusinessWebhookEvent(
   env: Env,
   event: BusinessWebhookEvent,
@@ -210,27 +209,33 @@ export async function dispatchBusinessWebhookEvent(
 ): Promise<{ deliveredPayloadOverride?: string }> {
   const db = createDb(env.DB);
   const hooks = await listEnabledOutboundWebhooksRepo(db, 0);
-  let override: string | undefined;
-
-  for (const hook of hooks) {
+  const matchingHooks = hooks.filter((hook) => {
     const subscribed = safeJsonParse<string[]>(hook.eventsJson || '[]', []);
-    if (!subscribed.includes(event)) continue;
-    const res = await deliverSingleWebhook(env, hook, event, payload);
-    if (res.fulfillPayload && !override) {
-      override = res.fulfillPayload;
+    return subscribed.includes(event);
+  });
+
+  const settled = await Promise.allSettled(
+    matchingHooks.map((hook) => deliverSingleWebhook(env, hook, event, payload))
+  );
+  let override: string | undefined;
+  for (const item of settled) {
+    if (item.status === 'fulfilled' && item.value.fulfillPayload) {
+      override = item.value.fulfillPayload;
+      break;
     }
   }
 
   if (override && payload.order_no) {
     const sealed = await sealDeliveryPayload(env, payload.order_no, override);
-    await db
-      .update(orders)
-      .set({
-        status: 'delivered',
-        deliveredPayload: sealed,
-        deliveredAt: new Date().toISOString(),
-      })
-      .where(eq(orders.orderNo, payload.order_no));
+    const applied = await applyWebhookOrderFulfillCasRepo(
+      db,
+      payload.order_no,
+      WEBHOOK_OUTBOUND_OVERRIDE_STATUSES,
+      sealed
+    );
+    if (!applied) {
+      override = undefined;
+    }
   }
 
   return { deliveredPayloadOverride: override };
@@ -256,12 +261,13 @@ export async function handleExternalFulfillCallback(
 
   const hooks = await listEnabledOutboundWebhooksRepo(db, 0);
   let verified = false;
+  const normalizedSig = sigHeader.toLowerCase();
   for (const h of hooks) {
     if (Number(h.allowFulfillOverride || 0) !== 1 || !h.secretEnc) continue;
     const secret = await decryptSecret(env, h.secretEnc).catch(() => '');
     if (!secret) continue;
     const expected = await computeWebhookHmacHex(secret, tsHeader, bodyText);
-    if (expected === sigHeader) {
+    if (timingSafeEqual(expected.toLowerCase(), normalizedSig)) {
       verified = true;
       break;
     }
@@ -270,20 +276,39 @@ export async function handleExternalFulfillCallback(
     throw Errors.unauthorized('Webhook 回填签名验证失败或未授权自动回填');
   }
 
-  const [order] = await db.select().from(orders).where(eq(orders.orderNo, parsed.order_no)).limit(1);
+  const order = await findOrderForWebhookFulfillRepo(db, parsed.order_no);
   if (!order) throw Errors.notFound('订单不存在');
-  const sealed = await sealDeliveryPayload(env, order.orderNo, parsed.delivered_payload);
-  await db
-    .update(orders)
-    .set({
-      status: 'delivered',
-      deliveredPayload: sealed,
-      deliveredAt: new Date().toISOString(),
-    })
-    .where(eq(orders.orderNo, order.orderNo));
+  if (!WEBHOOK_INBOUND_CALLBACK_STATUSES.includes(order.status)) {
+    throw Errors.conflict(`订单当前状态为 ${order.status}，不允许外部回调覆写交付`);
+  }
 
-  await sendQueuedOrderEmails(env, Number(order.agentId || 0), order.publicOrderNo || order.orderNo).catch(
-    () => undefined
+  const sealed = await sealDeliveryPayload(env, order.orderNo, parsed.delivered_payload);
+  const updated = await applyWebhookOrderFulfillCasRepo(
+    db,
+    order.orderNo,
+    WEBHOOK_INBOUND_CALLBACK_STATUSES,
+    sealed
   );
+  if (!updated) {
+    throw Errors.conflict('订单状态已变更，无法重复回调回填');
+  }
+
+  const ownerAgentId = Number(order.agentId || 0);
+  const brandName = await resolveSiteBrandName(db, ownerAgentId);
+  await dispatchOrderDeliveryEmail(env, {
+    ownerAgentId,
+    brandName,
+    toEmail: order.contactEmail,
+    orderNo: order.publicOrderNo || order.orderNo,
+    productTitle: order.productTitle,
+    specName: order.specName,
+    quantity: Math.max(1, Number(order.quantity || 1)),
+    totalAmount: order.totalAmount,
+    deliveredPayload: parsed.delivered_payload,
+    warrantySummary: order.warrantySummary || undefined,
+    lookupUrl: order.lookupUrl || undefined,
+    scene: 'order_delivery',
+  }).catch(() => undefined);
+
   return { ok: true, order_no: order.orderNo, status: 'delivered' };
 }

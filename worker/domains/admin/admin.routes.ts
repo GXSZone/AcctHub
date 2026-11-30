@@ -3,9 +3,14 @@ import {
   adminAuthorizeDomainSchema,
   adminSaasPolicySchema,
   positiveIntIdParamSchema,
+  reorderIdsInputSchema,
+  testMailInputSchema,
+  updateMailConfigInputSchema,
 } from '@shared/index';
+import type { Context } from 'hono';
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { z } from 'zod';
 import type { AppBindings } from '../../env';
 import { buildAdminAuditCsv, queryAdminAuditLogs } from '../../infra/audit';
 import { Errors } from '../../infra/errors';
@@ -59,6 +64,41 @@ import {
   updateAdminProduct,
 } from './admin.product.service';
 import {
+  adminCardIdParamSchema,
+  adminCreateAgentTierSchema,
+  adminCreateAnnouncementSchema,
+  adminCreateCategorySchema,
+  adminCreateCouponSchema,
+  adminCreateGroupSchema,
+  adminCreateHelpSchema,
+  adminCreateProductSchema,
+  adminDomainsQuerySchema,
+  adminFinanceDaysQuerySchema,
+  adminGenerateCdksSchema,
+  adminImportProductCardsSchema,
+  adminPaymentPluginParamSchema,
+  adminRefundOrderSchema,
+  adminRefundPolicySchema,
+  adminReplyTicketSchema,
+  adminReviewWithdrawalSchema,
+  adminSaasConfigSchema,
+  adminSettingsUpdateSchema,
+  adminTierLossPreviewQuerySchema,
+  adminUpdateAgentSchema,
+  adminUpdateAgentTierSchema,
+  adminUpdateAnnouncementSchema,
+  adminUpdateCategorySchema,
+  adminUpdateCouponSchema,
+  adminUpdateGroupSchema,
+  adminUpdateHelpSchema,
+  adminUpdateNotifyConfigSchema,
+  adminUpdatePaymentPluginSchema,
+  adminUpdateProductSchema,
+  adminUpdateTicketStatusSchema,
+  downlinePopupHistoryParamSchema,
+  orderNoParamSchema,
+} from './admin.schemas';
+import {
   createAdminAnnouncement,
   createAdminHelpArticle,
   deleteAdminAnnouncement,
@@ -79,95 +119,118 @@ import {
 
 export const adminRoutes = new Hono<AppBindings>();
 
+async function parseOptionalJsonBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> {
+  const rawText = await c.req.text();
+  let raw: unknown = {};
+  if (rawText.trim()) {
+    try {
+      raw = JSON.parse(rawText);
+    } catch {
+      throw Errors.validation('请求体必须为合法的 JSON 格式');
+    }
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw Errors.validation(first?.message || '请求参数校验失败', parsed.error.issues);
+  }
+  return parsed.data;
+}
+
 // 概览与基础/SaaS 配置
 adminRoutes.get('/overview', async (c) => c.json(await getAdminOverview(c.env)));
 
 adminRoutes.put('/settings', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
+  const body = await parseJsonBody(c, adminSettingsUpdateSchema);
   return c.json(await updateSiteSettings(c.env, body));
 });
 
-adminRoutes.delete('/downline-popup-history/:historyId', async (c) =>
-  c.json(await deleteAdminDownlinePopupHistory(c.env, c.req.param('historyId')))
-);
+adminRoutes.delete('/downline-popup-history/:historyId', async (c) => {
+  const { historyId } = parseRouteParams(c, downlinePopupHistoryParamSchema);
+  return c.json(await deleteAdminDownlinePopupHistory(c.env, historyId));
+});
 
 adminRoutes.put('/saas-config', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof updateSaasConfig>[1];
+  const body = await parseJsonBody(c, adminSaasConfigSchema);
   return c.json(await updateSaasConfig(c.env, body));
 });
 
 // 一级大类与二级分类 CRUD
 adminRoutes.post('/groups', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof createCategoryGroup>[1];
+  const body = await parseJsonBody(c, adminCreateGroupSchema);
   return c.json(await createCategoryGroup(c.env, body));
 });
 
 adminRoutes.put('/groups/reorder', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { ordered_ids?: number[] };
-  return c.json(await reorderCategoryGroups(c.env, Array.isArray(body.ordered_ids) ? body.ordered_ids : []));
+  const body = await parseJsonBody(c, reorderIdsInputSchema);
+  return c.json(await reorderCategoryGroups(c.env, body.ordered_ids));
 });
 
 adminRoutes.put('/groups/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateCategoryGroup>[2];
-  return c.json(await updateCategoryGroup(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateGroupSchema);
+  return c.json(await updateCategoryGroup(c.env, id, body));
 });
 
-adminRoutes.delete('/groups/:id', async (c) =>
-  c.json(await deleteCategoryGroup(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/groups/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteCategoryGroup(c.env, id));
+});
 
 adminRoutes.post('/categories', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof createCategory>[1];
+  const body = await parseJsonBody(c, adminCreateCategorySchema);
   return c.json(await createCategory(c.env, body));
 });
 
 adminRoutes.put('/categories/reorder', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { ordered_ids?: number[] };
-  return c.json(await reorderCategories(c.env, Array.isArray(body.ordered_ids) ? body.ordered_ids : []));
+  const body = await parseJsonBody(c, reorderIdsInputSchema);
+  return c.json(await reorderCategories(c.env, body.ordered_ids));
 });
 
 adminRoutes.put('/categories/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateCategory>[2];
-  return c.json(await updateCategory(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateCategorySchema);
+  return c.json(await updateCategory(c.env, id, body));
 });
 
-adminRoutes.delete('/categories/:id', async (c) =>
-  c.json(await deleteCategory(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/categories/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteCategory(c.env, id));
+});
 
 // 商品与卡密库管理
 adminRoutes.post('/products', async (c) => {
-  const body = (await c.req.json()) as Record<string, unknown>;
+  const body = await parseJsonBody(c, adminCreateProductSchema);
   const res = await createAdminProduct(c.env, body);
   return c.json(res.body, res.status as ContentfulStatusCode);
 });
 
 adminRoutes.put('/products/:id', async (c) => {
-  const body = (await c.req.json()) as Record<string, unknown>;
-  const res = await updateAdminProduct(c.env, Number(c.req.param('id')), body);
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateProductSchema);
+  const res = await updateAdminProduct(c.env, id, body);
   return c.json(res.body, res.status as ContentfulStatusCode);
 });
 
-adminRoutes.delete('/products/:id', async (c) =>
-  c.json(await deleteAdminProduct(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/products/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminProduct(c.env, id));
+});
 
-adminRoutes.get('/products/:id/cards', async (c) =>
-  c.json(await listAdminProductCards(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.get('/products/:id/cards', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await listAdminProductCards(c.env, id));
+});
 
-adminRoutes.delete('/cards/:cardId', async (c) =>
-  c.json(await deleteAdminProductCard(c.env, Number(c.req.param('cardId'))))
-);
+adminRoutes.delete('/cards/:cardId', async (c) => {
+  const { cardId } = parseRouteParams(c, adminCardIdParamSchema);
+  return c.json(await deleteAdminProductCard(c.env, cardId));
+});
 
 adminRoutes.post('/products/:id/cards', async (c) => {
-  const body = (await c.req.json()) as {
-    spec_id?: string;
-    lines?: string;
-    is_loop?: boolean;
-    dedupe?: boolean;
-  };
-  const data = await importAdminProductCards(c.env, Number(c.req.param('id')), body, (job) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminImportProductCardsSchema);
+  const data = await importAdminProductCards(c.env, id, body, (job) => {
     try {
       c.executionCtx?.waitUntil(job);
     } catch {
@@ -179,43 +242,49 @@ adminRoutes.post('/products/:id/cards', async (c) => {
 
 // 公告与帮助中心 CRUD
 adminRoutes.post('/announcements', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof createAdminAnnouncement>[1];
+  const body = await parseJsonBody(c, adminCreateAnnouncementSchema);
   return c.json(await createAdminAnnouncement(c.env, body));
 });
 
 adminRoutes.put('/announcements/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateAdminAnnouncement>[2];
-  return c.json(await updateAdminAnnouncement(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateAnnouncementSchema);
+  return c.json(await updateAdminAnnouncement(c.env, id, body));
 });
 
-adminRoutes.delete('/announcements/:id', async (c) =>
-  c.json(await deleteAdminAnnouncement(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/announcements/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminAnnouncement(c.env, id));
+});
 
 adminRoutes.post('/help', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof createAdminHelpArticle>[1];
+  const body = await parseJsonBody(c, adminCreateHelpSchema);
   return c.json(await createAdminHelpArticle(c.env, body));
 });
 
 adminRoutes.put('/help/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateAdminHelpArticle>[2];
-  return c.json(await updateAdminHelpArticle(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateHelpSchema);
+  return c.json(await updateAdminHelpArticle(c.env, id, body));
 });
 
-adminRoutes.delete('/help/:id', async (c) =>
-  c.json(await deleteAdminHelpArticle(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/help/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminHelpArticle(c.env, id));
+});
 
 // 代理管理、等级防亏与 SaaS 域名授权
 adminRoutes.put('/agents/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateAdminAgent>[2];
-  return c.json(await updateAdminAgent(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateAgentSchema);
+  return c.json(await updateAdminAgent(c.env, id, body));
 });
 
 // SaaS 多租户域名授权与全局多租户开关策略
 adminRoutes.get('/domains', async (c) => {
   c.header('Cache-Control', 'no-store');
-  return c.json(await listAdminDomains(c.env, c.req.query('status')));
+  const query = parseQueryParams(c, adminDomainsQuerySchema);
+  return c.json(await listAdminDomains(c.env, query.status));
 });
 
 adminRoutes.post('/domains/:id/authorize', async (c) => {
@@ -237,101 +306,132 @@ adminRoutes.put('/saas-policy', async (c) => {
 
 adminRoutes.get('/agent-tiers/loss-preview', async (c) => {
   c.header('Cache-Control', 'no-store');
+  const query = parseQueryParams(c, adminTierLossPreviewQuerySchema);
   return c.json(
     await previewAdminAgentTierLoss(c.env, {
-      code: c.req.query('code'),
-      discountRate: c.req.query('discount_rate'),
+      code: query.code,
+      discountRate: String(query.discount_rate),
     })
   );
 });
 
 adminRoutes.get('/agent-tiers/:id/loss-preview', async (c) => {
   c.header('Cache-Control', 'no-store');
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const query = parseQueryParams(c, adminTierLossPreviewQuerySchema);
   return c.json(
     await previewAdminAgentTierLoss(c.env, {
-      id: Number(c.req.param('id')),
-      discountRate: c.req.query('discount_rate'),
+      id,
+      discountRate: String(query.discount_rate),
     })
   );
 });
 
 adminRoutes.post('/agent-tiers', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof createAdminAgentTier>[1];
-  const res = await createAdminAgentTier(c.env, body);
+  const body = await parseJsonBody(c, adminCreateAgentTierSchema);
+  const res = await createAdminAgentTier(c.env, {
+    code: body.code ?? '',
+    name: body.name,
+    level_rank: body.level_rank ?? 1,
+    min_recharge: body.min_recharge ?? 100,
+    discount_rate: body.discount_rate ?? 0.9,
+    commission_rate: body.commission_rate ?? 0,
+    sub_override_rate: body.sub_override_rate,
+    max_sub_agents: body.max_sub_agents,
+    allow_custom_domain: body.allow_custom_domain,
+    max_custom_domains: body.max_custom_domains,
+    allow_private_products: body.allow_private_products,
+    allow_own_payment: body.allow_own_payment,
+    badge_color: body.badge_color,
+    perks: body.perks,
+    loss_confirmation: body.loss_confirmation,
+  });
   return c.json(res.body, res.status as ContentfulStatusCode);
 });
 
 adminRoutes.put('/agent-tiers/:id', async (c) => {
-  const body = (await c.req.json()) as Parameters<typeof updateAdminAgentTier>[2];
-  const res = await updateAdminAgentTier(c.env, Number(c.req.param('id')), body);
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateAgentTierSchema);
+  const res = await updateAdminAgentTier(c.env, id, body);
   return c.json(res.body, res.status as ContentfulStatusCode);
 });
 
-adminRoutes.delete('/agent-tiers/:id', async (c) =>
-  c.json(await deleteAdminAgentTier(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/agent-tiers/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminAgentTier(c.env, id));
+});
 
 // 订单退款、提现审核、优惠券与 CDK
 adminRoutes.get('/refund-policy', async (c) => c.json(await getRefundPolicy(c.env)));
 
 adminRoutes.put('/refund-policy', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { mode?: unknown } | null;
-  return c.json(await saveRefundPolicy(c.env, body?.mode));
+  const body = await parseJsonBody(c, adminRefundPolicySchema);
+  return c.json(await saveRefundPolicy(c.env, body.mode));
 });
 
-adminRoutes.get('/orders/:orderNo/refund', async (c) =>
-  c.json(await getOrderRefund(c.env, c.req.param('orderNo')))
-);
+adminRoutes.get('/orders/:orderNo/refund', async (c) => {
+  const { orderNo } = parseRouteParams(c, orderNoParamSchema);
+  return c.json(await getOrderRefund(c.env, orderNo));
+});
 
 adminRoutes.post('/orders/:orderNo/refund', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as Parameters<typeof refundAdminOrder>[2] | null;
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw Errors.validation('退款请求格式无效');
-  return c.json(await refundAdminOrder(c.env, c.req.param('orderNo'), body));
+  const { orderNo } = parseRouteParams(c, orderNoParamSchema);
+  const body = await parseOptionalJsonBody(c, adminRefundOrderSchema);
+  return c.json(await refundAdminOrder(c.env, orderNo, body));
 });
 
 adminRoutes.put('/withdrawals/:id', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof reviewAgentWithdrawal>[2];
-  return c.json(await reviewAgentWithdrawal(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminReviewWithdrawalSchema);
+  return c.json(await reviewAgentWithdrawal(c.env, id, body));
 });
 
 adminRoutes.post('/coupons', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof createAdminCoupon>[1];
+  const body = await parseJsonBody(c, adminCreateCouponSchema);
   return c.json(await createAdminCoupon(c.env, body));
 });
 
 adminRoutes.put('/coupons/:id', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { is_active?: number };
-  return c.json(await updateAdminCoupon(c.env, Number(c.req.param('id')), body.is_active));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateCouponSchema);
+  return c.json(await updateAdminCoupon(c.env, id, body.is_active));
 });
 
-adminRoutes.delete('/coupons/:id', async (c) =>
-  c.json(await deleteAdminCoupon(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.delete('/coupons/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminCoupon(c.env, id));
+});
 
 adminRoutes.post('/cdks/generate', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof generateAdminCdks>[1];
+  const body = await parseJsonBody(c, adminGenerateCdksSchema);
   return c.json(await generateAdminCdks(c.env, body));
 });
 
-adminRoutes.delete('/cdks/:id', async (c) => c.json(await deleteAdminCdk(c.env, Number(c.req.param('id')))));
+adminRoutes.delete('/cdks/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await deleteAdminCdk(c.env, id));
+});
 
 // 工单总控、运营通知、发卡邮箱与支付插件
-adminRoutes.get('/tickets/:id', async (c) =>
-  c.json(await getAdminTicketDetail(c.env, Number(c.req.param('id'))))
-);
+adminRoutes.get('/tickets/:id', async (c) => {
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  return c.json(await getAdminTicketDetail(c.env, id));
+});
 
 adminRoutes.post('/tickets/:id/reply', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof replyAdminTicket>[2];
-  return c.json(await replyAdminTicket(c.env, Number(c.req.param('id')), body));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminReplyTicketSchema);
+  return c.json(await replyAdminTicket(c.env, id, body));
 });
 
 adminRoutes.put('/tickets/:id/status', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { status?: string };
-  return c.json(await updateAdminTicketStatus(c.env, Number(c.req.param('id')), body.status));
+  const { id } = parseRouteParams(c, positiveIntIdParamSchema);
+  const body = await parseJsonBody(c, adminUpdateTicketStatusSchema);
+  return c.json(await updateAdminTicketStatus(c.env, id, body.status));
 });
 
 adminRoutes.put('/notify-config', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Parameters<typeof updateAdminNotifyConfig>[1];
+  const body = await parseJsonBody(c, adminUpdateNotifyConfigSchema);
   return c.json(await updateAdminNotifyConfig(c.env, body));
 });
 
@@ -340,22 +440,24 @@ adminRoutes.post('/notify-test', async (c) => c.json(await sendAdminNotifyTest(c
 adminRoutes.get('/mail-config', async (c) => c.json(await getAdminMailConfig(c.env)));
 
 adminRoutes.put('/mail-config', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = await parseJsonBody(c, updateMailConfigInputSchema);
   return c.json(await saveAdminMailConfig(c.env, body));
 });
 
 adminRoutes.post('/mail-test', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { to_email?: string };
-  return c.json(await sendAdminMailTest(c.env, body.to_email || ''));
+  const body = await parseJsonBody(c, testMailInputSchema);
+  return c.json(await sendAdminMailTest(c.env, body.to_email));
 });
 
-adminRoutes.post('/orders/:orderNo/resend-email', async (c) =>
-  c.json(await resendAdminOrderEmail(c.env, c.req.param('orderNo'), new URL(c.req.url).origin))
-);
+adminRoutes.post('/orders/:orderNo/resend-email', async (c) => {
+  const { orderNo } = parseRouteParams(c, orderNoParamSchema);
+  return c.json(await resendAdminOrderEmail(c.env, orderNo, new URL(c.req.url).origin));
+});
 
 adminRoutes.put('/payment-plugins/:id', async (c) => {
-  const body = (await c.req.json()) as { enabled?: boolean; config?: Record<string, string> };
-  return c.json(await updateAdminPaymentPlugin(c.env, c.req.param('id'), body));
+  const { id } = parseRouteParams(c, adminPaymentPluginParamSchema);
+  const body = await parseJsonBody(c, adminUpdatePaymentPluginSchema);
+  return c.json(await updateAdminPaymentPlugin(c.env, id, body));
 });
 
 adminRoutes.post('/payment-plugins/sync-fx', async (c) =>
@@ -363,9 +465,12 @@ adminRoutes.post('/payment-plugins/sync-fx', async (c) =>
 );
 
 // 财务对账中心、全店资金流水与 CSV 明细导出
-adminRoutes.get('/finance/reconciliation', async (c) =>
-  c.json(await getFinanceReconciliation(c.env, c.req.query('days')))
-);
+adminRoutes.get('/finance/reconciliation', async (c) => {
+  const query = parseQueryParams(c, adminFinanceDaysQuerySchema);
+  return c.json(
+    await getFinanceReconciliation(c.env, query.days !== undefined ? String(query.days) : undefined)
+  );
+});
 
 adminRoutes.get('/finance/cashflows', async (c) => {
   c.header('Cache-Control', 'no-store');
@@ -373,7 +478,11 @@ adminRoutes.get('/finance/cashflows', async (c) => {
 });
 
 adminRoutes.get('/finance/reconciliation/csv', async (c) => {
-  const { filename, csvBody } = await buildFinanceReconciliationCsv(c.env, c.req.query('days'));
+  const query = parseQueryParams(c, adminFinanceDaysQuerySchema);
+  const { filename, csvBody } = await buildFinanceReconciliationCsv(
+    c.env,
+    query.days !== undefined ? String(query.days) : undefined
+  );
   return new Response(csvBody, {
     status: 200,
     headers: {

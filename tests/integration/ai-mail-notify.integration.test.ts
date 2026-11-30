@@ -356,4 +356,52 @@ describe('B7 垂直领域与基础设施集成测试：AI / Mail / Notify（真�
     expect(sent.sentWebhook).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('AI 引擎加固：testAiConnection 拒绝 3xx 重定向且非法 JSON 响应返回 502', async () => {
+    const authHeaders = { Authorization: `Bearer ${adminToken}` };
+    await ctx.jsonRequest('/api/admin/ai/config', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        provider: 'openai_compatible',
+        base_url: 'https://llm.example.test/v1',
+        model: 'gpt-4o-mini',
+        api_key: 'sk-test-ai-key',
+      }),
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', { status: 302, headers: { Location: 'http://127.0.0.1/steal-key' } })
+      );
+
+    const redirRes = await ctx.jsonRequest('/api/admin/ai/test', {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    expect(redirRes.status).toBeGreaterThanOrEqual(400);
+    expect(fetchSpy.mock.calls[0]?.[1]?.redirect).toBe('manual');
+
+    // 上游返回非 JSON 文本时应规范抛出 502 UPSTREAM_ERROR
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'not valid json output at all' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const badJsonRes = await ctx.jsonRequest<{ code: string }>('/api/admin/ai/optimize-product', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        scope: 'all',
+        tone: 'editorial',
+        product: { title: '测试 AI 商品', base_price: 99 },
+      }),
+    });
+    expect(badJsonRes.status).toBe(502);
+    expect(badJsonRes.data.code).toBe('UPSTREAM_ERROR');
+  });
 });

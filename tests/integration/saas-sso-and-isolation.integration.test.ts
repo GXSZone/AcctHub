@@ -343,4 +343,90 @@ describe('Phase 2 SaaS 集成测试：分站域名自治、跨站 SSO 免登与�
     expect(adminOverview.data.help_articles.map((a) => a.title)).toEqual(['平台通用帮助文档']);
     expect(agentAId).toBeGreaterThan(0);
   });
+
+  it('H3 安全加固：禁止管理员及被拉黑账号核销分站 SSO 票据', async () => {
+    // 1) 签发 A 分站 SSO 票据后，将用户状态改为 blacklisted -> 在 A 分站核销必须被拒（403）
+    const issuedForBlack = await ctx.jsonRequest<{ ticket: string }>('http://localhost/api/auth/sso/issue', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agentAToken}` },
+      body: JSON.stringify({ redirect_path: '/agent' }),
+    });
+    expect(issuedForBlack.status).toBe(200);
+
+    await ctx.db.update(users).set({ status: 'blacklisted' }).where(eq(users.email, 'agent-a@example.com'));
+
+    const exBlack = await ctx.jsonRequest(`http://${agentASlug}.localhost/api/auth/sso/exchange`, {
+      method: 'POST',
+      body: JSON.stringify({ ticket: issuedForBlack.data.ticket }),
+    });
+    expect(exBlack.status).toBe(403);
+
+    // 恢复 active 后再签发新票据，随后将用户角色改为 admin -> 同样禁止核销 SSO 票据（403）
+    await ctx.db.update(users).set({ status: 'active' }).where(eq(users.email, 'agent-a@example.com'));
+
+    const issuedForAdminCheck = await ctx.jsonRequest<{ ticket: string }>(
+      'http://localhost/api/auth/sso/issue',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agentAToken}` },
+        body: JSON.stringify({ redirect_path: '/agent' }),
+      }
+    );
+    expect(issuedForAdminCheck.status).toBe(200);
+
+    await ctx.db.update(users).set({ role: 'admin' }).where(eq(users.email, 'agent-a@example.com'));
+
+    const exAdmin = await ctx.jsonRequest(`http://${agentASlug}.localhost/api/auth/sso/exchange`, {
+      method: 'POST',
+      body: JSON.stringify({ ticket: issuedForAdminCheck.data.ticket }),
+    });
+    expect(exAdmin.status).toBe(403);
+  });
+
+  it('安全加固：拦截 SSO redirect_path 中的反斜杠与控制字符并保留合法站内路径', async () => {
+    for (const badPath of ['/\\evil.com', '/agent\r\nX: 1', '//evil.com']) {
+      const issuedBad = await ctx.jsonRequest<{ ticket: string; redirect_url: string }>(
+        'http://localhost/api/auth/sso/issue',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${agentAToken}` },
+          body: JSON.stringify({ redirect_path: badPath }),
+        }
+      );
+      expect(issuedBad.status).toBe(200);
+      expect(new URL(issuedBad.data.redirect_url).searchParams.get('next')).toBe('/agent');
+
+      const exBad = await ctx.jsonRequest<{ redirect_path: string }>(
+        `http://${agentASlug}.localhost/api/auth/sso/exchange`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ticket: issuedBad.data.ticket }),
+        }
+      );
+      expect(exBad.status).toBe(200);
+      expect(exBad.data.redirect_path).toBe('/agent');
+    }
+
+    const validPath = '/agent/products?status=active#list';
+    const issuedOk = await ctx.jsonRequest<{ ticket: string; redirect_url: string }>(
+      'http://localhost/api/auth/sso/issue',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agentAToken}` },
+        body: JSON.stringify({ redirect_path: validPath }),
+      }
+    );
+    expect(issuedOk.status).toBe(200);
+    expect(new URL(issuedOk.data.redirect_url).searchParams.get('next')).toBe(validPath);
+
+    const exOk = await ctx.jsonRequest<{ redirect_path: string }>(
+      `http://${agentASlug}.localhost/api/auth/sso/exchange`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ticket: issuedOk.data.ticket }),
+      }
+    );
+    expect(exOk.status).toBe(200);
+    expect(exOk.data.redirect_path).toBe(validPath);
+  });
 });

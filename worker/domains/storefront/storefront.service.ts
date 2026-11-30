@@ -1,23 +1,35 @@
+import { type BundleItemRule, normalizeBundleItems } from '@shared/domain/commerce-modes';
 import {
   MAX_TOPUP_AMOUNT,
   parseCdkPurchaseConfig,
   parseMinTopupAmount,
   parsePaymentFeeRatePct,
 } from '@shared/domain/payment-plugin-settings';
-import type { RestockSubscribeInput, StorefrontProductsQuery, ValidateCouponInput } from '@shared/index';
+import type {
+  RestockSubscribeInput,
+  StorefrontCheckoutPreviewDto,
+  StorefrontCheckoutPreviewInput,
+  StorefrontProductsQuery,
+  ValidateCouponInput,
+} from '@shared/index';
 import { type Env, getRegistrationWelcomeCredit, type TenantContext } from '../../env';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { isSiteMailAutoDeliveryReady } from '../../infra/mail';
 import { loadAffiliateConfigRepo } from '../account/affiliate.repo';
 import { isEmailBlacklisted } from '../auth/auth.repo';
+import { getAuthUser } from '../auth/auth.service';
+import { resolveBundleStockAndTitlesBatch } from '../commerce/bundle.service';
+import { resolveCheckoutCommerceContext } from '../commerce/commerce-checkout.helper';
 import { listProductOpenGroupBuys } from '../commerce/group-buy.service';
 import { listPublicOAuthProviders } from '../oauth/oauth.service';
+import { loadRetailOrderProduct } from '../orders/orders.catalog';
+import { resolveOrderPricing, resolveOrderPromoDeductionPreview } from '../orders/orders.pricing';
 import { loadCachedFxSnapshot } from '../payment/payment.fx';
 import { listEnabledTenantPaymentMethods } from '../payment/tenant-payment.service';
 import { sanitizePublicTenant } from '../tenant/tenant.service';
 import { getTenantSettingsMapRepo } from '../tenant/tenant-settings.repo';
-import { enrichProduct, preloadProductBatchMeta } from './storefront.enricher';
+import { enrichProduct, type PreloadedProductMeta, preloadProductBatchMeta } from './storefront.enricher';
 import {
   findActiveCouponByCode,
   findActiveProductByIdOrSlug,
@@ -36,6 +48,24 @@ import {
 
 function assertTenantActive(tenant: TenantContext): void {
   if (tenant.isSuspended) throw Errors.forbidden('当前代理分站已暂停营业');
+}
+
+/** 对可见商品列表中的组合套餐一次性批量聚合库存与子标题，避免逐商品循环查询 */
+async function attachPreloadedBundleInfo(
+  db: ReturnType<typeof createDb>,
+  visibleRaw: Array<{ id: number; bundleItemsJson: string }>,
+  preloaded: PreloadedProductMeta
+): Promise<void> {
+  const bundlesByProductId = new Map<number, BundleItemRule[]>();
+  for (const row of visibleRaw) {
+    const items = normalizeBundleItems(row.bundleItemsJson);
+    if (items.length > 0) {
+      bundlesByProductId.set(Number(row.id), items);
+    }
+  }
+  if (bundlesByProductId.size > 0) {
+    preloaded.bundleInfoByProduct = await resolveBundleStockAndTitlesBatch(db, bundlesByProductId);
+  }
 }
 
 const HIDDEN_PUBLIC_KEYS = new Set([
@@ -249,6 +279,7 @@ export async function listStorefrontProducts(
     const ov = preloaded.overridesByProduct.get(Number(row.id));
     return ov?.is_listed !== 0;
   });
+  await attachPreloadedBundleInfo(db, visibleRaw, preloaded);
 
   let items = await Promise.all(
     visibleRaw.map((row) =>
@@ -293,16 +324,17 @@ export async function getStorefrontProductDetail(
     }
   }
 
-  const product = await enrichProduct(env, mapProductRowToSnake(row), tenant);
+  const upMapsPromise = loadHealthyUpstreamStockMapsRepo(db, env);
+  const upMaps = await upMapsPromise;
+  const product = await enrichProduct(env, mapProductRowToSnake(row), tenant, undefined, undefined, upMaps);
   const requiredPwd = (row.accessPassword || '').trim();
   const accessLocked = Boolean(requiredPwd) && accessCode.trim() !== requiredPwd;
 
-  const [cat, localBySpec, upMaps, groupBuyData] = await Promise.all([
+  const [cat, localBySpec, groupBuyData] = await Promise.all([
     findCategorySummaryById(db, product.category_id),
     product.stock_mode === 'cards' && product.bundle_items.length === 0
       ? loadAvailableCardCountsBySpec(db, product.id)
       : Promise.resolve(new Map<string, number>()),
-    loadHealthyUpstreamStockMapsRepo(db, env),
     !accessLocked && product.group_buy.enabled
       ? listProductOpenGroupBuys(env, tenant, String(product.id))
       : Promise.resolve({ sessions: [] }),
@@ -328,7 +360,7 @@ export async function getStorefrontProductDetail(
       specStock[s.id] = upCnt;
     } else if (product.stock_mode === 'cards') {
       specStock[s.id] = localCnt + upCnt;
-    } else if (upCnt > 0) {
+    } else {
       specStock[s.id] = Math.max(localCnt, upCnt);
     }
   }
@@ -374,6 +406,7 @@ export async function matchConciergeProducts(env: Env, tenant: TenantContext, pr
     const ov = preloaded.overridesByProduct.get(Number(row.id));
     return ov?.is_listed !== 0;
   });
+  await attachPreloadedBundleInfo(db, visibleRaw, preloaded);
 
   const all = await Promise.all(
     visibleRaw.map((r) =>
@@ -432,6 +465,7 @@ export async function matchConciergeProducts(env: Env, tenant: TenantContext, pr
 
 /** 查询当前站点启用中的帮助中心文档（分站按 inherit_platform_help 决定是否继承平台通用文章） */
 export async function listHelpArticles(env: Env, tenant: TenantContext) {
+  assertTenantActive(tenant);
   const db = createDb(env.DB);
   const ownerAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
   const inheritPlatform = tenant.capabilities?.inherit_platform_help !== false;
@@ -439,19 +473,90 @@ export async function listHelpArticles(env: Env, tenant: TenantContext) {
   return { articles };
 }
 
-/** 结账页优惠券预校验与折后试算（严格按当前租户隔离） */
-export async function validateCheckoutCoupon(env: Env, tenant: TenantContext, input: ValidateCouponInput) {
+/** 结账页优惠券预检与折后试算（严格按当前租户隔离，并在传入商品上下文时复用订单底价与毛利校验） */
+export async function validateCheckoutCoupon(
+  env: Env,
+  req: Request,
+  tenant: TenantContext,
+  input: ValidateCouponInput
+) {
+  assertTenantActive(tenant);
   const db = createDb(env.DB);
   const code = input.code.trim().toUpperCase();
   const subtotal = Number(input.subtotal || 0);
-  const ownerAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
+  const tenantAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : null;
+  const ownerAgentId = tenantAgentId ?? 0;
 
   const coupon = await findActiveCouponByCode(db, code, ownerAgentId);
   if (!coupon) throw Errors.notFound('优惠券不存在或已失效');
+
+  if (input.product_id && input.product_id > 0) {
+    const user = await getAuthUser(req, env, tenant);
+    const qty = Math.max(1, Number(input.quantity || 1));
+    const groupBuyMode =
+      input.group_buy_mode === 'start' || input.group_buy_mode === 'join' ? input.group_buy_mode : undefined;
+    const groupBuyCode = groupBuyMode === 'join' ? input.group_buy_code?.trim() || undefined : undefined;
+    const { product, specs, selectedSpec } = await loadRetailOrderProduct(
+      db,
+      tenantAgentId,
+      { product_id: input.product_id, spec_id: input.spec_id },
+      { skipCustomFieldValidation: true }
+    );
+    const commerce = await resolveCheckoutCommerceContext(db, {
+      siteAgentId: ownerAgentId,
+      product,
+      specId: selectedSpec.id,
+      qty,
+      user,
+      groupBuyMode,
+      groupBuyCode,
+      selectedCardId: input.selected_card_id,
+    });
+    const pricing = await resolveOrderPricing(env, db, {
+      tenant,
+      user,
+      productId: product.id,
+      selectedSpec,
+      specsCount: specs.length,
+      qty,
+      couponCode: code,
+      tierPricingJson: product.tierPricingJson,
+      productCostPrice: product.costPrice,
+      productOwnerAgentId: product.ownerAgentId,
+      baseProductPrice: product.basePrice,
+      flashSaleActivePrice: commerce.flashSalePrice,
+      groupBuyUnitPrice: commerce.groupBuyUnitPrice,
+      memberPrice: product.memberPrice,
+      extraSelectFee: commerce.cardSelectFee,
+    });
+    const promoPreview = resolveOrderPromoDeductionPreview({
+      user,
+      usePromoBalance: Boolean(input.use_promo_balance),
+      payableAmount: pricing.totalAmount,
+      productOwnerAgentId: product.ownerAgentId,
+      tenantAgentId,
+      buyerAgentForWholesale: pricing.buyerAgentForWholesale,
+      sellerCostFloor: pricing.sellerCostFloor,
+    });
+    return {
+      ok: true,
+      coupon: {
+        code: coupon.code,
+        name: coupon.name,
+        discount_type: coupon.discountType,
+        discount_value: coupon.discountValue,
+        min_order_amount: coupon.minOrderAmount,
+      },
+      discount_amount: pricing.couponDiscount,
+      final_amount: promoPreview.netTotalAmount,
+    };
+  }
+
   if (coupon.maxUses > 0 && coupon.usedCount >= coupon.maxUses) {
     throw Errors.validation('该优惠券已被领完');
   }
-  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+  const expiresAtTs = coupon.expiresAt ? Date.parse(coupon.expiresAt) : Number.NaN;
+  if (Number.isFinite(expiresAtTs) && expiresAtTs < Date.now()) {
     throw Errors.validation('该优惠券已过期');
   }
   if (subtotal > 0 && subtotal < coupon.minOrderAmount) {
@@ -477,8 +582,100 @@ export async function validateCheckoutCoupon(env: Env, tenant: TenantContext, in
   };
 }
 
+/** 结账页只读同源价格试算（精准计算优惠券截断与推广金可抵扣上限，严禁泄露分站拿货折扣或底价） */
+export async function previewStorefrontCheckout(
+  env: Env,
+  req: Request,
+  tenant: TenantContext,
+  input: StorefrontCheckoutPreviewInput
+): Promise<StorefrontCheckoutPreviewDto> {
+  assertTenantActive(tenant);
+  const db = createDb(env.DB);
+  const tenantAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : null;
+  const ownerAgentId = tenantAgentId ?? 0;
+  const user = await getAuthUser(req, env, tenant);
+  const qty = Math.max(1, Number(input.quantity || 1));
+  const groupBuyMode =
+    input.group_buy_mode === 'start' || input.group_buy_mode === 'join' ? input.group_buy_mode : undefined;
+  const groupBuyCode = groupBuyMode === 'join' ? input.group_buy_code?.trim() || undefined : undefined;
+
+  const { product, specs, selectedSpec } = await loadRetailOrderProduct(
+    db,
+    tenantAgentId,
+    { product_id: input.product_id, spec_id: input.spec_id },
+    { skipCustomFieldValidation: true }
+  );
+  const commerce = await resolveCheckoutCommerceContext(db, {
+    siteAgentId: ownerAgentId,
+    product,
+    specId: selectedSpec.id,
+    qty,
+    user,
+    groupBuyMode,
+    groupBuyCode,
+    selectedCardId: input.selected_card_id,
+  });
+
+  const buildPricingParams = (couponCode?: string) => ({
+    tenant,
+    user,
+    productId: product.id,
+    selectedSpec,
+    specsCount: specs.length,
+    qty,
+    couponCode,
+    tierPricingJson: product.tierPricingJson,
+    productCostPrice: product.costPrice,
+    productOwnerAgentId: product.ownerAgentId,
+    baseProductPrice: product.basePrice,
+    flashSaleActivePrice: commerce.flashSalePrice,
+    groupBuyUnitPrice: commerce.groupBuyUnitPrice,
+    memberPrice: product.memberPrice,
+    extraSelectFee: commerce.cardSelectFee,
+  });
+
+  const trimmedCoupon = (input.coupon_code || '').trim();
+  let pricing: Awaited<ReturnType<typeof resolveOrderPricing>>;
+  let couponValid = false;
+  let couponError: string | undefined;
+
+  if (trimmedCoupon) {
+    try {
+      pricing = await resolveOrderPricing(env, db, buildPricingParams(trimmedCoupon));
+      couponValid = true;
+    } catch (err) {
+      couponError = err instanceof Error ? err.message : '优惠券不可用';
+      pricing = await resolveOrderPricing(env, db, buildPricingParams(undefined));
+    }
+  } else {
+    pricing = await resolveOrderPricing(env, db, buildPricingParams(undefined));
+  }
+
+  const subtotal = Number((pricing.unitPrice * qty + commerce.cardSelectFee).toFixed(2));
+  const promoPreview = resolveOrderPromoDeductionPreview({
+    user,
+    usePromoBalance: input.use_promo_balance,
+    payableAmount: pricing.totalAmount,
+    productOwnerAgentId: product.ownerAgentId,
+    tenantAgentId,
+    buyerAgentForWholesale: pricing.buyerAgentForWholesale,
+    sellerCostFloor: pricing.sellerCostFloor,
+  });
+
+  return {
+    unit_price: pricing.unitPrice,
+    subtotal,
+    coupon_discount: pricing.couponDiscount,
+    coupon_valid: couponValid,
+    ...(couponError ? { coupon_error: couponError } : {}),
+    promo_used_amount: promoPreview.promoUsedAmount,
+    total_amount: promoPreview.netTotalAmount,
+  };
+}
+
 /** 登记缺货商品到货提醒订阅 */
 export async function subscribeRestockAlert(env: Env, tenant: TenantContext, input: RestockSubscribeInput) {
+  assertTenantActive(tenant);
   const db = createDb(env.DB);
   if (await isEmailBlacklisted(db, input.email)) {
     throw Errors.forbidden('该邮箱已被列入平台黑名单，无法登记到货提醒');

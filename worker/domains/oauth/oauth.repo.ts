@@ -9,6 +9,7 @@ import {
 import type { Env } from '../../env';
 import { decryptSecret, encryptSecret, maskSecret } from '../../infra/crypto';
 import type { AppDatabase } from '../../infra/db';
+import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import type { OAuthProviderCredentials } from './oauth.providers';
 
@@ -73,7 +74,25 @@ export async function saveOAuthConfigsByOwnerRepo(
   }
 ) {
   const prev = await loadOAuthConfigsByOwnerRepo(env, db, ownerAgentId);
-  const cleanBase = (input.callback_base_url ?? prev.callbackBaseUrl).trim().replace(/\/+$/, '');
+  const rawBase = (input.callback_base_url ?? prev.callbackBaseUrl).trim().replace(/\/+$/, '');
+  let cleanBase = '';
+  if (rawBase) {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawBase);
+    } catch {
+      throw Errors.validation('OAuth 回调基础域名格式无效，请填写如 https://example.com 的站点地址');
+    }
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.origin !== rawBase
+    ) {
+      throw Errors.validation('OAuth 回调基础域名仅支持纯 http(s):// Origin（不含路径、查询参数或凭据）');
+    }
+    cleanBase = parsed.origin;
+  }
   await db
     .insert(tenantSettings)
     .values({ ownerAgentId, key: CALLBACK_BASE_KEY, value: cleanBase })

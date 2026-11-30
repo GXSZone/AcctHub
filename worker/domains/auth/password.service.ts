@@ -1,5 +1,3 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
-import { passwordResetCodes, userSessions, users } from '../../db/schema/index';
 import type { Env, TenantContext } from '../../env';
 import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
 import { hashPassword, verifyPassword } from '../../infra/auth-crypto';
@@ -8,10 +6,24 @@ import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { sendSiteEmail } from '../../infra/mail';
 import { buildPasswordResetEmailTemplate } from '../../infra/mail.templates';
+import { assertDemoAccountMutable } from '../../middleware/demo-guard.middleware';
 import { resolveSiteBrandName } from '../payment/payment.order.repo';
-import { findUserById, findUserBySiteEmail, isEmailBlacklisted } from './auth.repo';
+import {
+  consumePasswordResetCodeAtomicRepo,
+  findLatestActivePasswordResetCodeRepo,
+  findUserById,
+  findUserBySiteEmail,
+  hasRecentPasswordResetRequestRepo,
+  incrementPasswordResetAttemptsRepo,
+  insertPasswordResetCodeRepo,
+  isEmailBlacklisted,
+  updatePasswordAndRevokeSessionsRepo,
+} from './auth.repo';
 import { getAuthUser } from './auth.service';
 import { issueAuthSession } from './auth.session';
+
+const PASSWORD_RESET_RESPONSE_MESSAGE =
+  '如果该邮箱已注册，我们已向其发送 6 位安全验证码，请查收邮件（10 分钟内有效）';
 
 function generateSixDigitCode(): string {
   const rand = new Uint32Array(1);
@@ -27,40 +39,27 @@ function formatSqlUtc(ms: number): string {
 export async function requestPasswordReset(env: Env, _req: Request, tenant: TenantContext, rawEmail: string) {
   const db = createDb(env.DB);
   const email = rawEmail.trim().toLowerCase();
+  assertDemoAccountMutable(env, email);
   const siteAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
 
   if (await isEmailBlacklisted(db, email)) {
-    throw Errors.forbidden('该邮箱已被列入平台黑名单，无法重置密码');
+    return { ok: true, message: PASSWORD_RESET_RESPONSE_MESSAGE };
   }
 
   const user = await findUserBySiteEmail(db, siteAgentId, email);
   if (!user) {
-    return {
-      ok: true,
-      message: '如果该邮箱已注册，我们已向其发送 6 位安全验证码，请查收邮件（10 分钟内有效）',
-    };
+    return { ok: true, message: PASSWORD_RESET_RESPONSE_MESSAGE };
   }
 
   // 防止 60 秒内重复刷发送验证码
-  const recent = await db
-    .select({ id: passwordResetCodes.id })
-    .from(passwordResetCodes)
-    .where(
-      and(
-        eq(passwordResetCodes.siteAgentId, siteAgentId),
-        eq(passwordResetCodes.email, email),
-        sql`${passwordResetCodes.createdAt} >= datetime('now', '-60 seconds')`
-      )
-    )
-    .limit(1);
-  if (recent.length > 0) {
+  if (await hasRecentPasswordResetRequestRepo(db, siteAgentId, email)) {
     throw Errors.rateLimited('验证码发送过于频繁，请 60 秒后再试', 60);
   }
 
   const code = generateSixDigitCode();
   const codeHash = await sha256Hex(`pwd-reset:${siteAgentId}:${email}:${code}`);
   const expiresAt = formatSqlUtc(Date.now() + 10 * 60 * 1000);
-  await db.insert(passwordResetCodes).values({
+  await insertPasswordResetCodeRepo(db, {
     siteAgentId,
     userId: user.id,
     email,
@@ -70,7 +69,7 @@ export async function requestPasswordReset(env: Env, _req: Request, tenant: Tena
 
   const brandName = await resolveSiteBrandName(db, siteAgentId);
   const tpl = buildPasswordResetEmailTemplate({ brandName, code });
-  let mailRes = await sendSiteEmail(env, siteAgentId, {
+  const mailRes = await sendSiteEmail(env, siteAgentId, {
     to: email,
     subject: tpl.subject,
     html: tpl.html,
@@ -78,7 +77,7 @@ export async function requestPasswordReset(env: Env, _req: Request, tenant: Tena
     scene: 'password_reset',
   });
   if (!mailRes.ok && siteAgentId > 0) {
-    mailRes = await sendSiteEmail(env, 0, {
+    await sendSiteEmail(env, 0, {
       to: email,
       subject: tpl.subject,
       html: tpl.html,
@@ -87,11 +86,7 @@ export async function requestPasswordReset(env: Env, _req: Request, tenant: Tena
     });
   }
 
-  return {
-    ok: true,
-    mail_sent: mailRes.ok,
-    message: '如果该邮箱已注册，我们已向其发送 6 位安全验证码，请查收邮件（10 分钟内有效）',
-  };
+  return { ok: true, message: PASSWORD_RESET_RESPONSE_MESSAGE };
 }
 
 /** 校验 6 位验证码并重置密码（防暴破 ≤ 5 次尝试 + 重置后立即吊销全部旧会话） */
@@ -102,23 +97,10 @@ export async function confirmPasswordReset(
 ) {
   const db = createDb(env.DB);
   const email = input.email.trim().toLowerCase();
+  assertDemoAccountMutable(env, email);
   const siteAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
 
-  const latestRows = await db
-    .select()
-    .from(passwordResetCodes)
-    .where(
-      and(
-        eq(passwordResetCodes.siteAgentId, siteAgentId),
-        eq(passwordResetCodes.email, email),
-        isNull(passwordResetCodes.usedAt),
-        sql`${passwordResetCodes.expiresAt} > datetime('now')`
-      )
-    )
-    .orderBy(desc(passwordResetCodes.id))
-    .limit(1);
-
-  const rec = latestRows[0];
+  const rec = await findLatestActivePasswordResetCodeRepo(db, siteAgentId, email);
   if (!rec) throw Errors.validation('验证码不存在或已过期，请重新获取');
   if (Number(rec.attempts || 0) >= 5) {
     throw Errors.rateLimited('验证码错误次数过多已失效，请重新获取新的验证码', 60);
@@ -126,31 +108,18 @@ export async function confirmPasswordReset(
 
   const expectedHash = await sha256Hex(`pwd-reset:${siteAgentId}:${email}:${input.code.trim()}`);
   if (!timingSafeEqual(expectedHash, rec.codeHash)) {
-    await db
-      .update(passwordResetCodes)
-      .set({ attempts: sql`${passwordResetCodes.attempts} + 1` })
-      .where(eq(passwordResetCodes.id, rec.id));
+    await incrementPasswordResetAttemptsRepo(db, rec.id);
     throw Errors.validation('验证码不正确，请核对后重试');
   }
 
   const user = await findUserBySiteEmail(db, siteAgentId, email);
   if (!user) throw Errors.notFound('会员账号不存在');
 
-  const consumed = await db
-    .update(passwordResetCodes)
-    .set({ usedAt: sql`datetime('now')` })
-    .where(and(eq(passwordResetCodes.id, rec.id), isNull(passwordResetCodes.usedAt)))
-    .returning({ id: passwordResetCodes.id });
-  if (consumed.length !== 1) throw Errors.validation('该验证码已被使用，请重新获取');
+  const consumed = await consumePasswordResetCodeAtomicRepo(db, rec.id);
+  if (!consumed) throw Errors.validation('该验证码已被使用，请重新获取');
 
   const newHash = await hashPassword(input.new_password);
-  await db.batch([
-    db
-      .update(users)
-      .set({ passwordHash: newHash, sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, user.id)),
-    db.delete(userSessions).where(eq(userSessions.userId, user.id)),
-  ]);
+  await updatePasswordAndRevokeSessionsRepo(db, user.id, newHash);
 
   return { ok: true, message: '密码重置成功，请使用新密码重新登录' };
 }
@@ -164,6 +133,7 @@ export async function changeOwnPassword(
 ) {
   const authUser = await getAuthUser(req, env, tenant);
   if (!authUser) throw Errors.unauthorized('请先登录后再修改密码');
+  assertDemoAccountMutable(env, authUser.email);
 
   const db = createDb(env.DB);
   const user = await findUserById(db, authUser.id);
@@ -174,13 +144,7 @@ export async function changeOwnPassword(
 
   const newHash = await hashPassword(input.new_password);
   const nextSessionVersion = Number(user.sessionVersion || 1) + 1;
-  await db.batch([
-    db
-      .update(users)
-      .set({ passwordHash: newHash, sessionVersion: nextSessionVersion })
-      .where(eq(users.id, user.id)),
-    db.delete(userSessions).where(eq(userSessions.userId, user.id)),
-  ]);
+  await updatePasswordAndRevokeSessionsRepo(db, user.id, newHash, nextSessionVersion);
 
   const loginSiteAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
   const token = await issueAuthSession(
@@ -212,13 +176,7 @@ export async function adminResetMemberPassword(
   }
 
   const newHash = await hashPassword(newPassword);
-  await db.batch([
-    db
-      .update(users)
-      .set({ passwordHash: newHash, sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, user.id)),
-    db.delete(userSessions).where(eq(userSessions.userId, user.id)),
-  ]);
+  await updatePasswordAndRevokeSessionsRepo(db, user.id, newHash);
 
   await recordAdminAudit(db, actor, {
     action: 'member.reset_password',

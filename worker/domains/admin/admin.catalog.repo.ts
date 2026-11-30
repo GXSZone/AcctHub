@@ -2,6 +2,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import {
   agentProductOverrides,
   agentProductPrices,
+  agentTiers,
   categories,
   categoryGroups,
   orders,
@@ -13,6 +14,45 @@ import {
   upstreamItems,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+
+export async function getSiteSettingValueRepo(db: AppDatabase, key: string): Promise<string> {
+  const [row] = await db
+    .select({ value: siteSettings.value })
+    .from(siteSettings)
+    .where(eq(siteSettings.key, key))
+    .limit(1);
+  return row?.value || '';
+}
+
+export async function getLowestMainAgentTierRepo(
+  db: AppDatabase
+): Promise<{ name: string; discount_rate: number } | null> {
+  const rows = await db
+    .select({ name: agentTiers.name, discountRate: agentTiers.discountRate })
+    .from(agentTiers)
+    .where(eq(agentTiers.ownerAgentId, 0))
+    .orderBy(asc(agentTiers.discountRate), desc(agentTiers.levelRank))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  return { name: String(row.name), discount_rate: Number(row.discountRate) };
+}
+
+/** 读取主站全部在售商品用于代理等级毛利防亏测算（严格隔离 ownerAgentId = 0，不混入分站私有商品） */
+export async function listActiveMainProductsForMarginRepo(db: AppDatabase) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+      basePrice: products.basePrice,
+      costPrice: products.costPrice,
+      upstreamCost: products.upstreamCost,
+      specsJson: products.specsJson,
+    })
+    .from(products)
+    .where(and(eq(products.isActive, 1), eq(products.ownerAgentId, 0)))
+    .orderBy(asc(products.id));
+}
 
 export async function upsertSiteSettingRepo(db: AppDatabase, key: string, value: string): Promise<void> {
   await db
@@ -32,12 +72,15 @@ export async function createCategoryGroupRepo(
 }
 
 export async function reorderCategoryGroupsRepo(db: AppDatabase, orderedIds: number[]): Promise<void> {
-  for (let i = 0; i < orderedIds.length; i++) {
-    await db
+  if (orderedIds.length === 0) return;
+  const queries = orderedIds.map((id, i) =>
+    db
       .update(categoryGroups)
       .set({ sortOrder: i + 1 })
-      .where(eq(categoryGroups.id, orderedIds[i]));
-  }
+      .where(eq(categoryGroups.id, id))
+  );
+  const [first, ...rest] = queries;
+  if (first) await db.batch([first, ...rest]);
 }
 
 export async function updateCategoryGroupRepo(
@@ -70,12 +113,15 @@ export async function createCategoryRepo(
 }
 
 export async function reorderCategoriesRepo(db: AppDatabase, orderedIds: number[]): Promise<void> {
-  for (let i = 0; i < orderedIds.length; i++) {
-    await db
+  if (orderedIds.length === 0) return;
+  const queries = orderedIds.map((id, i) =>
+    db
       .update(categories)
       .set({ sortOrder: i + 1 })
-      .where(eq(categories.id, orderedIds[i]));
-  }
+      .where(eq(categories.id, id))
+  );
+  const [first, ...rest] = queries;
+  if (first) await db.batch([first, ...rest]);
 }
 
 export async function updateCategoryRepo(

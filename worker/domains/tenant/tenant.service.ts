@@ -1,6 +1,5 @@
 import type { TenantCapabilitiesDto } from '@shared/index';
 import type { Env, TenantContext } from '../../env';
-import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
 import { createDb } from '../../infra/db';
 import {
   findPrimaryActiveHostname,
@@ -9,7 +8,7 @@ import {
   resolveTenantCapabilities,
   type TenantAgentRecord,
 } from './tenant.repo';
-import { getGlobalSaasPolicyRepo } from './tenant-settings.repo';
+import { loadTenantBootstrapSettingsRepo } from './tenant-settings.repo';
 
 const DEFAULT_MAIN_CAPABILITIES: TenantCapabilitiesDto = {
   allow_custom_domain: true,
@@ -163,18 +162,24 @@ function buildSubAgentTenantContext(
  * 4) 生产/线上域名严格要求命中主站白名单、已授权活跃 tenant_domains 或有效中性泛子域，
  *    任何未授权/待审/过期/已吊销域名一律硬拦截，绝不静默回落主站。
  */
+function normalizeRequestHost(rawHost: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const endBracket = trimmed.indexOf(']');
+    if (endBracket > 0) return trimmed.slice(0, endBracket + 1);
+  }
+  return trimmed.split(':')[0] ?? trimmed;
+}
+
 export async function resolveTenantContext(req: Request, env: Env): Promise<TenantContext> {
   const url = new URL(req.url);
   const rawHost = (url.hostname || req.headers.get('Host') || '').split(',')[0].trim();
-  const host = rawHost.split(':')[0].toLowerCase();
-  const isLoopbackRoot = !host || host === 'localhost' || host === '127.0.0.1';
+  const host = normalizeRequestHost(rawHost);
+  const isLoopbackRoot = !host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
   const isLocalSubdomain = host.endsWith('.localhost') && host.length > '.localhost'.length;
 
   const db = createDb(env.DB);
-  const [saasCfg, policy] = await Promise.all([
-    getCloudflareSaasConfig(env),
-    getGlobalSaasPolicyRepo(db, env.MAIN_HOSTNAMES),
-  ]);
+  const { saasCfg, policy } = await loadTenantBootstrapSettingsRepo(env, db, env.MAIN_HOSTNAMES);
 
   // 1. 直接访问中性 CNAME 接入域返回 404 反溯源
   if (saasCfg.cnameTarget && host && host === saasCfg.cnameTarget) {

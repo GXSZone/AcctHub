@@ -1,12 +1,15 @@
 import {
   conciergeMatchInputSchema,
   restockSubscribeInputSchema,
+  storefrontCheckoutPreviewSchema,
   storefrontProductParamSchema,
   storefrontProductsQuerySchema,
   validateCouponInputSchema,
 } from '@shared/index';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import type { AppBindings } from '../../env';
+import { Errors } from '../../infra/errors';
 import { withEdgeCache } from '../../infra/security';
 import { parseJsonBody, parseQueryParams, parseRouteParams } from '../../middleware/validate.middleware';
 import {
@@ -15,6 +18,7 @@ import {
   listHelpArticles,
   listStorefrontProducts,
   matchConciergeProducts,
+  previewStorefrontCheckout,
   subscribeRestockAlert,
   validateCheckoutCoupon,
 } from './storefront.service';
@@ -38,9 +42,18 @@ storefrontRoutes.get('/products', async (c) => {
   return withEdgeCache(c, 10, () => listStorefrontProducts(c.env, tenant, query));
 });
 
+const productDetailQuerySchema = z.object({
+  access_code: z.string().trim().max(64, '访问口令长度不能超过 64 个字符').optional(),
+});
+
 storefrontRoutes.get('/products/:idOrSlug', async (c) => {
   const { idOrSlug } = parseRouteParams(c, storefrontProductParamSchema);
-  const accessCode = (c.req.query('access_code') || c.req.header('X-Product-Access-Code') || '').trim();
+  const query = parseQueryParams(c, productDetailQuerySchema);
+  const headerCode = (c.req.header('X-Product-Access-Code') || '').trim();
+  if (headerCode.length > 64) {
+    throw Errors.validation('访问口令长度不能超过 64 个字符');
+  }
+  const accessCode = query.access_code || headerCode;
   const result = await getStorefrontProductDetail(c.env, c.get('tenant'), idOrSlug, accessCode);
   return c.json(result);
 });
@@ -58,7 +71,13 @@ storefrontRoutes.get('/help', async (c) => {
 
 storefrontRoutes.post('/coupons/validate', async (c) => {
   const input = await parseJsonBody(c, validateCouponInputSchema);
-  const result = await validateCheckoutCoupon(c.env, c.get('tenant'), input);
+  const result = await validateCheckoutCoupon(c.env, c.req.raw, c.get('tenant'), input);
+  return c.json(result);
+});
+
+storefrontRoutes.post('/checkout/preview', async (c) => {
+  const input = await parseJsonBody(c, storefrontCheckoutPreviewSchema);
+  const result = await previewStorefrontCheckout(c.env, c.req.raw, c.get('tenant'), input);
   return c.json(result);
 });
 

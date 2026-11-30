@@ -6,11 +6,17 @@ import {
   agentTiers,
   categories,
   categoryGroups,
+  orders,
   paymentIntents,
   paymentPlugins,
+  products,
   users,
   walletTransactions,
 } from '../../worker/db/schema/index';
+import {
+  prepareAffiliateRewardAfterOrderFinalization,
+  reserveOrderPromoAtomically,
+} from '../../worker/domains/account/affiliate-posting.repo';
 import { createTestApp } from './helpers/test-app';
 
 describe('分销定价与 SEO：阶梯批发价、Affiliate 永久推广消费金与退单追缴、资金守恒与分站主题', () => {
@@ -680,6 +686,87 @@ describe('分销定价与 SEO：阶梯批发价、Affiliate 永久推广消费�
         { headers: { Authorization: `Bearer ${ownerToken}` } }
       );
       expect(ownerAffAfter.data.promo_balance).toBe(45);
+    } finally {
+      app.close();
+    }
+  });
+
+  it('分站私有商品（ownerAgentId > 0）严禁生成 affiliate_ledgers 返佣，且 reserveOrderPromoAtomically 正确保留 payableAmount 中间态', async () => {
+    const app = createTestApp({ ADMIN_SECRET: 'm1-priv-aff-admin' });
+    try {
+      const regRef = await app.jsonRequest<{ token: string; user: { id: number; referral_code: string } }>(
+        '/api/auth/register',
+        { method: 'POST', body: JSON.stringify({ email: 'priv-ref@test.local', password: 'Password123!' }) }
+      );
+      const regBuyer = await app.jsonRequest<{ token: string; user: { id: number } }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: 'priv-buyer@test.local',
+          password: 'Password123!',
+          referral_code: regRef.data.user.referral_code,
+        }),
+      });
+      await app.db.update(users).set({ promoBalance: 20 }).where(eq(users.id, regBuyer.data.user.id));
+
+      const [privProd] = await app.db
+        .insert(products)
+        .values({
+          ownerAgentId: 77,
+          productSource: 'tenant_private',
+          categoryId: 1,
+          slug: 'priv-aff-test',
+          title: '私有防刷商品',
+          basePrice: 100,
+        })
+        .returning();
+
+      await app.db.insert(orders).values({
+        orderNo: 'ORD-PRIV-AFF-1',
+        userId: regBuyer.data.user.id,
+        agentId: 77,
+        productOwnerAgentId: 77,
+        settlementMode: 'tenant_direct_collect',
+        contactEmail: 'priv-buyer@test.local',
+        productId: privProd.id,
+        productTitle: '私有防刷商品',
+        unitPrice: 100,
+        totalAmount: 100,
+        status: 'delivered',
+      });
+      // 确保私有商品调用 prepareAffiliateRewardAfterOrderFinalization 不会写入任何返佣
+      const stmts = await prepareAffiliateRewardAfterOrderFinalization(app.db, 'ORD-PRIV-AFF-1', 'delivered');
+      for (const s of stmts) await s;
+      expect(
+        await app.db.select().from(affiliateLedgers).where(eq(affiliateLedgers.orderNo, 'ORD-PRIV-AFF-1'))
+      ).toEqual([]);
+
+      // 测试 reserveOrderPromoAtomically 传入 payableAmount 时（总价 120、可抵扣上限 40、用户可用 20 -> 实付应更新为 100）
+      await app.db.insert(orders).values({
+        orderNo: 'ORD-PROMO-CAP',
+        userId: regBuyer.data.user.id,
+        agentId: 77,
+        productOwnerAgentId: 0,
+        contactEmail: 'priv-buyer@test.local',
+        productId: 1,
+        productTitle: '代销底价保护商品',
+        unitPrice: 120,
+        totalAmount: 120,
+        status: 'processing',
+      });
+      const used = await reserveOrderPromoAtomically(
+        app.db,
+        {
+          userId: regBuyer.data.user.id,
+          maxAmount: 40,
+          orderNo: 'ORD-PROMO-CAP',
+          note: '代销抵扣上限测试',
+        },
+        { payableAmount: 120 }
+      );
+      expect(used).toBe(20);
+      const [ordAfter] = await app.db.select().from(orders).where(eq(orders.orderNo, 'ORD-PROMO-CAP'));
+      expect(ordAfter.promoUsedAmount).toBe(20);
+      expect(ordAfter.totalAmount).toBe(100);
     } finally {
       app.close();
     }

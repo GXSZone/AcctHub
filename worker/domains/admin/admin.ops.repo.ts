@@ -81,6 +81,20 @@ export async function deleteHelpArticleRepo(db: AppDatabase, id: number): Promis
   await db.delete(helpArticles).where(eq(helpArticles.id, id));
 }
 
+export async function findAgentByIdRepo(db: AppDatabase, agentId: number) {
+  const rows = await db.select().from(agents).where(eq(agents.id, agentId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function findMainAgentTierByIdRepo(db: AppDatabase, tierId: number) {
+  const rows = await db
+    .select()
+    .from(agentTiers)
+    .where(and(eq(agentTiers.id, tierId), eq(agentTiers.ownerAgentId, 0)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 export async function updateAgentAndCascadeFloorRepo(
   db: AppDatabase,
   agentId: number,
@@ -141,12 +155,17 @@ export async function updateMainAgentTierAndCascadeRepo(
   if (patch.discountRate !== undefined && Number.isFinite(Number(patch.discountRate))) {
     const floorRate = Number(Number(patch.discountRate).toFixed(2));
     const boundAgents = await db.select({ id: agents.id }).from(agents).where(eq(agents.tierId, tierId));
-    const agentIds = boundAgents.map((a) => a.id);
-    if (agentIds.length > 0) {
+    const agentIds = Array.from(
+      new Set(boundAgents.map((a) => a.id).filter((id) => Number.isSafeInteger(id) && id > 0))
+    );
+    // 分片更新避免同一等级绑定大量代理时超过 Cloudflare D1 100 绑定参数上限
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < agentIds.length; i += CHUNK_SIZE) {
+      const chunk = agentIds.slice(i, i + CHUNK_SIZE);
       await db
         .update(agentTiers)
         .set({ discountRate: floorRate })
-        .where(and(inArray(agentTiers.ownerAgentId, agentIds), lt(agentTiers.discountRate, floorRate)));
+        .where(and(inArray(agentTiers.ownerAgentId, chunk), lt(agentTiers.discountRate, floorRate)));
     }
   }
 }
@@ -163,20 +182,6 @@ export async function deleteMainAgentTierRepo(db: AppDatabase, tierId: number): 
 export async function findWithdrawalByIdRepo(db: AppDatabase, id: number) {
   const rows = await db.select().from(agentWithdrawals).where(eq(agentWithdrawals.id, id)).limit(1);
   return rows[0] ?? null;
-}
-
-export async function lockWithdrawalProcessedCasRepo(
-  db: AppDatabase,
-  id: number,
-  nextStatus: 'paid' | 'rejected',
-  adminNote: string
-): Promise<boolean> {
-  const updated = await db
-    .update(agentWithdrawals)
-    .set({ status: nextStatus, adminNote, processedAt: sql`datetime('now')` })
-    .where(and(eq(agentWithdrawals.id, id), eq(agentWithdrawals.status, 'pending')))
-    .returning({ id: agentWithdrawals.id });
-  return updated.length === 1;
 }
 
 export async function createCouponRepo(
@@ -289,13 +294,20 @@ export async function updateAdminTicketStatusRepo(
     .where(eq(supportTickets.id, ticketId));
 }
 
+export async function findPaymentPluginByIdRepo(db: AppDatabase, id: string) {
+  const rows = await db.select().from(paymentPlugins).where(eq(paymentPlugins.id, id)).limit(1);
+  return rows[0] ?? null;
+}
+
 export async function updatePaymentPluginRepo(
   db: AppDatabase,
   id: string,
   patch: { enabled?: number; configJson?: string }
-): Promise<void> {
-  if (patch.enabled === undefined && patch.configJson === undefined) return;
-  await db
+): Promise<boolean> {
+  if (patch.enabled === undefined && patch.configJson === undefined) {
+    return (await findPaymentPluginByIdRepo(db, id)) !== null;
+  }
+  const updated = await db
     .update(paymentPlugins)
     .set({
       enabled: patch.enabled,
@@ -305,5 +317,7 @@ export async function updatePaymentPluginRepo(
           : sql`json_patch(CASE WHEN json_valid(${paymentPlugins.configJson}) THEN ${paymentPlugins.configJson} ELSE '{}' END, ${patch.configJson})`,
       updatedAt: sql`datetime('now')`,
     })
-    .where(eq(paymentPlugins.id, id));
+    .where(eq(paymentPlugins.id, id))
+    .returning({ id: paymentPlugins.id });
+  return updated.length > 0;
 }

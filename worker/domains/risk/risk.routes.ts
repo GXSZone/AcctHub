@@ -4,8 +4,9 @@ import {
   riskControlConfigSchema,
   riskEmergencyModeInputSchema,
 } from '@shared/index';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import type { AppBindings } from '../../env';
+import { getClientIp } from '../../infra/security';
 import { parseJsonBody, parseRouteParams } from '../../middleware/validate.middleware';
 import {
   addAdminIpBlacklist,
@@ -18,17 +19,15 @@ import {
 
 export const adminRiskRoutes = new Hono<AppBindings>();
 
-function readActor(c: {
-  get: (key: 'user') => { id: number; email: string; role: string } | null;
-  req: { header: (name: string) => string | undefined };
-}) {
+function readActor(c: Context<AppBindings>) {
   const adminUser = c.get('user');
   return {
     actorUserId: adminUser?.id ?? 0,
     actorEmail: adminUser?.email ?? 'admin',
     actorRole: adminUser?.role ?? 'admin',
-    ip: c.req.header('CF-Connecting-IP') || '',
+    ip: getClientIp(c.req.raw),
     userAgent: c.req.header('User-Agent') || '',
+    requestId: c.get('requestId'),
   };
 }
 

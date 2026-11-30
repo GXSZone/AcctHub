@@ -61,27 +61,44 @@ export async function queryAdminMembersRepo(db: AppDatabase, query: AdminMembers
       .from(users),
   ]);
 
-  const userIds = rows.map((r) => r.id);
-  const siteAgentIds = [...new Set(rows.map((r) => r.siteAgentId).filter((id) => id > 0))];
+  const userIds = Array.from(
+    new Set(rows.map((r) => r.id).filter((id) => Number.isSafeInteger(id) && id > 0))
+  );
+  const siteAgentIds = Array.from(
+    new Set(rows.map((r) => r.siteAgentId).filter((id) => Number.isSafeInteger(id) && id > 0))
+  );
+  const CHUNK_SIZE = 50;
 
   const [orderStatsRows, siteRows] = await Promise.all([
-    userIds.length > 0
-      ? db
+    (async () => {
+      const out: Array<{ userId: number | null; orderCount: number; totalSpent: number }> = [];
+      for (let i = 0; i < userIds.length; i += CHUNK_SIZE) {
+        const chunk = userIds.slice(i, i + CHUNK_SIZE);
+        const part = await db
           .select({
             userId: orders.userId,
             orderCount: sql<number>`count(*)`,
             totalSpent: sql<number>`COALESCE(ROUND(SUM(${orders.totalAmount}), 2), 0)`,
           })
           .from(orders)
-          .where(and(inArray(orders.userId, userIds), inArray(orders.status, RECOGNIZED_ORDER_STATUSES)))
-          .groupBy(orders.userId)
-      : Promise.resolve([]),
-    siteAgentIds.length > 0
-      ? db
+          .where(and(inArray(orders.userId, chunk), inArray(orders.status, RECOGNIZED_ORDER_STATUSES)))
+          .groupBy(orders.userId);
+        out.push(...part);
+      }
+      return out;
+    })(),
+    (async () => {
+      const out: Array<{ id: number; slug: string; brandName: string }> = [];
+      for (let i = 0; i < siteAgentIds.length; i += CHUNK_SIZE) {
+        const chunk = siteAgentIds.slice(i, i + CHUNK_SIZE);
+        const part = await db
           .select({ id: agents.id, slug: agents.slug, brandName: agents.brandName })
           .from(agents)
-          .where(inArray(agents.id, siteAgentIds))
-      : Promise.resolve([]),
+          .where(inArray(agents.id, chunk));
+        out.push(...part);
+      }
+      return out;
+    })(),
   ]);
 
   const orderStatMap = new Map(

@@ -1,12 +1,20 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
-import { tenantSsoTickets, users } from '../../db/schema/index';
 import type { Env, TenantContext } from '../../env';
 import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
 import { sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { sanitizeSafeRedirectPath } from '../../infra/http';
 import { findPrimaryActiveHostname } from '../tenant/tenant.repo';
-import { findAgentByUserId, mapAgentRowWithSecret, mapAuthUserRow } from './auth.repo';
+import {
+  consumeTenantSsoTicketAtomicRepo,
+  findAgentByUserId,
+  findUserById,
+  insertTenantSsoTicketRepo,
+  isEmailBlacklisted,
+  mapAgentRowWithSecret,
+  mapAuthUserRow,
+  purgeExpiredTenantSsoTicketsRepo,
+} from './auth.repo';
 import { getAuthUser, getUserAgentTier } from './auth.service';
 import { issueAuthSession } from './auth.session';
 
@@ -19,9 +27,7 @@ function generateRawSsoTicket(): string {
 }
 
 function sanitizeRedirectPath(raw?: string): string {
-  const trimmed = (raw || '/agent').trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/agent';
-  return trimmed;
+  return sanitizeSafeRedirectPath(raw, '/agent');
 }
 
 /** 计算分站当前权威访问源（优先活跃自定义主域 → 中性泛子域 → 本地 <slug>.localhost:<port>） */
@@ -76,7 +82,7 @@ export async function issueTenantSsoTicket(
   const nextPath = sanitizeRedirectPath(redirectPath);
   const expiresAt = Date.now() + SSO_TICKET_TTL_MS;
 
-  await db.insert(tenantSsoTickets).values({
+  await insertTenantSsoTicketRepo(db, {
     ticketHash,
     userId: user.id,
     targetAgentId: agentRow.id,
@@ -113,26 +119,19 @@ export async function exchangeTenantSsoTicket(env: Env, tenant: TenantContext, r
   const ticketHash = await sha256Hex(rawTicket.trim());
   const nowMs = Date.now();
 
-  const claimed = await db
-    .update(tenantSsoTickets)
-    .set({ usedAt: nowMs })
-    .where(
-      and(
-        eq(tenantSsoTickets.ticketHash, ticketHash),
-        eq(tenantSsoTickets.targetAgentId, tenant.agentId),
-        isNull(tenantSsoTickets.usedAt),
-        gt(tenantSsoTickets.expiresAt, nowMs)
-      )
-    )
-    .returning();
-
-  const ticketRow = claimed[0];
+  const ticketRow = await consumeTenantSsoTicketAtomicRepo(db, ticketHash, tenant.agentId, nowMs);
   if (!ticketRow) {
     throw Errors.unauthorized('免登票据无效、已使用或已过期，请从主站重新进入');
   }
 
-  const [userRow] = await db.select().from(users).where(eq(users.id, ticketRow.userId)).limit(1);
+  const userRow = await findUserById(db, ticketRow.userId);
   if (!userRow) throw Errors.unauthorized('对应账户不存在');
+  if (userRow.role === 'admin') {
+    throw Errors.forbidden('管理员账号不支持跨站免登票据');
+  }
+  if ((userRow.status && userRow.status !== 'active') || (await isEmailBlacklisted(db, userRow.email))) {
+    throw Errors.forbidden('该账号已被平台拉黑或限制登录');
+  }
 
   const agentRow = await findAgentByUserId(db, userRow.id);
   if (agentRow?.status !== 'active' || agentRow.id !== tenant.agentId) {
@@ -140,21 +139,23 @@ export async function exchangeTenantSsoTicket(env: Env, tenant: TenantContext, r
   }
 
   const [token, agentMapped, tier] = await Promise.all([
-    issueAuthSession(db, env, {
-      id: userRow.id,
-      role: userRow.role,
-      siteAgentId: userRow.siteAgentId,
-      sessionVersion: userRow.sessionVersion,
-    }),
+    issueAuthSession(
+      db,
+      env,
+      {
+        id: userRow.id,
+        role: userRow.role,
+        siteAgentId: userRow.siteAgentId,
+        sessionVersion: userRow.sessionVersion,
+      },
+      tenant.agentId
+    ),
     mapAgentRowWithSecret(env, agentRow),
     getUserAgentTier(env, userRow.id),
   ]);
 
   // 顺手清理过期历史票据（非致命）
-  await db
-    .delete(tenantSsoTickets)
-    .where(sql`${tenantSsoTickets.expiresAt} < ${nowMs - 300_000}`)
-    .catch(() => undefined);
+  await purgeExpiredTenantSsoTicketsRepo(db, nowMs - 300_000);
 
   return {
     ok: true,

@@ -1,8 +1,6 @@
 import type { RiskControlConfig, RiskEmergencyMode } from '@shared/contracts/risk.contract';
-import { eq } from 'drizzle-orm';
-import { orders, siteSettings } from '../../db/schema/index';
 import type { Env } from '../../env';
-import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
+import type { AuditActorContext } from '../../infra/audit';
 import { type AppDatabase, createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { sendSiteEmail } from '../../infra/mail';
@@ -14,6 +12,8 @@ import {
   addIpBlacklistRepo,
   countDeliveredCardsInWindowRepo,
   countPendingOrdersInWindowRepo,
+  countRiskReviewOrdersRepo,
+  findSiteBrandNameRepo,
   hasRecentRiskEventRepo,
   insertRiskEventRepo,
   isIpBlacklistedRepo,
@@ -43,12 +43,7 @@ async function resolveAlertEmails(db: AppDatabase, cfg: RiskControlConfig): Prom
 }
 
 async function resolveBrandName(db: AppDatabase): Promise<string> {
-  const rows = await db
-    .select({ value: siteSettings.value })
-    .from(siteSettings)
-    .where(eq(siteSettings.key, 'brand_name'))
-    .limit(1);
-  return rows[0]?.value || 'AcctHub';
+  return findSiteBrandNameRepo(db);
 }
 
 /**
@@ -317,12 +312,12 @@ export async function runScheduledFinanceSentinel(
 /** 管理端读取风控配置与实时熔断看板状态 */
 export async function getAdminRiskOverview(env: Env) {
   const db = createDb(env.DB);
-  const [config, cards5m, cards1h, upstreamToday, pendingReviewRows, ipList, events] = await Promise.all([
+  const [config, cards5m, cards1h, upstreamToday, riskReviewOrders, ipList, events] = await Promise.all([
     loadRiskControlConfigRepo(db),
     countDeliveredCardsInWindowRepo(db, 5),
     countDeliveredCardsInWindowRepo(db, 60),
     sumUpstreamSpendTodayRepo(db),
-    db.select({ id: orders.id }).from(orders).where(eq(orders.status, 'risk_review')),
+    countRiskReviewOrdersRepo(db),
     listIpBlacklistRepo(db),
     listRiskEventsRepo(db, 60),
   ]);
@@ -332,7 +327,7 @@ export async function getAdminRiskOverview(env: Env) {
       cards_5m: cards5m,
       cards_1h: cards1h,
       upstream_spend_today: upstreamToday,
-      risk_review_orders: pendingReviewRows.length,
+      risk_review_orders: riskReviewOrders,
     },
     ip_blacklist: ipList.map((r) => ({
       id: r.id,
@@ -356,17 +351,10 @@ export async function getAdminRiskOverview(env: Env) {
   };
 }
 
-export async function updateAdminRiskConfig(env: Env, actor: AuditActorContext, cfg: RiskControlConfig) {
+export async function updateAdminRiskConfig(env: Env, _actor: AuditActorContext, cfg: RiskControlConfig) {
   const db = createDb(env.DB);
   await saveRiskControlConfigRepo(db, cfg);
   bumpEdgeCacheVersion();
-  await recordAdminAudit(db, actor, {
-    action: 'risk.update_config',
-    targetType: 'settings',
-    targetId: 0,
-    summary: `更新全站安全风控阈值与策略（紧急模式：${cfg.emergency_mode}）`,
-    after: cfg,
-  });
   return { ok: true, config: cfg };
 }
 
@@ -379,13 +367,6 @@ export async function switchAdminEmergencyMode(
   const db = createDb(env.DB);
   await setRiskEmergencyModeRepo(db, mode);
   bumpEdgeCacheVersion();
-  await recordAdminAudit(db, actor, {
-    action: `risk.emergency_${mode}`,
-    targetType: 'settings',
-    targetId: 0,
-    summary: `切换紧急止损模式为「${mode}」${reason ? `（原因：${reason}）` : ''}`,
-    after: { emergency_mode: mode, reason },
-  });
   if (mode !== 'normal') {
     await dispatchEmergencyTripleAlert(env, db, {
       eventType: `manual_emergency_${mode}`,
@@ -408,12 +389,6 @@ export async function addAdminIpBlacklist(
     reason: input.reason,
     createdBy: actor.actorEmail,
   });
-  await recordAdminAudit(db, actor, {
-    action: 'risk.ip_blacklist_add',
-    targetType: 'ip_blacklist',
-    targetId: row.id,
-    summary: `将 IP/网段 ${row.ipPattern} 加入全站黑名单`,
-  });
   return {
     ok: true,
     item: {
@@ -426,15 +401,9 @@ export async function addAdminIpBlacklist(
   };
 }
 
-export async function deleteAdminIpBlacklist(env: Env, actor: AuditActorContext, id: number) {
+export async function deleteAdminIpBlacklist(env: Env, _actor: AuditActorContext, id: number) {
   const db = createDb(env.DB);
   await removeIpBlacklistRepo(db, id);
-  await recordAdminAudit(db, actor, {
-    action: 'risk.ip_blacklist_delete',
-    targetType: 'ip_blacklist',
-    targetId: id,
-    summary: `移出 IP 黑名单条目 #${id}`,
-  });
   return { ok: true };
 }
 

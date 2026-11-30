@@ -7,6 +7,7 @@ import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import { ipBlacklist, orders, riskEvents, siteSettings, users } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import { parseIpv6Groups } from '../../infra/http';
 
 const RISK_KEYS = [
   'risk_emergency_mode',
@@ -95,36 +96,77 @@ function ipv4ToInt(ip: string): number | null {
   return num >>> 0;
 }
 
+function ipv6ToBigInt(ip: string): bigint | null {
+  const groups = parseIpv6Groups(ip);
+  if (!groups) return null;
+  let value = 0n;
+  for (const g of groups) {
+    value = (value << 16n) | BigInt(g);
+  }
+  return value;
+}
+
+/** 若为 IPv4-mapped IPv6 (::ffff:a.b.c.d)，提取其对应 IPv4 32 位整数以支持交叉匹配 */
+function extractMappedIpv4(ip: string): number | null {
+  const groups = parseIpv6Groups(ip);
+  if (!groups) return null;
+  const isMapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+  if (!isMapped) return null;
+  return (((groups[6] ?? 0) << 16) | (groups[7] ?? 0)) >>> 0;
+}
+
 function matchesIpPattern(ip: string, pattern: string): boolean {
-  const target = ip.trim().toLowerCase();
-  const pat = pattern.trim().toLowerCase();
+  const target = ip
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  const pat = pattern
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   if (!target || !pat) return false;
   if (target === pat) return true;
+
+  // 支持 CIDR（IPv4 /0..32 与 IPv6 /0..128）
   if (pat.includes('/')) {
-    const [base, bitsStr] = pat.split('/');
-    const bits = Number(bitsStr);
-    const ipInt = ipv4ToInt(target);
-    const baseInt = ipv4ToInt(base);
+    const slashIdx = pat.indexOf('/');
+    const base = pat.slice(0, slashIdx);
+    const bits = Number(pat.slice(slashIdx + 1));
+    const ipInt = ipv4ToInt(target) ?? extractMappedIpv4(target);
+    const baseInt = ipv4ToInt(base) ?? extractMappedIpv4(base);
     if (ipInt !== null && baseInt !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
       const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
       return (ipInt & mask) === (baseInt & mask);
     }
+    const ipV6 = ipv6ToBigInt(target);
+    const baseV6 = ipv6ToBigInt(base);
+    if (ipV6 !== null && baseV6 !== null && Number.isInteger(bits) && bits >= 0 && bits <= 128) {
+      const shift = BigInt(128 - bits);
+      return ipV6 >> shift === baseV6 >> shift;
+    }
+    return false;
+  }
+
+  // 非 CIDR 精确比较时，对 IPv6 展开规范化及 IPv4-mapped IPv6 互转比较
+  const ipV4 = ipv4ToInt(target) ?? extractMappedIpv4(target);
+  const patV4 = ipv4ToInt(pat) ?? extractMappedIpv4(pat);
+  if (ipV4 !== null && patV4 !== null) {
+    return ipV4 === patV4;
+  }
+  const ipV6 = ipv6ToBigInt(target);
+  const patV6 = ipv6ToBigInt(pat);
+  if (ipV6 !== null && patV6 !== null) {
+    return ipV6 === patV6;
   }
   return false;
 }
 
-/** 检查 IP 是否命中全站 IP / CIDR 黑名单 */
+/** 检查 IP 是否命中全站 IP / CIDR 黑名单（支持 IPv6 规范化展开与 CIDR，不截断规则集） */
 export async function isIpBlacklistedRepo(db: AppDatabase, ip: string): Promise<boolean> {
-  if (!ip || ip === '127.0.0.1' || ip === '::1') {
-    const exact = await db
-      .select({ id: ipBlacklist.id })
-      .from(ipBlacklist)
-      .where(eq(ipBlacklist.ipPattern, ip))
-      .limit(1);
-    return exact.length > 0;
-  }
-  const rows = await db.select({ ipPattern: ipBlacklist.ipPattern }).from(ipBlacklist).limit(500);
-  return rows.some((r) => matchesIpPattern(ip, r.ipPattern));
+  const cleanIp = ip.trim();
+  if (!cleanIp) return false;
+  const rows = await db.select({ ipPattern: ipBlacklist.ipPattern }).from(ipBlacklist);
+  return rows.some((r) => matchesIpPattern(cleanIp, r.ipPattern));
 }
 
 export async function listIpBlacklistRepo(db: AppDatabase) {
@@ -264,4 +306,21 @@ export async function listSuperAdminEmailsRepo(db: AppDatabase): Promise<string[
     .from(users)
     .where(and(eq(users.role, 'admin'), or(eq(users.status, 'active'), eq(users.status, ''))));
   return rows.map((r) => r.email).filter(Boolean);
+}
+
+export async function findSiteBrandNameRepo(db: AppDatabase): Promise<string> {
+  const rows = await db
+    .select({ value: siteSettings.value })
+    .from(siteSettings)
+    .where(eq(siteSettings.key, 'brand_name'))
+    .limit(1);
+  return rows[0]?.value || 'AcctHub';
+}
+
+export async function countRiskReviewOrdersRepo(db: AppDatabase): Promise<number> {
+  const rows = await db
+    .select({ c: sql<number>`count(*)` })
+    .from(orders)
+    .where(eq(orders.status, 'risk_review'));
+  return Number(rows[0]?.c || 0);
 }

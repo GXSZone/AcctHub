@@ -3,7 +3,7 @@ import type { Env } from '../../env';
 import { decryptSecret, encryptSecret, maskSecret } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
-import { assertSafeOutboundUrl } from '../../infra/http';
+import { assertSafeOutboundUrl, isRedirectStatus } from '../../infra/http';
 import { listAiSettingEntriesRepo, upsertAiSettingEntriesRepo } from './ai.repo';
 
 export type { AiProvider };
@@ -90,12 +90,15 @@ async function loadAiConfig(env: Env, readCredential = true): Promise<AiConfig> 
       ? await decryptSecret(env, storedKey, aiCredentialScope(provider, baseUrl)).catch(() => '')
       : '';
 
+  const rawTemp = Number(map.get('ai_temperature') ?? 0.6);
+  const temperature = Number.isFinite(rawTemp) ? Math.min(1.2, Math.max(0, rawTemp)) : 0.6;
+
   return {
     provider,
     base_url: baseUrl,
     api_key: apiKey,
     model: map.get('ai_model') || 'gpt-5-mini',
-    temperature: Math.min(1.2, Math.max(0, Number(map.get('ai_temperature') ?? 0.6))),
+    temperature,
     system_prompt: map.get('ai_system_prompt') || DEFAULT_SYSTEM_PROMPT,
   };
 }
@@ -180,11 +183,20 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
   if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
     throw Errors.upstream('AI 返回内容未包含合法 JSON 对象，请检查模型配置或重试');
   }
-  return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('非 JSON 对象');
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw Errors.upstream('AI 返回的 JSON 格式解析失败，请检查模型输出或重试');
+  }
 }
 
 async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt: string): Promise<string> {
-  if (!config.api_key.trim()) {
+  const cleanApiKey = config.api_key.trim();
+  if (!cleanApiKey) {
     throw Errors.validation('尚未配置 AI API Key，请先在「AI 文案引擎」中填入真实大模型密钥');
   }
   const base = canonicalAiBaseUrl(config.base_url);
@@ -195,10 +207,11 @@ async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt:
       : `${base.endsWith('/v1') ? base : `${base}/v1`}/messages`;
     const resp = await fetch(endpoint, {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25_000),
       headers: {
         'Content-Type': 'application/json',
-        'x-api-key': config.api_key.trim(),
+        'x-api-key': cleanApiKey,
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
@@ -209,6 +222,9 @@ async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt:
         messages: [{ role: 'user', content: userPrompt }],
       }),
     });
+    if (isRedirectStatus(resp.status)) {
+      throw Errors.upstream('Anthropic 接口返回异常重定向，已安全拦截');
+    }
     if (!resp.ok) {
       throw Errors.upstream(`Anthropic 接口异常 (HTTP ${resp.status})`);
     }
@@ -226,8 +242,9 @@ async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt:
     const endpoint = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const resp = await fetch(endpoint, {
       method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.api_key },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(25_000),
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanApiKey },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -237,6 +254,9 @@ async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt:
         },
       }),
     });
+    if (isRedirectStatus(resp.status)) {
+      throw Errors.upstream('Gemini 接口返回异常重定向，已安全拦截');
+    }
     if (!resp.ok) {
       throw Errors.upstream(`Gemini 接口异常 (HTTP ${resp.status})`);
     }
@@ -268,13 +288,17 @@ async function callRemoteLlm(config: AiConfig, systemPrompt: string, userPrompt:
 
   const resp = await fetch(endpoint, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(25_000),
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.api_key.trim()}`,
+      Authorization: `Bearer ${cleanApiKey}`,
     },
     body: JSON.stringify(payload),
   });
+  if (isRedirectStatus(resp.status)) {
+    throw Errors.upstream('AI 接口返回异常重定向，已安全拦截');
+  }
   if (!resp.ok) {
     throw Errors.upstream(`AI 接口返回异常 (HTTP ${resp.status})`);
   }

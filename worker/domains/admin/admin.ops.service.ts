@@ -5,7 +5,10 @@ import { hmacSha256Hex, sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { bumpEdgeCacheVersion } from '../../infra/security';
-import { rejectWithdrawalWithWalletPosting } from '../agent/withdrawal-posting.repo';
+import {
+  approveWithdrawalPaidWithReceivableOffsetRepo,
+  rejectWithdrawalWithWalletPosting,
+} from '../agent/withdrawal-posting.repo';
 import { checkTierDiscountAgainstProducts } from './admin.margin';
 import {
   countAgentsUsingTierRepo,
@@ -14,9 +17,10 @@ import {
   deleteAvailableCdkRepo,
   deleteCouponRepo,
   deleteMainAgentTierRepo,
+  findAgentByIdRepo,
+  findMainAgentTierByIdRepo,
   findWithdrawalByIdRepo,
   insertRechargeCdksRepo,
-  lockWithdrawalProcessedCasRepo,
   updateAgentAndCascadeFloorRepo,
   updateCouponActiveRepo,
   updateMainAgentTierAndCascadeRepo,
@@ -37,18 +41,45 @@ export async function updateAdminAgent(
     allow_own_payment_override?: number | null;
   }
 ) {
+  const db = createDb(env.DB);
+  const existing = await findAgentByIdRepo(db, agentId);
+  if (!existing) {
+    throw Errors.notFound('代理账号不存在');
+  }
+
   const patch: Record<string, unknown> = {};
-  if (body.status !== undefined) patch.status = body.status;
-  if (body.commission_rate !== undefined) patch.commissionRate = body.commission_rate;
-  if (body.markup_percent !== undefined) patch.markupPercent = body.markup_percent;
-  if (body.tier_id !== undefined) patch.tierId = body.tier_id;
+  if (body.status !== undefined) {
+    if (body.status !== 'active' && body.status !== 'suspended') {
+      throw Errors.validation('无效的代理状态');
+    }
+    patch.status = body.status;
+  }
+  if (body.commission_rate !== undefined) {
+    if (!Number.isFinite(body.commission_rate) || body.commission_rate < 0 || body.commission_rate > 0.8) {
+      throw Errors.validation('代理佣金比例必须在 0 – 0.8 之间');
+    }
+    patch.commissionRate = body.commission_rate;
+  }
+  if (body.markup_percent !== undefined) {
+    if (!Number.isFinite(body.markup_percent) || body.markup_percent < 0 || body.markup_percent > 500) {
+      throw Errors.validation('加价比例必须在 0 – 500% 之间');
+    }
+    patch.markupPercent = body.markup_percent;
+  }
+  if (body.tier_id !== undefined) {
+    const tierRow = await findMainAgentTierByIdRepo(db, body.tier_id);
+    if (!tierRow) {
+      throw Errors.validation('指定的主站代理等级不存在');
+    }
+    patch.tierId = body.tier_id;
+  }
   if (body.allow_private_products_override !== undefined) {
     patch.allowPrivateProductsOverride = body.allow_private_products_override;
   }
   if (body.allow_own_payment_override !== undefined) {
     patch.allowOwnPaymentOverride = body.allow_own_payment_override;
   }
-  await updateAgentAndCascadeFloorRepo(createDb(env.DB), agentId, patch);
+  await updateAgentAndCascadeFloorRepo(db, agentId, patch);
   bumpEdgeCacheVersion();
   return { ok: true };
 }
@@ -135,23 +166,32 @@ export async function createAdminAgentTier(
     };
   }
 
-  const id = await createMainAgentTierRepo(createDb(env.DB), {
-    ownerAgentId: 0,
-    code,
-    name: b.name.trim(),
-    levelRank: Number(b.level_rank || 1),
-    minRecharge: Number(b.min_recharge || 100),
-    discountRate,
-    commissionRate: Number(b.commission_rate || 0),
-    subOverrideRate: Number(b.sub_override_rate || 0),
-    maxSubAgents: Number(b.max_sub_agents || 10),
-    allowCustomDomain: b.allow_custom_domain === false ? 0 : 1,
-    maxCustomDomains: Math.max(0, Number(b.max_custom_domains ?? 2)),
-    allowPrivateProducts: b.allow_private_products ? 1 : 0,
-    allowOwnPayment: b.allow_own_payment ? 1 : 0,
-    badgeColor: b.badge_color || '#D97757',
-    perksJson: JSON.stringify(Array.isArray(b.perks) ? b.perks : []),
-  });
+  let id: number;
+  try {
+    id = await createMainAgentTierRepo(createDb(env.DB), {
+      ownerAgentId: 0,
+      code,
+      name: b.name.trim(),
+      levelRank: Number(b.level_rank || 1),
+      minRecharge: Number(b.min_recharge || 100),
+      discountRate,
+      commissionRate: Number(b.commission_rate || 0),
+      subOverrideRate: Number(b.sub_override_rate || 0),
+      maxSubAgents: Number(b.max_sub_agents || 10),
+      allowCustomDomain: b.allow_custom_domain === false ? 0 : 1,
+      maxCustomDomains: Math.max(0, Number(b.max_custom_domains ?? 2)),
+      allowPrivateProducts: b.allow_private_products ? 1 : 0,
+      allowOwnPayment: b.allow_own_payment ? 1 : 0,
+      badgeColor: b.badge_color || '#D97757',
+      perksJson: JSON.stringify(Array.isArray(b.perks) ? b.perks : []),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      throw Errors.conflict('代理等级代码已存在，请更换后重试');
+    }
+    throw err;
+  }
   return {
     status: 200,
     body: { id, ok: true, ...(await confirmedLossAudit(discountRate, risk.loss_confirmation)) },
@@ -231,7 +271,7 @@ export async function deleteAdminAgentTier(env: Env, id: number) {
   return { ok: true };
 }
 
-/** CAS 原子审核代理提现申请（驳回时自动退回冻结余额并记账） */
+/** CAS 原子审核代理提现申请（驳回时退回冻结余额，打款时原子抵扣冻结后新增分润欠款） */
 export async function reviewAgentWithdrawal(
   env: Env,
   id: number,
@@ -246,12 +286,19 @@ export async function reviewAgentWithdrawal(
   if (w.status !== 'pending') throw Errors.conflict('该提现申请已处理，无法重复操作');
 
   const note = (body.admin_note || '').trim();
-  const locked =
-    body.action === 'rejected'
-      ? await rejectWithdrawalWithWalletPosting(db, w, note)
-      : await lockWithdrawalProcessedCasRepo(db, id, 'paid', note);
-  if (!locked) throw Errors.conflict('状态已变更，请刷新重试');
-  return { ok: true, status: body.action };
+  if (body.action === 'rejected') {
+    const locked = await rejectWithdrawalWithWalletPosting(db, w, note);
+    if (!locked) throw Errors.conflict('状态已变更，请刷新重试');
+    return { ok: true, status: body.action };
+  }
+  const paidRes = await approveWithdrawalPaidWithReceivableOffsetRepo(db, w, note);
+  if (!paidRes.applied) throw Errors.conflict('状态已变更，请刷新重试');
+  return {
+    ok: true,
+    status: body.action,
+    offset_amount: paidRes.offsetAmount,
+    net_amount: paidRes.netAmount,
+  };
 }
 
 export async function createAdminCoupon(

@@ -1,7 +1,9 @@
 import { paymentPluginPublicFields, paymentPluginSecretFields } from '@shared/domain/payment-plugin-settings';
+import type { UpdateMailConfigInput } from '@shared/index';
 import { type Env, isSandboxEnabled } from '../../env';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { assertSafeOutboundUrl } from '../../infra/http';
 import {
   getSiteMailConfigSafe,
   listSiteMailLogs,
@@ -192,7 +194,11 @@ export async function updateAdminNotifyConfig(
     await upsertSiteSettingRepo(db, 'notify_tg_chat_id', body.tg_chat_id.trim());
   }
   if (body.webhook_url !== undefined) {
-    await upsertSiteSettingRepo(db, 'notify_webhook_url', body.webhook_url.trim());
+    const cleanUrl = body.webhook_url.trim();
+    if (cleanUrl) {
+      assertSafeOutboundUrl(cleanUrl);
+    }
+    await upsertSiteSettingRepo(db, 'notify_webhook_url', cleanUrl);
   }
   if (Array.isArray(body.events)) {
     await upsertSiteSettingRepo(db, 'notify_events_json', JSON.stringify(body.events));
@@ -234,7 +240,7 @@ export async function getAdminMailConfig(env: Env) {
   return { config, logs };
 }
 
-export async function saveAdminMailConfig(env: Env, body: Record<string, unknown>) {
+export async function saveAdminMailConfig(env: Env, body: UpdateMailConfigInput) {
   try {
     const config = await saveSiteMailConfig(env, 0, {
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
@@ -249,6 +255,10 @@ export async function saveAdminMailConfig(env: Env, body: Record<string, unknown
       api_endpoint: typeof body.api_endpoint === 'string' ? body.api_endpoint : undefined,
       mailgun_domain: typeof body.mailgun_domain === 'string' ? body.mailgun_domain : undefined,
       footer_note: typeof body.footer_note === 'string' ? body.footer_note : undefined,
+      order_email_subject_tpl:
+        typeof body.order_email_subject_tpl === 'string' ? body.order_email_subject_tpl : undefined,
+      order_email_body_tpl:
+        typeof body.order_email_body_tpl === 'string' ? body.order_email_body_tpl : undefined,
     });
     return { ok: true, config };
   } catch (err) {
@@ -288,6 +298,10 @@ export async function updateAdminPaymentPlugin(
   id: string,
   body: { enabled?: boolean; config?: Record<string, string> }
 ) {
+  if (!Object.hasOwn(paymentPluginPublicFields, id)) {
+    throw Errors.notFound(`支付插件 ${id} 不存在`);
+  }
+  const db = createDb(env.DB);
   if (id === 'stripe' && !isSandboxEnabled(env)) {
     const secret = body.config?.secret_key?.trim();
     const publishable = body.config?.publishable_key?.trim();
@@ -349,9 +363,11 @@ export async function updateAdminPaymentPlugin(
     const config = { ...current, ...configPatch };
     validateStripeCurrencyConfig(config);
   }
-  await updatePaymentPluginRepo(createDb(env.DB), id, {
+  const updated = await updatePaymentPluginRepo(db, id, {
     ...(body.enabled !== undefined ? { enabled: body.enabled ? 1 : 0 } : {}),
     ...(Object.keys(configPatch).length ? { configJson: JSON.stringify(configPatch) } : {}),
   });
+  // 若系统尚未执行 setup 初始化导致默认行缺失，已知内置插件放行不阻断配置或审计；未知插件已在上文拦截
+  void updated;
   return { ok: true };
 }

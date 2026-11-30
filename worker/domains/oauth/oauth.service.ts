@@ -1,11 +1,11 @@
 import type { OAuthProvider, PublicOAuthProviderDto } from '@shared/contracts/oauth.contract';
 import { type Env, getRegistrationWelcomeCredit, type TenantContext } from '../../env';
-import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
 import { hashPassword } from '../../infra/auth-crypto';
 import { sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
-import { bumpEdgeCacheVersion } from '../../infra/security';
+import { sanitizeSafeRedirectPath } from '../../infra/http';
+import { bumpEdgeCacheVersion, getClientIp } from '../../infra/security';
 import {
   issueReferralCodeIfEnabledForSite,
   resolveReferrerUserIdOnRegister,
@@ -23,7 +23,6 @@ import {
 } from '../auth/auth.repo';
 import { getAuthUser, getUserAgentTier } from '../auth/auth.service';
 import { issueAuthSession } from '../auth/auth.session';
-import { extractClientIp } from '../orders/orders.risk-fee';
 import { buildOAuthAuthorizeUrl, fetchOAuthUserProfile } from './oauth.providers';
 import {
   consumeOAuthExchangeTicketAtomicRepo,
@@ -49,9 +48,7 @@ function randomHex(prefix: string, bytesLen = 24): string {
 }
 
 function sanitizeRedirectPath(raw?: string): string {
-  const trimmed = (raw || '/').trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
-  return trimmed;
+  return sanitizeSafeRedirectPath(raw, '/');
 }
 
 function resolveSiteAgentId(tenant: TenantContext): number {
@@ -96,6 +93,9 @@ export async function startOAuthAuthorize(
   if (input.mode === 'bind') {
     const authUser = await getAuthUser(req, env, tenant);
     if (!authUser) throw Errors.unauthorized('绑定第三方账号前请先登录');
+    if (authUser.role === 'admin') {
+      throw Errors.forbidden('管理员账号仅支持密码与两步验证登录，不支持绑定第三方快捷登录');
+    }
     bindUserId = authUser.id;
   }
 
@@ -177,6 +177,10 @@ export async function handleOAuthCallback(
 
     if (stateRow.mode === 'bind') {
       if (!stateRow.bindUserId) return buildErrorRedirect('绑定会话无效');
+      const bindUser = await findUserById(db, stateRow.bindUserId);
+      if (!bindUser || bindUser.role === 'admin') {
+        return buildErrorRedirect('管理员账号仅支持密码与两步验证登录，不支持绑定第三方快捷登录');
+      }
       const existing = await findOAuthIdentityRepo(db, siteAgentId, provider, profile.providerUserId);
       if (existing && existing.userId !== stateRow.bindUserId) {
         return buildErrorRedirect('该第三方账号已被本站其他会员绑定');
@@ -202,10 +206,13 @@ export async function handleOAuthCallback(
       if (identity) {
         const user = await findUserById(db, identity.userId);
         if (!user) return buildErrorRedirect('关联的会员账号不存在');
+        if (user.role === 'admin') {
+          return buildErrorRedirect('管理员账号仅支持密码与两步验证登录，不支持第三方快捷登录');
+        }
         if (user.status && user.status !== 'active') {
           return buildErrorRedirect('该账号已被平台拉黑限制登录');
         }
-        if (user.role !== 'admin' && (await isEmailBlacklisted(db, user.email))) {
+        if (await isEmailBlacklisted(db, user.email)) {
           return buildErrorRedirect('该邮箱已被列入平台黑名单，禁止登录');
         }
         await upsertUserOAuthIdentityRepo(db, {
@@ -225,6 +232,9 @@ export async function handleOAuthCallback(
             ? await findUserBySiteEmail(db, siteAgentId, profile.email)
             : null;
         if (matchedUser) {
+          if (matchedUser.role === 'admin') {
+            return buildErrorRedirect('管理员账号仅支持密码与两步验证登录，不支持第三方快捷登录');
+          }
           if (matchedUser.status && matchedUser.status !== 'active') {
             return buildErrorRedirect('该账号已被平台拉黑限制登录');
           }
@@ -244,15 +254,24 @@ export async function handleOAuthCallback(
           const referrerId = stateRow.referralCode
             ? await resolveReferrerUserIdOnRegister(db, stateRow.referralCode, siteAgentId)
             : null;
-          const newUserId = await createUserRecord(db, {
-            siteAgentId,
-            email: finalEmail,
-            displayName: profile.nickname || 'Member',
-            passwordHash: randomPwdHash,
-            role: 'user',
-            balance: welcomeCredit,
-            referredByUserId: referrerId,
-          });
+          let newUserId: number;
+          try {
+            newUserId = await createUserRecord(db, {
+              siteAgentId,
+              email: finalEmail,
+              displayName: profile.nickname || 'Member',
+              passwordHash: randomPwdHash,
+              role: 'user',
+              balance: welcomeCredit,
+              referredByUserId: referrerId,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/UNIQUE constraint failed/i.test(msg)) {
+              throw Errors.conflict('该邮箱正在注册中，请稍后重试登录');
+            }
+            throw err;
+          }
           if (welcomeCredit > 0) {
             await insertWalletTxRecord(db, {
               userId: newUserId,
@@ -309,10 +328,13 @@ export async function exchangeOAuthTicket(env: Env, req: Request, tenant: Tenant
 
   const userRow = await findUserById(db, claimed.userId);
   if (!userRow) throw Errors.unauthorized('对应会员账号不存在');
+  if (userRow.role === 'admin') {
+    throw Errors.forbidden('管理员账号仅支持密码与两步验证登录，不支持第三方快捷登录');
+  }
   if (userRow.status && userRow.status !== 'active') {
     throw Errors.forbidden('该账号已被平台拉黑限制登录');
   }
-  if (userRow.role !== 'admin' && (await isEmailBlacklisted(db, userRow.email))) {
+  if (await isEmailBlacklisted(db, userRow.email)) {
     throw Errors.forbidden('该邮箱已被列入平台黑名单，禁止登录');
   }
 
@@ -334,11 +356,11 @@ export async function exchangeOAuthTicket(env: Env, req: Request, tenant: Tenant
   await insertLoginAuditLog(
     db,
     userRow.id,
-    extractClientIp(req),
+    getClientIp(req),
     (req.headers.get('User-Agent') || '').slice(0, 220)
   ).catch(() => undefined);
 
-  const agentMapped = agentRow ? await mapAgentRowWithSecret(env, agentRow) : null;
+  const agentMapped = agentRow?.status === 'active' ? await mapAgentRowWithSecret(env, agentRow) : null;
   return {
     ok: true,
     token,
@@ -399,29 +421,14 @@ export async function getSiteOAuthConfig(env: Env, ownerAgentId: number) {
   return { callback_base_url: callbackBaseUrl, providers: adminView };
 }
 
-/** 保存指定站点租户的 OAuth 配置（主站写审计日志，分站仅写自身 tenant_settings） */
+/** 保存指定站点租户的 OAuth 配置（主站审计由全局管理审计中间件统一记录，分站仅写自身 tenant_settings） */
 export async function updateSiteOAuthConfig(
   env: Env,
   ownerAgentId: number,
-  input: Parameters<typeof saveOAuthConfigsByOwnerRepo>[3],
-  actor?: AuditActorContext
+  input: Parameters<typeof saveOAuthConfigsByOwnerRepo>[3]
 ) {
   const db = createDb(env.DB);
   await saveOAuthConfigsByOwnerRepo(env, db, ownerAgentId, input);
   bumpEdgeCacheVersion();
-  if (ownerAgentId === 0 && actor) {
-    await recordAdminAudit(db, actor, {
-      action: 'oauth.update_config',
-      targetType: 'settings',
-      targetId: 0,
-      summary: '更新主站第三方 OAuth 授权登录配置（QQ / 微信 / Google / GitHub）',
-      after: {
-        callback_base_url: input.callback_base_url ?? '',
-        enabled_providers: Object.entries(input.providers)
-          .filter(([, v]) => v?.enabled)
-          .map(([k]) => k),
-      },
-    });
-  }
   return getSiteOAuthConfig(env, ownerAgentId);
 }

@@ -48,10 +48,11 @@ export async function createAdminProduct(
   b: Record<string, unknown>
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   assertProductLimits(b);
-  const slug = String(b.slug || `prod-${Date.now()}`)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '');
+  const slug =
+    String(b.slug || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '') || `prod-${Date.now()}`;
   const basePrice = Number(b.base_price || 29.9);
   const costPrice =
     b.cost_price === null || b.cost_price === '' || b.cost_price === undefined
@@ -342,11 +343,20 @@ export async function importAdminProductCards(
   },
   scheduleBackground?: (job: Promise<unknown>) => void
 ) {
+  const db = createDb(env.DB);
+  const prod = await findProductById(db, productId);
+  if (!prod || Number(prod.ownerAgentId || 0) !== 0) {
+    throw Errors.notFound('主站商品不存在');
+  }
+
   const specId = (body.spec_id || 'default').trim();
   const lines = (body.lines || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+  if (lines.length > 5000) {
+    throw Errors.validation('单次最多导入 5000 条卡密，请分批导入');
+  }
 
   const importResult = await importInventoryCredentials(env, productId, specId, lines, {
     isLoop: Boolean(body.is_loop),
@@ -356,8 +366,7 @@ export async function importAdminProductCards(
   const { imported } = importResult;
 
   if (imported > 0) {
-    const prod = await findProductById(createDb(env.DB), productId);
-    const prodTitle = prod?.title || `#${productId}`;
+    const prodTitle = prod.title || `#${productId}`;
     void dispatchOpsNotification(env, 'restock', '商品库存已补充', [
       `商品：${prodTitle}（规格：${specId}）`,
       `本次入库卡密：${imported} 张`,

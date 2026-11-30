@@ -12,8 +12,9 @@ import { buildWarrantySummaryTemplate, normalizeWarrantyType } from '@shared/dom
 import type { ProductSpec } from '../../db/types';
 import type { Env, TenantContext } from '../../env';
 import { createDb } from '../../infra/db';
+import { safeJsonParse } from '../../infra/http';
 import { getAgentLineageNode } from '../agent/settlement.service';
-import { resolveBundleStockAndTitles } from '../commerce/bundle.service';
+import { type EnrichedBundleItem, resolveBundleStockAndTitles } from '../commerce/bundle.service';
 import {
   getBaseAgentDiscountRepo,
   loadAgentCustomPrices,
@@ -35,6 +36,7 @@ export interface PreloadedProductMeta {
   overridesByProduct: Map<number, ProductOverrideRow>;
   baseAgentDiscount: number;
   sellerDiscount: number | null;
+  bundleInfoByProduct?: Map<number, { maxSets: number; items: EnrichedBundleItem[] }>;
 }
 
 function wholesaleOwner(tenant: TenantContext): number {
@@ -119,13 +121,18 @@ export async function enrichProduct(
   row: Record<string, unknown>,
   tenant: TenantContext,
   baseAgentDiscount?: number,
-  preloaded?: PreloadedProductMeta
+  preloaded?: PreloadedProductMeta,
+  preloadedUpMaps?: Awaited<ReturnType<typeof loadHealthyUpstreamStockMapsRepo>>
 ) {
   const db = createDb(env.DB);
   const productId = Number(row.id);
   const stockMode = String(row.stock_mode || 'cards');
   const rawBundleItems = normalizeBundleItems(row.bundle_items_json);
-  const bundleInfo = rawBundleItems.length > 0 ? await resolveBundleStockAndTitles(db, rawBundleItems) : null;
+  const bundleInfo =
+    rawBundleItems.length > 0
+      ? (preloaded?.bundleInfoByProduct?.get(productId) ??
+        (await resolveBundleStockAndTitles(db, rawBundleItems)))
+      : null;
   let availableStock = Number(row.manual_stock || 0);
 
   if (bundleInfo) {
@@ -143,7 +150,7 @@ export async function enrichProduct(
     } else {
       const [cnt, upMaps] = await Promise.all([
         loadAvailableCardCountForProduct(db, productId),
-        loadHealthyUpstreamStockMapsRepo(db, env),
+        preloadedUpMaps ? Promise.resolve(preloadedUpMaps) : loadHealthyUpstreamStockMapsRepo(db, env),
       ]);
       localCards = cnt;
       upstreamStock = upMaps.byProduct.get(productId) ?? 0;
@@ -157,7 +164,8 @@ export async function enrichProduct(
   } else {
     const upStock = preloaded
       ? (preloaded.upstreamStockByProduct.get(productId) ?? 0)
-      : ((await loadHealthyUpstreamStockMapsRepo(db, env)).byProduct.get(productId) ?? 0);
+      : ((preloadedUpMaps ?? (await loadHealthyUpstreamStockMapsRepo(db, env))).byProduct.get(productId) ??
+        0);
     if (upStock > 0) availableStock = Math.max(availableStock, upStock);
   }
 
@@ -182,7 +190,7 @@ export async function enrichProduct(
   const sellerDiscount = preloaded
     ? preloaded.sellerDiscount
     : await loadSellerDiscount(env, tenant.isSubAgent ? tenant.agentId : null);
-  const rawSpecs: ProductSpec[] = JSON.parse(String(row.specs_json || '[]'));
+  const rawSpecs = safeJsonParse<ProductSpec[]>(String(row.specs_json || '[]'), []);
   const tierPricing = normalizeTierPricingRules(row.tier_pricing_json);
   const productCost = row.cost_price == null ? null : Number(row.cost_price);
   function bulkTierUnitPrices(
@@ -235,6 +243,28 @@ export async function enrichProduct(
   });
 
   const basePrice = Number(row.base_price);
+  const rawMemberPrice =
+    row.member_price != null && Number(row.member_price) > 0
+      ? Number(Number(row.member_price).toFixed(2))
+      : null;
+  const resolveClampedSpecMemberPrice = (
+    specBasePrice: number,
+    specRetailPrice: number
+  ): number | undefined => {
+    if (rawMemberPrice === null) return undefined;
+    const memberUnit = resolveFlashSaleSpecUnitPrice({
+      baseProductPrice: basePrice > 0 ? basePrice : specBasePrice,
+      specRetailPrice,
+      flashSalePrice: rawMemberPrice,
+      specsCount: specs.length,
+    });
+    const minFloor =
+      tenant.isSubAgent && !isPrivateProduct && sellerDiscount !== null
+        ? Number((specBasePrice * sellerDiscount).toFixed(2))
+        : 0.01;
+    return Math.max(minFloor, memberUnit);
+  };
+
   const flashSale = evaluateFlashSale({
     flashSalePrice: row.flash_sale_price == null ? null : Number(row.flash_sale_price),
     flashSaleStartAt: String(row.flash_sale_start_at || ''),
@@ -242,22 +272,50 @@ export async function enrichProduct(
     flashSaleLimit: Number(row.flash_sale_limit || 0),
     flashSaleSold: Number(row.flash_sale_sold || 0),
   });
-  const finalSpecs =
-    flashSale.status === 'active' && flashSale.price
+  const isFlashActive = flashSale.status === 'active' && Boolean(flashSale.price);
+  const preFlashBaseDisplayPrice =
+    specs[0]?.price ??
+    (isPrivateProduct
+      ? Number(basePrice.toFixed(2))
+      : resolveStorefrontRetailUnit(
+          basePrice,
+          effectiveMarkup,
+          customPriceMap.get('default'),
+          sellerDiscount
+        ));
+  const finalSpecs: Array<
+    (typeof specs)[number] & {
+      pre_flash_price?: number;
+      member_price?: number;
+    }
+  > =
+    isFlashActive && flashSale.price
       ? specs.map((s) => {
           const flashUnit = resolveFlashSaleSpecUnitPrice({
-            baseProductPrice: basePrice,
+            baseProductPrice: basePrice > 0 ? basePrice : s.base_price,
             specRetailPrice: s.price,
             flashSalePrice: flashSale.price ?? s.price,
             specsCount: specs.length,
           });
+          // 分站代销平台商品秒杀价同样受拿货底价钳位保护，与 orders.pricing.ts 实收口径严格一致
+          const minFloor =
+            tenant.isSubAgent && !isPrivateProduct && sellerDiscount !== null
+              ? Number((s.base_price * sellerDiscount).toFixed(2))
+              : 0.01;
+          const clampedFlashUnit = Math.min(s.price, Math.max(minFloor, flashUnit));
+          const specMemberPrice = resolveClampedSpecMemberPrice(s.base_price, s.price);
           return {
             ...s,
+            pre_flash_price: s.price,
             original_price: s.original_price ?? s.price,
-            price: flashUnit,
+            price: clampedFlashUnit,
+            ...(specMemberPrice !== undefined ? { member_price: specMemberPrice } : {}),
           };
         })
-      : specs;
+      : specs.map((s) => {
+          const specMemberPrice = resolveClampedSpecMemberPrice(s.base_price, s.price);
+          return specMemberPrice !== undefined ? { ...s, member_price: specMemberPrice } : s;
+        });
 
   const displayBasePrice =
     finalSpecs[0]?.price ??
@@ -269,10 +327,32 @@ export async function enrichProduct(
           customPriceMap.get('default'),
           sellerDiscount
         ));
+  const noSpecFlashFloor =
+    tenant.isSubAgent && !isPrivateProduct && sellerDiscount !== null
+      ? Number((basePrice * sellerDiscount).toFixed(2))
+      : 0.01;
   const finalDisplayPrice =
-    flashSale.status === 'active' && flashSale.price && finalSpecs.length === 0
-      ? Math.min(displayBasePrice, flashSale.price)
+    isFlashActive && flashSale.price && finalSpecs.length === 0
+      ? Math.min(displayBasePrice, Math.max(noSpecFlashFloor, flashSale.price))
       : displayBasePrice;
+
+  const clampedTopMemberPrice = (() => {
+    if (rawMemberPrice === null) return null;
+    if (!tenant.isSubAgent || isPrivateProduct || sellerDiscount === null) {
+      return rawMemberPrice;
+    }
+    if (finalSpecs.length > 0) {
+      return finalSpecs[0].member_price ?? rawMemberPrice;
+    }
+    const memberUnit = resolveFlashSaleSpecUnitPrice({
+      baseProductPrice: basePrice > 0 ? basePrice : preFlashBaseDisplayPrice,
+      specRetailPrice: preFlashBaseDisplayPrice,
+      flashSalePrice: rawMemberPrice,
+      specsCount: 0,
+    });
+    const minFloor = Number((basePrice * sellerDiscount).toFixed(2));
+    return Math.max(minFloor, memberUnit);
+  })();
 
   const stockLabel =
     availableStock === 0
@@ -321,14 +401,15 @@ export async function enrichProduct(
     warranty_type: warrantyType,
     warranty_days: warrantyDays,
     warranty_summary: warrantySummary,
-    tags: JSON.parse(String(row.tags_json || '[]')) as string[],
+    tags: safeJsonParse<string[]>(String(row.tags_json || '[]'), []),
     base_price: basePrice,
     price: Number(finalDisplayPrice.toFixed(2)),
+    ...(isFlashActive ? { pre_flash_price: Number(preFlashBaseDisplayPrice.toFixed(2)) } : {}),
     original_price:
       flashSale.status === 'active'
         ? Number(displayBasePrice.toFixed(2))
         : row.original_price
-          ? applyMarkup(Number(row.original_price), tenant.markupPercent)
+          ? applyMarkup(Number(row.original_price), effectiveMarkup)
           : null,
     wholesale_price: Number(((rawSpecs[0]?.price ?? basePrice) * effectiveBaseDiscount).toFixed(2)),
     stock_mode: stockMode,
@@ -339,8 +420,8 @@ export async function enrichProduct(
     summary_markdown: String(row.summary_markdown || ''),
     detail_markdown: effectiveDetail,
     risk_notice: effectiveRisk,
-    faq: JSON.parse(String(row.faq_json || '[]')),
-    custom_fields: JSON.parse(String(row.custom_fields_json || '[]')),
+    faq: safeJsonParse<Array<{ q: string; a: string }>>(String(row.faq_json || '[]'), []),
+    custom_fields: safeJsonParse<unknown[]>(String(row.custom_fields_json || '[]'), []),
     specs: finalSpecs,
     tier_pricing: tierPricing,
     bulk_tier_unit_prices: rawSpecs.length === 0 ? bulkTierUnitPrices(basePrice, productCost) : undefined,
@@ -363,9 +444,6 @@ export async function enrichProduct(
     },
     allow_card_selection: Boolean(row.allow_card_selection),
     card_select_fee: Math.max(0, Number(row.card_select_fee || 0)),
-    member_price:
-      row.member_price != null && Number(row.member_price) > 0
-        ? Number(Number(row.member_price).toFixed(2))
-        : null,
+    member_price: clampedTopMemberPrice,
   };
 }
