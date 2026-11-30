@@ -19,6 +19,6 @@ AcctHub 涉及支付网关签名验证、用户资金钱包、代理分润结算
 项目在运行时内置了多层安全强约束，部署生产或预发环境时请务必遵守：
 
 1. **环境标识与沙盒隔离**：`APP_ENV` 设为 `production` 或 `staging`，且 `SANDBOX_MODE` 严禁为 `"true"`。沙盒直充、演示收银台与仿真货源路由在非开发模式下全部拒绝访问。
-2. **高强度密钥管理**：`JWT_SECRET`（≥ 24 字符）、`ADMIN_SECRET`、`DATA_ENCRYPTION_KEYS` 与 `DATA_FINGERPRINT_KEY` 仅允许通过 `wrangler secret put` 加密绑定，严禁写入 `wrangler.toml` 或代码仓库。
+2. **高强度密钥管理**：`JWT_SECRET`（≥ 24 字符）、`ADMIN_SECRET`、`DATA_ENCRYPTION_KEYS`、`DATA_FINGERPRINT_KEY` 以及可选的 `TURNSTILE_SECRET`、`LEGACY_VAULT_SECRET` 仅允许通过 `wrangler secret put` 加密绑定，严禁明文写入 `wrangler.toml` 或代码仓库（`preflight-deploy.mjs` 会自动拦截）。
 3. **密钥轮换**：支持在保留旧密钥读取能力的前提下在线滚动升级卡密与凭证密钥，详情见 [部署与配置指南](./docs/deployment.md)。
 4. **外网请求与内容净洗**：后台配置的上游 API 与出站 Webhook URL 均内置 SSRF 防护校验；富文本内容在前端经 `DOMPurify` 清洗；CSV 导出内置防公式注入转义。

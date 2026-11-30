@@ -42,15 +42,15 @@ node scripts/operational-check.mjs --remote --env production --refund-minutes 30
 
 ## 2. D1 数据备份导出与回滚核验
 
-### 定期导出 D1 快照
+### 定期导出 D1 逻辑备份（SQL）
 
 ```bash
-pnpm exec wrangler d1 export accthub-db-prod --remote --output ./backups/prod-$(date +%Y%m%d).sql
+pnpm exec wrangler d1 export accthub-db-prod --remote --env production --output ./backups/prod-$(date +%Y%m%d).sql
 ```
 
-### 回滚一致性校验（`operational-rollback.mjs`）
+### 二进制快照一致性校验（`operational-rollback.mjs`）
 
-在执行停机切换或灾难还原后，可使用 `scripts/operational-rollback.mjs` 对切换前与回滚后分别导出的数据库文件做二进制 SHA-256 严格一致比对：
+在执行停机切换或灾难还原后，可使用 `scripts/operational-rollback.mjs` 对切换前与回滚后的两个本地持久化或导出的只读 SQLite 二进制快照文件做 SHA-256 严格字节级一致比对（亦可将 `operational-check.mjs --snapshot` 直接指向此类 `.sqlite` 快照做离线只读对账）：
 
 ```bash
 node scripts/operational-rollback.mjs ./backups/before-change.sqlite ./backups/after-rollback.sqlite

@@ -25,20 +25,21 @@ description: AcctHub 全栈架构分层、Drizzle ORM、Zod 契约、TanStack Qu
      - `*.service.ts`：核心业务规则、状态机校验、事务/补偿编排与领域事件。
      - `*.routes.ts`：极薄 Hono HTTP 接入层，**仅负责**鉴权、Zod 校验中间件与调用 Service 返回响应。
    - **严格禁止**：
-     - 禁止在 `*.routes.ts` 中直接操作数据库或编写 SQL；
-     - 禁止新建或向已废弃的 `worker/lib/` 追加任何新代码（重构期间持续将旧模块收编至 `worker/infra/` 或 `worker/domains/`）。
+     - 禁止在 `*.routes.ts` 中直接操作数据库、编写 SQL 或导入任何 `drizzle-orm`（含纯类型）；
+     - 禁止在 `*.service.ts` 中运行时导入 `drizzle-orm`（仅放行纯类型 `import type`）；
+     - 历史遗留目录 `worker/lib/` 已彻底清零，严禁新建或回流（`arch-guard` 持续拦截）。
 
 3. **前端垂直功能架构（`src/`）**
-   - `src/api/<domain>.api.ts`：按领域拆分的薄 HTTP 客户端，直接复用 `shared/contracts/` 类型。禁止继续向历史巨石文件 `src/lib/api.ts` 追加新接口。
+   - `src/api/<domain>.api.ts`：按领域拆分的薄 HTTP 客户端，直接复用 `shared/contracts/` 类型。历史巨石文件 `src/lib/api.ts` 已彻底清零，严禁新建或回流。
    - `src/queries/<domain>.queries.ts`：全站统一使用 TanStack Query v5 管理服务端状态，集中定义 `queryKeys`、`useQuery`、`useMutation` 与缓存失效策略。
    - `src/features/<domain>/`：按功能域组织容器组件、小粒度展示子组件与局部 Hook。
    - `src/components/ui/`：无业务耦合的通用基础 UI 原语。
-   - **严格禁止**：禁止在组件内用 `useEffect` + `useState` 手动发 `fetch` 拉取业务接口（除极少数底层非缓存一次性事件如流式/WebSocket）。
+   - **严格禁止**：禁止在 `src/features/`、`src/components/`、`src/pages/` 内直接调用裸 `fetch()`（含 `window.fetch` / `globalThis.fetch`）或用 `useEffect` + `useState` 手动发请求拉取业务接口。
 
 ## 2. 数据库与 Drizzle ORM 铁律
 
 - **唯一 DDL 真相源**：所有表结构与索引统一定义在 `worker/db/schema/` 并由 `migrations/*.sql` 管理；**严禁**在运行时请求路径中执行 `CREATE TABLE`、`ALTER TABLE` 或动态 DDL 迁移。
-- **零裸 SQL 红线**：所有新代码与已重构领域必须 100% 使用 Drizzle ORM（`db.select/insert/update/delete`）；严禁新增手写 `env.DB.prepare(...)`。极少数 Drizzle 无法直接表达的复杂聚合/SQLite 特性必须封装在 `*.repo.ts` 内并使用 Drizzle 类型化 `sql` 模板。
+- **零裸 SQL 红线**：所有源码必须 100% 使用 Drizzle ORM（`db.select/insert/update/delete`）；全仓剥离注释后严禁出现任意大小写 `.prepare(...)`。极少数 Drizzle 无法直接表达的复杂聚合/SQLite 特性必须封装在 `*.repo.ts` 内并使用 Drizzle 类型化 `sql` 模板。
 - **演示数据隔离**：演示种子数据仅放于 `worker/db/seeds/`，通过独立脚本或本地开发显式命令注入，绝不混入生产业务逻辑。
 
 ## 3. 文件规模与代码纯净度红线

@@ -35,10 +35,10 @@ migrations/              # 官方 D1 SQL 迁移脚本与 SHA-256 清单（manife
 
 以下约束由 `pnpm run arch:check` 自动强制验证，违反任何一条都会阻断检查：
 
-1. **零裸 SQL**：严禁在源码中新增 `DB.prepare(`，数据读写必须 100% 使用 Drizzle ORM，SQLite DDL 必须通过 `migrations/` 管理，禁止运行时建表或改表。
+1. **零裸 SQL**：严禁在源码（剥离注释后）中出现任意大小写 `.prepare(`，数据读写必须 100% 使用 Drizzle ORM，SQLite DDL 必须通过 `migrations/` 管理，禁止运行时建表或改表。
 2. **高内聚与合理模块粒度**：以单一职责和高内聚为优先原则，避免为追求小文件而机械过度拆分；当单文件超过 600 行时，`arch-guard` 会发出软提醒以辅助评估拆分代价与收益，不做机械硬拦截。
-3. **后端路由纯洁性**：`worker/domains/<domain>/*.routes.ts` 仅负责参数校验与鉴权，严禁直接导入数据库客户端或写入业务逻辑。
-4. **前端通信约束**：`src/features/` 下严禁直接调用 `fetch()`，必须走 `src/api/` 与 `src/queries/`。
+3. **后端分层纯洁性**：`worker/domains/<domain>/*.routes.ts` 仅负责参数校验与鉴权，严禁直接导入数据库客户端、`drizzle-orm`（含纯类型）或写入业务逻辑；`*.service.ts` 严禁运行时导入 `drizzle-orm`（仅放行纯类型 `import type`）。
+4. **前端通信约束**：`src/features/`、`src/components/`、`src/pages/` 下严禁直接调用裸 `fetch()`，必须走 `src/api/` 与 `src/queries/`。
 5. **共享层纯洁性**：`shared/` 禁止导入 `react` 或 `hono` 等运行时依赖。
 6. **5 语种对称与零硬编码中文**：`src/`（除 `src/i18n/` 与测试）不得出现硬编码 UI 中文字符；每个国际化目录的 `zh-CN`、`zh-TW`、`en`、`ja`、`ko` 键集合必须完全对称。
 7. **类型严谨**：禁用 `any`、`@ts-ignore`；严禁使用 `biome check --write --unsafe` 与 `npx tsx`。

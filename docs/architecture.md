@@ -16,8 +16,8 @@ AcctHub 采用面向边缘运行时优化的全栈分层架构：**React 19 + Vi
 | 后端业务域       | `worker/domains/<domain>/`                                 | 按领域拆分 `*.repo.ts`（纯 Drizzle ORM）、`*.service.ts`（状态机/事务/原子防双花编排）、`*.routes.ts`（极薄 Hono HTTP 接入）。**路由层严禁直接操作数据库**。 |
 | 沙盒演示数据     | `worker/db/seeds/`                                         | 仅在 `APP_ENV=development` 且 `SANDBOX_MODE=true` 生效，生产与预发环境零执行。                                                                               |
 | 前端接口与状态   | `src/api/`、`src/queries/`                                 | 按业务域拆分的 HTTP 客户端与 TanStack Query v5 `useQuery` / `useMutation` 及失效键管理，严格复用 `@shared/*` 类型。                                          |
-| 前端功能界面     | `src/features/`、`src/components/`、`src/pages/`           | 容器与展示组件，禁止直接在 `src/features/` 发起裸 `fetch()` 调用；富文本统一经 `DOMPurify` 清洗。                                                            |
-| 按域懒加载国际化 | `src/i18n/locales/`、`src/i18n/namespaces/`                | 全站支持 5 语种按需加载，由静态守卫脚本校验词条键集合 100% 对称。                                                                                            |
+| 前端功能界面     | `src/features/`、`src/components/`、`src/pages/`           | 容器与展示组件，禁止直接在 `src/features/`、`src/components/`、`src/pages/` 发起裸 `fetch()` 调用；富文本统一经 `DOMPurify` 清洗。                           |
+| 按域懒加载国际化 | `src/i18n/locales/`、`src/i18n/namespaces/`                | 全站支持 5 语种（共 23 个业务命名空间）按需加载，由静态守卫脚本校验词条键集合 100% 对称。                                                                    |
 
 ---
 
@@ -26,12 +26,13 @@ AcctHub 采用面向边缘运行时优化的全栈分层架构：**React 19 + Vi
 每次执行 `pnpm run arch:check`（以及 `pnpm run check`），`scripts/arch-guard.mjs` 会扫描 `shared/`、`src/` 与 `worker/` 下的全部源码：
 
 1. **模块粒度软评估（不阻断）**：当单文件超过 `600` 行时输出软提醒，由开发者结合内聚性与职责边界权衡是否需要拆分，避免机械碎片化拆分。
-2. **零裸 SQL 红线**：全仓禁止出现 `DB.prepare(`，数据读写 100% 使用 Drizzle ORM。
-3. **后端路由分层校验**：`worker/domains/<domain>/*.routes.ts` 禁止导入数据库连接或历史遗留模块。
-4. **前端通信分层校验**：`src/features/` 禁止直接调用 `fetch()`，必须走 `src/api/` 与 `src/queries/`。
-5. **共享层纯净度校验**：`shared/` 禁止导入 `react` 或 `hono`。
-6. **5 语种键对称检查**：`src/i18n/locales/` 及 `src/i18n/namespaces/*/` 中的 `zh-CN.ts`、`zh-TW.ts`、`en.ts`、`ja.ts`、`ko.ts` 必须具有完全一致的词条键列表。
-7. **前端零硬编码 UI 中文**：除 `src/i18n/` 与测试代码外，`src/` 下的代码正文严禁出现未收口中文字符串。
+2. **零裸 SQL 红线**：全仓剥离注释后禁止出现任意大小写 `.prepare(`，数据读写 100% 使用 Drizzle ORM。
+3. **后端路由分层校验**：`worker/domains/<domain>/*.routes.ts` 禁止导入数据库连接、历史遗留 `worker/lib/` 或任何 `drizzle-orm`（含纯类型导入）。
+4. **后端服务层隔离校验**：`worker/domains/<domain>/*.service.ts` 禁止运行时导入 `drizzle-orm`（仅放行纯类型 `import type`），表查询与表达式下沉至 `*.repo.ts`。
+5. **前端通信分层校验**：`src/features/`、`src/components/`、`src/pages/` 禁止直接调用裸 `fetch()` 或引用历史 `src/lib/api`，必须走 `src/api/` 与 `src/queries/`。
+6. **共享层纯净度校验**：`shared/` 禁止导入 `react` 或 `hono`。
+7. **5 语种键对称检查**：`src/i18n/locales/` 及 `src/i18n/namespaces/*/` 中的 `zh-CN.ts`、`zh-TW.ts`、`en.ts`、`ja.ts`、`ko.ts` 必须具有完全一致的词条键列表。
+8. **前端零硬编码 UI 中文**：除 `src/i18n/` 与测试代码外，`src/` 下的代码正文严禁出现未收口中文字符串。
 
 ---
 

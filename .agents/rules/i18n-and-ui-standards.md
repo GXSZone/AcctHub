@@ -11,7 +11,7 @@ description: 当开发或重构前端 React 页面、UI 组件、样式、多语
 
 1. **支持语种**：全站统一支持 `zh-CN`、`zh-TW`、`en`、`ja`、`ko` 五种语言（与 `shared/constants/enums.ts` 的 `SUPPORTED_LOCALES` 保持一致）。
 2. **命名空间分包懒加载**：
-   - 语言包按业务域拆分至 `src/i18n/namespaces/<domain>/{zh-CN,zh-TW,en,ja,ko}.ts`（如 `storefront`、`commerce`、`extensions`、`risk-control`、`agent`、`admin-core`、`admin-ops`、`account`），通过动态 `import()` 按需加载，避免首屏打包全站 5 语种全量字典。
+   - 语言包按业务域拆分至 `src/i18n/namespaces/<domain>/{zh-CN,zh-TW,en,ja,ko}.ts`（全站共 23 个业务命名空间，如 `storefront`、`commerce`、`extensions`、`risk-control`、`agent`、`admin-core`、`admin-ops`、`account`、`docs` 等），通过动态 `import()` 按需加载，避免首屏打包全站 5 语种全量字典。
    - **键集合 100% 对称**：同一命名空间下 5 个语种文件的键结构必须完全一致，并由自动化测试与 `arch-guard` 强制校验。
 3. **零硬编码文案**：
    - C 端前台、代理工作台、运营总控后台页面一律不得在 JSX 文本、占位符、按钮文案、Toast 提示与弹窗标题中硬编码自然语言字符串，必须通过对应命名空间的 Hook（如 `useStorefrontI18n()`、`useExtensionsI18n()`）或全局字典消费。

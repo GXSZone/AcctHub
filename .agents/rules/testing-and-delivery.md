@@ -22,7 +22,7 @@ description: AcctHub 自动化测试金字塔、质量门禁、分批交付与�
 
 1. `pnpm run lint`（Biome 格式化与静态检查：**0 error, 0 warning**）
 2. `pnpm run typecheck`（TypeScript 严格类型检查：**0 error**）
-3. `pnpm run arch:check`（架构守卫脚本：模块体积软评估、0 裸 SQL、分层依赖、零硬编码中文与 5 语种键对称校验）
+3. `pnpm run arch:check`（架构守卫脚本：模块体积软评估、全大小写 `.prepare(` 零裸 SQL、`*.routes.ts` 与 `*.service.ts` `drizzle-orm` 分层隔离、`src/{features,components,pages}/` 零裸 `fetch()`、零硬编码中文与 5 语种键对称校验）
 4. `pnpm run test`（Vitest 全量单测与集成测试全部通过）
 5. `pnpm run build`（Cloudflare Worker SSR 包与客户端生产包构建成功）
 6. 涉及前后端核心交互或大版本里程碑时，额外执行 `pnpm run test:e2e` 验证通过。

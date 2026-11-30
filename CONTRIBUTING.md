@@ -40,10 +40,10 @@ git config commit.template .gitmessage
 
 1. **前后端共享契约**：请求与响应 Schema、DTO 类型及枚举统一放在 `shared/`，禁止双端手写重复定义。
 2. **垂直分层解耦**：
-   - `worker/domains/<domain>/` 严格拆分为 `*.repo.ts`（纯 Drizzle ORM）、`*.service.ts`（业务逻辑与原子控制）和 `*.routes.ts`（薄 HTTP 路由）；
-   - 路由层严禁直连数据库；
-   - 前端 `src/features/` 严禁直接调用裸 `fetch()`，须经由 `src/api/` 与 `src/queries/`（TanStack Query v5）。
-3. **零裸 SQL**：禁止使用 `DB.prepare(...)`，统一使用 Drizzle ORM。
+   - `worker/domains/<domain>/` 严格拆分为 `*.repo.ts`（纯 Drizzle ORM）、`*.service.ts`（业务逻辑与原子控制，禁止运行时导入 `drizzle-orm`）和 `*.routes.ts`（薄 HTTP 路由）；
+   - 路由层严禁直连数据库或导入任何 `drizzle-orm`；
+   - 前端 `src/features/`、`src/components/`、`src/pages/` 严禁直接调用裸 `fetch()`，须经由 `src/api/` 与 `src/queries/`（TanStack Query v5）。
+3. **零裸 SQL**：剥离注释后全仓源码禁止使用任意大小写 `.prepare(...)`，统一使用 Drizzle ORM。
 4. **高内聚与合理粒度**：以高内聚和单一职责为准，不设机械的硬性行数拦截；单文件超过 600 行时 `arch-guard` 会给出软提示，供评估是否具备拆分收益。
 5. **5 语种国际化与无硬编码中文**：`src/`（除 `src/i18n/` 与测试外）禁止直接出现硬编码中文文案；`src/i18n/namespaces/<domain>/` 内 `zh-CN`、`zh-TW`、`en`、`ja`、`ko` 的键名必须 100% 对称。
 6. **禁止危险命令**：严禁运行 `biome check --write --unsafe` 或使用 `test.skip` 绕过失败测试。
