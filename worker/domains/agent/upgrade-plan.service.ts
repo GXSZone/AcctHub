@@ -1,6 +1,4 @@
-import { addMoney, roundCurrency } from '@shared/domain/money';
-import { eq } from 'drizzle-orm';
-import { siteSettings } from '../../db/schema/index';
+import { addMoney, roundCurrency, subMoney } from '@shared/domain/money';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
@@ -13,6 +11,7 @@ import {
   mapAgentTierRow,
 } from '../auth/auth.repo';
 import { prepareAgentAccount } from '../auth/auth.service';
+import { readSignupPlatformFeePctRepo } from './settlement.repo';
 
 export async function planAgentUpgrade(
   env: Env,
@@ -23,9 +22,10 @@ export async function planAgentUpgrade(
     tierId?: number;
     desiredSlug?: string;
     desiredBrandName?: string;
+    skipParentSettlement?: boolean;
   }
 ) {
-  const { userId, amount, ownerId, tierId, desiredSlug, desiredBrandName } = input;
+  const { userId, amount, ownerId, tierId, desiredSlug, desiredBrandName, skipParentSettlement } = input;
   const db = createDb(env.DB);
   const [user, agent] = await Promise.all([findUserById(db, userId), findAgentByUserId(db, userId)]);
   if (!user) throw Errors.notFound('代理升级付款账号不存在');
@@ -41,17 +41,13 @@ export async function planAgentUpgrade(
   const newAgent =
     tier && !agent ? await prepareAgentAccount(env, user, parentId, { desiredSlug, desiredBrandName }) : null;
   const settledParentId = agent ? parentId : newAgent?.parentAgentId;
-  const parent = settledParentId ? await findActiveAgentById(db, settledParentId) : null;
+  const parent =
+    !skipParentSettlement && settledParentId ? await findActiveAgentById(db, settledParentId) : null;
   let settlement = null;
   if (parent && parent.userId !== userId && amount > 0) {
-    const fee = await db
-      .select({ value: siteSettings.value })
-      .from(siteSettings)
-      .where(eq(siteSettings.key, 'agent_signup_platform_fee_pct'))
-      .get();
-    const platformFeePct = Math.min(80, Math.max(0, Number(fee?.value ?? 0) || 0));
+    const platformFeePct = await readSignupPlatformFeePctRepo(db);
     const platformCut = roundCurrency((amount * platformFeePct) / 100);
-    settlement = { parent, platformFeePct, platformCut, parentIncome: roundCurrency(amount - platformCut) };
+    settlement = { parent, platformFeePct, platformCut, parentIncome: subMoney(amount, platformCut) };
   }
   return {
     user,

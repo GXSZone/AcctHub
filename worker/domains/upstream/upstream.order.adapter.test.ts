@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../env';
 import { placeUpstreamOrder } from './upstream.order.adapter';
+import { queryUpstreamOrder } from './upstream.query.adapter';
 import type { UpstreamSourceRow } from './upstream.types';
 
 const source = {
@@ -61,5 +62,27 @@ describe('供应商下单回执', () => {
     vi.stubGlobal('fetch', async () => Response.json({ message: 'server error' }, { status: 500 }));
     const result = await placeUpstreamOrder(env, source, request);
     expect(result.status).toBe('timeout_unknown');
+  });
+
+  it('[NEW-8] queryUpstreamOrder 主动查单应解析供应商真实扣费金额', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        order_no: 'U-POLL-1',
+        status: 'delivered',
+        cards: ['CARD-POLL-A', 'CARD-POLL-B'],
+        data: { cost: '36.80' },
+      })
+    );
+    const qRes = await queryUpstreamOrder(
+      env,
+      {
+        ...source,
+        query_order_url: 'https://supplier.example/api/v1/reseller/order',
+      },
+      { outTradeNo: 'TEST-A1', upstreamOrderNo: 'U-POLL-1', quantity: 2 }
+    );
+    expect(qRes.status).toBe('succeeded');
+    expect(qRes.actualCost).toBe(36.8);
+    expect(qRes.cards).toEqual(['CARD-POLL-A', 'CARD-POLL-B']);
   });
 });

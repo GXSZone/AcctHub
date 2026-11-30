@@ -21,6 +21,7 @@ import {
   findMemberOrderForTicket,
   findMemberTicketById,
   insertUserTotpVaultRecord,
+  insertUserTotpVaultRecordsBatch,
   listMemberTickets,
   listTicketMessages,
   listUserTotpVaultRecords,
@@ -151,7 +152,14 @@ export async function replyMemberTicket(env: Env, user: AuthUser, ticketId: numb
   if (!ticket) throw Errors.notFound('工单不存在');
   if (ticket.status === 'closed') throw Errors.validation('该工单已关闭，如需继续咨询请提交新工单');
 
-  await appendMemberTicketReply(db, ticketId, user.display_name, input.content.trim().slice(0, 3000));
+  const replied = await appendMemberTicketReply(
+    db,
+    ticketId,
+    user.id,
+    user.display_name,
+    input.content.trim().slice(0, 3000)
+  );
+  if (!replied) throw Errors.validation('该工单已关闭，如需继续咨询请提交新工单');
   return { ok: true };
 }
 
@@ -161,7 +169,8 @@ export async function closeOwnTicket(env: Env, user: AuthUser, ticketId: number)
   if (await isEmailBlacklisted(db, user.email)) {
     throw Errors.forbidden('该账号已被列入平台黑名单，禁止执行此操作');
   }
-  await closeMemberTicket(db, ticketId, user.id);
+  const closed = await closeMemberTicket(db, ticketId, user.id);
+  if (!closed) throw Errors.notFound('工单不存在或无权操作');
   return { ok: true };
 }
 
@@ -216,27 +225,36 @@ export async function addMemberTotpVaultItem(env: Env, user: AuthUser, input: Cr
   };
 }
 
-/** 批量导入加密 2FA 密钥（单次最多 50 条） */
+/** 批量导入加密 2FA 密钥（单次最多 50 条，单次批量写入数据库） */
 export async function batchImportMemberTotpVault(env: Env, user: AuthUser, input: BatchTotpVaultInput) {
   const db = createDb(env.DB);
   if (await isEmailBlacklisted(db, user.email)) {
     throw Errors.forbidden('该账号已被列入平台黑名单，禁止执行此操作');
   }
-  let imported = 0;
-  for (const raw of input.items.slice(0, 50)) {
-    const secret = cleanBase32(raw.secret || '');
-    if (secret.length < 8) continue;
-    const encryptedSecret = await encryptSecret(env, secret);
-    await insertUserTotpVaultRecord(db, {
+  const candidates = input.items
+    .slice(0, 50)
+    .map((raw) => ({
+      raw,
+      secret: cleanBase32(raw.secret || ''),
+    }))
+    .filter((item) => item.secret.length >= 8);
+
+  if (candidates.length === 0) {
+    return { ok: true, imported: 0 };
+  }
+
+  const records = await Promise.all(
+    candidates.map(async ({ raw, secret }) => ({
       userId: user.id,
       issuer: (raw.issuer || '导入账号').trim().slice(0, 60),
       accountName: (raw.account_name || '').trim().slice(0, 120),
-      encryptedSecret,
+      encryptedSecret: await encryptSecret(env, secret),
       digits: raw.digits === 8 ? 8 : 6,
       period: raw.period === 60 ? 60 : 30,
-    });
-    imported++;
-  }
+    }))
+  );
+
+  const imported = await insertUserTotpVaultRecordsBatch(db, records);
   return { ok: true, imported };
 }
 

@@ -1,4 +1,4 @@
-import { buildWarrantySummaryTemplate, normalizeWarrantyType } from '@shared/index';
+import { buildWarrantySummaryTemplate, normalizeWarrantyType, roundCurrency } from '@shared/index';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
 import { readDeliveryPayload, sealDeliveryPayload } from '../../infra/credential-storage';
@@ -33,6 +33,31 @@ import {
 export { getResellerCompatCatalog, listResellerProducts } from './reseller.catalog.service';
 
 export type ResellerAuthResult = { agent: ActiveResellerAgent } | { error: string; status: 401 | 403 };
+
+/** 校验并归一化 B2B 批采 customer_ref（兼容邮箱与客户参考号，限制长度且禁止控制字符与危险标签字符）。 */
+export function normalizeResellerCustomerRef(
+  raw: unknown,
+  fallbackEmail: string
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: fallbackEmail };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'customer_ref must be a string' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: fallbackEmail };
+  }
+  if (trimmed.length > 120) {
+    return { ok: false, error: 'customer_ref exceeds 120 characters' };
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 明确拦截 ASCII 控制字符防止日志/邮件头注入
+  if (/[\u0000-\u001F\u007F]/.test(trimmed) || /[<>"'`]/.test(trimmed)) {
+    return { ok: false, error: 'Invalid customer_ref format' };
+  }
+  return { ok: true, value: trimmed };
+}
 
 async function buildIdempotentReplayResponse(
   env: Env,
@@ -84,7 +109,8 @@ export async function getResellerOrderStatus(
     ? await findResellerOrderByNo(db, agent.id, lookup.orderNo)
     : await findResellerIdempotentOrder(db, agent.id, `b2b:${agent.id}:${lookup.idempotencyKey}`);
   if (!row) return { status: 404, body: { error: 'Order not found' } };
-  return buildIdempotentReplayResponse(env, row, agent);
+  const latestBalance = await getUserBalance(db, agent.userId);
+  return buildIdempotentReplayResponse(env, row, { ...agent, balance: latestBalance });
 }
 
 /** B2B 批采 API Key 鉴权（仅支持 Bearer / X-API-Key 请求头，禁止 URL ?api_key= 防日志泄露，并执行 IP 白名单校验） */
@@ -114,10 +140,10 @@ export async function authenticateResellerKey(req: Request, env: Env): Promise<R
     const allowed = new Set(
       rawWl
         .split(/[\r\n,;]+/)
-        .map((s) => s.trim())
+        .map((s) => s.trim().toLowerCase())
         .filter(Boolean)
     );
-    const callerIp = getClientIp(req);
+    const callerIp = getClientIp(req).trim().toLowerCase();
     if (allowed.size > 0 && !allowed.has(callerIp)) {
       return {
         error: `IP_NOT_IN_WHITELIST: 请求 IP (${callerIp}) 不在对接白名单中`,
@@ -147,58 +173,87 @@ export async function createResellerOrder(
   env: Env,
   agent: ActiveResellerAgent,
   body: {
-    product_id?: number;
+    product_id?: number | string;
     spec_id?: string;
-    quantity?: number;
-    customer_ref?: string;
+    quantity?: number | string;
+    customer_ref?: unknown;
     idempotency_key?: string;
     out_trade_no?: string;
   },
   headerIdemKey: string | undefined,
   originUrl: string
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (!body.product_id) return { status: 400, body: { error: 'product_id is required' } };
+  if (body.product_id === undefined || body.product_id === null || body.product_id === '') {
+    return { status: 400, body: { error: 'product_id is required' } };
+  }
+  const productId = Number(body.product_id);
+  if (!Number.isInteger(productId) || productId <= 0) {
+    return { status: 400, body: { error: 'product_id must be a positive integer' } };
+  }
 
   const rawQty = body.quantity === undefined ? 1 : Number(body.quantity);
   if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 20) {
     return { status: 400, body: { error: 'quantity must be an integer between 1 and 20' } };
   }
   const qty = rawQty;
-  const db = createDb(env.DB);
 
+  const customerRefRes = normalizeResellerCustomerRef(body.customer_ref, agent.ownerEmail);
+  if (!customerRefRes.ok) {
+    return { status: 400, body: { error: customerRefRes.error } };
+  }
+  const contactEmail = customerRefRes.value;
+
+  const db = createDb(env.DB);
   const rawIdemKey = (body.idempotency_key || body.out_trade_no || headerIdemKey || '').trim();
   if (rawIdemKey.length > 64) {
     return { status: 400, body: { error: 'Idempotency key exceeds 64 characters' } };
   }
   const scopedIdemKey = rawIdemKey ? `b2b:${agent.id}:${rawIdemKey}` : null;
-  const contactEmail = String(body.customer_ref || agent.ownerEmail).trim();
-  const productId = Number(body.product_id);
-  const requestedSpec = body.spec_id || '';
+  const requestedSpec = typeof body.spec_id === 'string' ? body.spec_id.trim() : '';
   const requestDigest = scopedIdemKey
     ? await sha256Hex(JSON.stringify([productId, requestedSpec, qty, contactEmail]))
     : null;
+
   const replay = async (dup: NonNullable<Awaited<ReturnType<typeof findResellerIdempotentOrder>>>) => {
-    const matches = dup.resellerRequestDigest
-      ? dup.resellerRequestDigest === requestDigest
-      : dup.productId === productId &&
+    let matches = false;
+    if (dup.resellerRequestDigest) {
+      if (dup.resellerRequestDigest === requestDigest) {
+        matches = true;
+      } else if (scopedIdemKey && (!requestedSpec || requestedSpec === dup.specId)) {
+        // 兼容首次省略 spec_id、重放传入相同默认 spec_id 的幂等请求
+        const emptySpecDigest = await sha256Hex(JSON.stringify([productId, '', qty, contactEmail]));
+        const explicitSpecDigest = await sha256Hex(
+          JSON.stringify([productId, dup.specId, qty, contactEmail])
+        );
+        matches =
+          dup.resellerRequestDigest === emptySpecDigest || dup.resellerRequestDigest === explicitSpecDigest;
+      }
+    } else {
+      matches =
+        dup.productId === productId &&
         dup.quantity === qty &&
         dup.contactEmail === contactEmail &&
         (!requestedSpec || requestedSpec === dup.specId);
+    }
     if (!matches) {
       return { status: 409, body: { error: 'Idempotency key was already used with a different order' } };
     }
     if (dup.status === 'processing') {
       if (await completeImmediateOrderAbort(db, dup.orderNo)) {
         const refunded = await findResellerOrderByNo(db, agent.id, dup.orderNo);
-        if (refunded)
+        if (refunded) {
           return buildIdempotentReplayResponse(env, refunded, {
             ...agent,
             balance: await getUserBalance(db, agent.userId),
           });
+        }
       }
       return { status: 409, body: { error: 'Duplicate request is currently processing' } };
     }
-    return buildIdempotentReplayResponse(env, dup, agent);
+    return buildIdempotentReplayResponse(env, dup, {
+      ...agent,
+      balance: await getUserBalance(db, agent.userId),
+    });
   };
   if (scopedIdemKey) {
     const dup = await findResellerIdempotentOrder(db, agent.id, scopedIdemKey);
@@ -207,23 +262,36 @@ export async function createResellerOrder(
 
   const product = await findActiveProductForOrder(db, productId);
   if (!product) return { status: 404, body: { error: 'Product not found' } };
+  const hasBundle = Boolean(
+    product.bundleItemsJson && product.bundleItemsJson !== '[]' && product.bundleItemsJson.trim() !== ''
+  );
+  if (
+    product.ownerAgentId !== 0 ||
+    product.deliveryType === 'api_key' ||
+    Number(product.isHidden || 0) === 1 ||
+    (product.accessPassword || '').trim() ||
+    hasBundle
+  ) {
+    return { status: 404, body: { error: 'Product not found' } };
+  }
 
   const tierDiscount = agent.tierDiscountRate;
   const specs = safeJsonParse<ProductSpec[]>(product.specsJson || '[]', []);
-  const matchedSpec = specs.find((s) => s.id === body.spec_id);
-  if (body.spec_id && !matchedSpec && !(specs.length === 0 && body.spec_id === 'default')) {
+  const matchedSpec = specs.find((s) => s.id === requestedSpec);
+  if (requestedSpec && !matchedSpec && !(specs.length === 0 && requestedSpec === 'default')) {
     return { status: 400, body: { error: 'Invalid spec_id for product' } };
   }
   const spec = matchedSpec || specs[0] || { id: 'default', name: '标准版', price: Number(product.basePrice) };
 
-  const baseMainTotal = Number((spec.price * qty).toFixed(2));
-  const unitPrice = Number((spec.price * tierDiscount).toFixed(2));
-  const totalAmount = Number((unitPrice * qty).toFixed(2));
+  const baseMainTotal = roundCurrency(spec.price * qty);
+  const unitPrice = roundCurrency(spec.price * tierDiscount);
+  const totalAmount = roundCurrency(unitPrice * qty);
 
   const stockMode = product.stockMode || 'cards';
   const deliveryType = product.deliveryType || 'auto';
   const availability = await checkSpecAvailability(env, {
     productId: product.id,
+    productOwnerAgentId: 0,
     spec,
     specsCount: specs.length,
     quantity: qty,
@@ -258,6 +326,7 @@ export async function createResellerOrder(
       tenantSlug: agent.slug,
       contactEmail,
       productId: product.id,
+      productOwnerAgentId: 0,
       productTitle: product.title,
       specId: spec.id,
       specName: spec.name,
@@ -300,9 +369,10 @@ export async function createResellerOrder(
   });
   if (!deducted) {
     await releaseAbortedOrderSlotRepo(db, orderNo, 'processing').catch(() => undefined);
+    const latestBal = await getUserBalance(db, agent.userId);
     return {
       status: 402,
-      body: { error: `Insufficient agent balance. Required ¥${totalAmount}, available ¥${agent.balance}` },
+      body: { error: `Insufficient agent balance. Required ¥${totalAmount}, available ¥${latestBal}` },
     };
   }
   const guard = totalAmount > 0 ? balanceOrderActive(db, orderNo) : undefined;
@@ -315,6 +385,7 @@ export async function createResellerOrder(
       channel: 'reseller_api',
       paymentMethod: 'balance',
       productId: product.id,
+      productOwnerAgentId: 0,
       productTitle: product.title,
       spec,
       specsCount: specs.length,
@@ -338,7 +409,7 @@ export async function createResellerOrder(
         : undefined,
     });
   } catch (err) {
-    if (!guard) await rollback();
+    await rollback();
     throw err;
   }
 
@@ -361,6 +432,8 @@ export async function createResellerOrder(
       totalAmount,
       mode: 'b2b_api',
       guard,
+      unitMainPrice: spec.price,
+      quantity: qty,
     });
     commissionAmount = settlement.totalSettledToChain;
   }

@@ -6,7 +6,7 @@ import { type Env, isSandboxEnabled } from '../../env';
 import { generateBizNo } from '../../infra/crypto';
 import type { AppDatabase } from '../../infra/db';
 import { Errors } from '../../infra/errors';
-import { reservePromoBalanceForOrder } from '../account/affiliate.service';
+import { reserveOrderPromoAtomically } from '../account/affiliate-posting.repo';
 import { isInternalSandboxIntent } from '../payment/payment.provenance';
 import { createPaymentIntent, type PaymentIntentRow } from '../payment/payment.service';
 import { claimOrderSlotAtomic, releaseAbortedOrderSlotRepo, updateOrderSlotMetaRepo } from './orders.repo';
@@ -113,12 +113,23 @@ export async function applyOrderPromoDiscount(
     return { promoUsedAmount: 0, netTotalAmount: basePayable };
   }
 
-  const promoUsedAmount = await reservePromoBalanceForOrder(db, {
-    userId: params.user.id,
-    maxPayableAmount: deductibleCap,
-    orderNo: params.orderNo,
-    productTitle: params.productTitle,
-  });
+  // 兼容 Worker #2 新增的尾部可选参数 options?: { payableAmount?: number }，防止按毛利上限扣款时误覆写实付总额
+  const reservePromoWithPayable: (
+    db: AppDatabase,
+    input: { userId: number; maxAmount: number; orderNo: string; note: string },
+    options?: { payableAmount?: number }
+  ) => Promise<number> = reserveOrderPromoAtomically;
+
+  const promoUsedAmount = await reservePromoWithPayable(
+    db,
+    {
+      userId: params.user.id,
+      maxAmount: deductibleCap,
+      orderNo: params.orderNo,
+      note: `订单使用推广消费金抵扣（${params.productTitle} / ${params.orderNo}）`,
+    },
+    { payableAmount: basePayable }
+  );
   const netTotalAmount = Math.max(0, roundCurrency(basePayable - promoUsedAmount));
   return { promoUsedAmount, netTotalAmount };
 }

@@ -1,7 +1,9 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   agents,
   announcements,
+  coupons,
+  helpArticles,
   orders,
   products,
   siteSettings,
@@ -239,4 +241,123 @@ export async function escalateAgentTicketRepo(
     senderName: '系统流转',
     content: note,
   });
+}
+
+/** 列出分站专属优惠券（按 owner_agent_id 严格隔离）。 */
+export async function listAgentCouponsRepo(db: AppDatabase, agentId: number) {
+  return db
+    .select()
+    .from(coupons)
+    .where(eq(coupons.ownerAgentId, agentId))
+    .orderBy(desc(coupons.id))
+    .limit(100);
+}
+
+/** 创建分站专属优惠券。 */
+export async function createAgentCouponRepo(
+  db: AppDatabase,
+  input: {
+    ownerAgentId: number;
+    code: string;
+    name: string;
+    discountType: string;
+    discountValue: number;
+    minOrderAmount: number;
+    maxUses: number;
+    expiresAt: string | null;
+  }
+): Promise<number> {
+  const [ins] = await db
+    .insert(coupons)
+    .values({ ...input, isActive: 1 })
+    .returning({ id: coupons.id });
+  return ins.id;
+}
+
+/** 启停分站专属优惠券。 */
+export async function toggleAgentCouponRepo(
+  db: AppDatabase,
+  id: number,
+  agentId: number,
+  isActive: boolean
+): Promise<boolean> {
+  const updated = await db
+    .update(coupons)
+    .set({ isActive: isActive ? 1 : 0 })
+    .where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, agentId)))
+    .returning({ id: coupons.id });
+  return updated.length > 0;
+}
+
+/** 删除分站专属优惠券。 */
+export async function deleteAgentCouponRepo(db: AppDatabase, id: number, agentId: number): Promise<void> {
+  await db.delete(coupons).where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, agentId)));
+}
+
+/** 列出分站专属帮助文章。 */
+export async function listAgentHelpArticlesRepo(db: AppDatabase, agentId: number) {
+  return db
+    .select()
+    .from(helpArticles)
+    .where(eq(helpArticles.ownerAgentId, agentId))
+    .orderBy(asc(helpArticles.sortOrder), asc(helpArticles.id));
+}
+
+/** 新建分站专属帮助文章。 */
+export async function createAgentHelpArticleRepo(
+  db: AppDatabase,
+  input: {
+    ownerAgentId: number;
+    category: string;
+    title: string;
+    titleEn: string;
+    content: string;
+    contentEn: string;
+    sortOrder: number;
+    isActive: number;
+  }
+): Promise<number> {
+  const [ins] = await db.insert(helpArticles).values(input).returning({ id: helpArticles.id });
+  return ins.id;
+}
+
+/** 检查分站帮助文章是否存在且归属本分站。 */
+export async function findAgentHelpArticleByIdRepo(
+  db: AppDatabase,
+  id: number,
+  agentId: number
+): Promise<number | null> {
+  const [row] = await db
+    .select({ id: helpArticles.id })
+    .from(helpArticles)
+    .where(and(eq(helpArticles.id, id), eq(helpArticles.ownerAgentId, agentId)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
+/** 更新分站帮助文章（空 patch 时仅校验归属存在性，避免拼出无效 UPDATE SQL）。 */
+export async function updateAgentHelpArticleRepo(
+  db: AppDatabase,
+  id: number,
+  agentId: number,
+  patch: Partial<typeof helpArticles.$inferInsert>
+): Promise<boolean> {
+  if (Object.keys(patch).length === 0) {
+    return (await findAgentHelpArticleByIdRepo(db, id, agentId)) !== null;
+  }
+  const updated = await db
+    .update(helpArticles)
+    .set(patch)
+    .where(and(eq(helpArticles.id, id), eq(helpArticles.ownerAgentId, agentId)))
+    .returning({ id: helpArticles.id });
+  return updated.length > 0;
+}
+
+/** 删除分站帮助文章。 */
+export async function deleteAgentHelpArticleRepo(
+  db: AppDatabase,
+  id: number,
+  agentId: number
+): Promise<void> {
+  await db.delete(helpArticles).where(and(eq(helpArticles.id, id), eq(helpArticles.ownerAgentId, agentId)));
 }

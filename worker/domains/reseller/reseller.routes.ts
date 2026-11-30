@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { z } from 'zod';
 import type { AppBindings } from '../../env';
 import {
   authenticateResellerKey,
@@ -9,6 +10,17 @@ import {
   getResellerOrderStatus,
   listResellerProducts,
 } from './reseller.service';
+
+const resellerOrderPayloadSchema = z
+  .object({
+    product_id: z.union([z.number(), z.string()]).optional(),
+    spec_id: z.string().max(64).optional(),
+    quantity: z.union([z.number(), z.string()]).optional(),
+    customer_ref: z.unknown().optional(),
+    idempotency_key: z.string().max(128).optional(),
+    out_trade_no: z.string().max(128).optional(),
+  })
+  .passthrough();
 
 // B2B 批发开放接口（/api/v1/reseller/*）：仅支持 Bearer / X-API-Key 请求头、IP 白名单与兼容目录
 export const resellerApiRoutes = new Hono<AppBindings>();
@@ -35,18 +47,19 @@ resellerApiRoutes.post('/order', async (c) => {
   const authRes = await authenticateResellerKey(c.req.raw, c.env);
   if ('error' in authRes) return c.json({ error: authRes.error }, authRes.status);
 
-  const body = (await c.req.json().catch(() => ({}))) as {
-    product_id?: number;
-    spec_id?: string;
-    quantity?: number;
-    customer_ref?: string;
-    idempotency_key?: string;
-    out_trade_no?: string;
-  };
+  const rawJson = await c.req.json().catch(() => null);
+  if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
+    return c.json({ error: 'Invalid JSON request body' }, 400);
+  }
+  const parsed = resellerOrderPayloadSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid request payload' }, 400);
+  }
+
   const res = await createResellerOrder(
     c.env,
     authRes.agent,
-    body,
+    parsed.data,
     c.req.header('Idempotency-Key'),
     new URL(c.req.url).origin
   );

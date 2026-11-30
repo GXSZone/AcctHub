@@ -1,11 +1,18 @@
 import { roundCurrency } from '@shared/domain/money';
 import { and, eq, exists, inArray, type SQL, sql } from 'drizzle-orm';
-import { orders, paymentIntents, promoTransactions, walletTransactions } from '../../db/schema/index';
+import {
+  orders,
+  paymentIntents,
+  promoTransactions,
+  walletEvents,
+  walletTransactions,
+} from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import {
   accountCanPost,
   commitWalletEvent,
   promoPosting,
+  readWalletEvent,
   walletEventKey,
   walletPosting,
 } from '../account/wallet-event.repo';
@@ -21,6 +28,19 @@ export function paymentPostingState(intent: PaymentIntentRow, lease: PaymentFulf
     intent.user_id === null ? sql`0` : eq(paymentIntents.userId, intent.user_id),
     paymentFulfillLeaseGuard(lease)
   );
+}
+
+/** 构造支付履约状态存在的 SQL 守卫，供外部事务校验 */
+export function paymentPostingExistsGuard(
+  db: AppDatabase,
+  intent: PaymentIntentRow,
+  lease: PaymentFulfillLease | undefined
+): { state: ReturnType<typeof paymentPostingState>; guard: SQL } {
+  const state = paymentPostingState(intent, lease);
+  return {
+    state,
+    guard: exists(db.select({ id: paymentIntents.id }).from(paymentIntents).where(state)),
+  };
 }
 
 export function completePaymentPosting(db: AppDatabase, processing: SQL | undefined, owned: SQL) {
@@ -196,6 +216,55 @@ export async function postOrderFulfillmentFailure(
         : []),
       db.update(orders).set({ status, upstreamError: reason }).where(and(processing, owned)),
     ]
+  );
+  return event.amount !== null;
+}
+
+/** 分站直收订单发生并发缺货或中止履约时，原子退还已扣除的站长拿货底价（幂等防重退） */
+export async function refundDirectCollectFloorAtomicRepo(
+  db: AppDatabase,
+  input: { orderNo: string; sellingUserId: number; lease?: PaymentFulfillLease }
+): Promise<boolean> {
+  const debitKey = walletEventKey('direct-collect-floor', input.orderNo);
+  const debit = await readWalletEvent(db, debitKey);
+  const amount = roundCurrency(Number(debit?.amount ?? 0));
+  if (amount <= 0) return false;
+
+  const event = await commitWalletEvent(
+    db,
+    {
+      eventKey: walletEventKey('direct-collect-floor-refund', input.orderNo),
+      amount,
+      when: and(
+        paymentFulfillLeaseGuard(input.lease),
+        exists(
+          db
+            .select({ key: walletEvents.eventKey })
+            .from(walletEvents)
+            .where(eq(walletEvents.eventKey, debitKey))
+        ),
+        exists(
+          db
+            .select({ id: orders.id })
+            .from(orders)
+            .where(
+              and(
+                eq(orders.orderNo, input.orderNo),
+                inArray(orders.status, ['processing', 'awaiting_agent_funding'])
+              )
+            )
+        ),
+        accountCanPost(db, input.sellingUserId, amount)
+      ),
+    },
+    (owned) =>
+      walletPosting(db, owned, {
+        userId: input.sellingUserId,
+        type: 'refund',
+        amount,
+        refNo: input.orderNo,
+        note: `分站直收订单缺货/中止履约，自动退还拿货底价（${input.orderNo}）`,
+      })
   );
   return event.amount !== null;
 }

@@ -6,6 +6,7 @@ import {
   agentTiers,
   categories,
   categoryGroups,
+  commissionLedger,
   orders,
   productCards,
   products,
@@ -331,5 +332,169 @@ describe('workerd D1 批采', () => {
       orders: [],
       stock: stockLines.map(() => ({ status: 'available', orderNo: null })),
     });
+  });
+
+  it('D1-RESELLER-DECIMAL-SPREAD 多件小数单价 B2B 批采与多级极差无 1 分钱舍入偏差', async () => {
+    const setup = await post('/api/setup/initialize', {
+      setup_secret: D1_TEST_SETUP_SECRET,
+      admin_email: 'd1-spread-admin@example.test',
+      admin_password: 'LocalD1AdminPassword123!',
+      admin_display_name: '测试管理员',
+      brand_name: '精度测试站',
+    });
+    expect(setup.status).toBe(200);
+
+    const reg1 = await post('/api/auth/register', {
+      email: 'd1-spread-l1@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const reg2 = await post('/api/auth/register', {
+      email: 'd1-spread-l2@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const l1Uid = ((await reg1.json()) as { user: { id: number } }).user.id;
+    const l2Uid = ((await reg2.json()) as { user: { id: number } }).user.id;
+
+    const db = createDb(getRuntime().d1);
+    await db.update(users).set({ role: 'agent', balance: 0 }).where(eq(users.id, l1Uid));
+    await db.update(users).set({ role: 'agent', balance: 100 }).where(eq(users.id, l2Uid));
+
+    const [t1] = await db
+      .insert(agentTiers)
+      .values({ code: 'sp_l1', name: 'L1', discountRate: 0.7 })
+      .returning();
+    const [t2] = await db
+      .insert(agentTiers)
+      .values({ code: 'sp_l2', name: 'L2', discountRate: 0.85 })
+      .returning();
+
+    const [a1] = await db
+      .insert(agents)
+      .values({
+        userId: l1Uid,
+        tierId: t1.id,
+        slug: 'sp-l1',
+        brandName: 'SP-L1',
+        apiKey: 'ak-sp-l1',
+        status: 'active',
+      })
+      .returning();
+    const childKey = 'ah_d1_spread_child_key';
+    await db.insert(agents).values({
+      userId: l2Uid,
+      tierId: t2.id,
+      parentAgentId: a1.id,
+      ancestorPath: `/${a1.id}/`,
+      slug: 'sp-l2',
+      brandName: 'SP-L2',
+      apiKey: 'ak-sp-l2',
+      apiKeyHash: createHash('sha256').update(childKey).digest('hex'),
+      status: 'active',
+    });
+
+    const [grp] = await db.insert(categoryGroups).values({ slug: 'sp-g', name: 'G' }).returning();
+    const [cat] = await db
+      .insert(categories)
+      .values({ groupId: grp.id, slug: 'sp-c', name: 'C' })
+      .returning();
+    const [prod] = await db
+      .insert(products)
+      .values({
+        categoryId: cat.id,
+        slug: 'sp-p',
+        title: '小数精度商品',
+        basePrice: 10.05,
+        stockMode: 'manual_stock',
+        manualStock: 20,
+      })
+      .returning();
+
+    // 10.05 * 0.85 = 8.54, * 3 = 25.62; 上级 10.05 * 0.70 = 7.04, * 3 = 21.12; 极差严格 = 4.50
+    const res = await post(
+      orderPath,
+      { product_id: prod.id, quantity: 3, idempotency_key: 'spread-dec-1' },
+      { 'X-API-Key': childKey }
+    );
+    const body = (await res.json()) as {
+      order_no: string;
+      unit_wholesale_price: number;
+      total_deducted: number;
+      remaining_balance: number;
+    };
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body.unit_wholesale_price).toBe(8.54);
+    expect(body.total_deducted).toBe(25.62);
+    expect(body.remaining_balance).toBe(74.38);
+
+    const [l1Account] = await db.select().from(users).where(eq(users.id, l1Uid));
+    expect(l1Account.balance).toBe(4.5);
+    const ledgers = await db
+      .select()
+      .from(commissionLedger)
+      .where(eq(commissionLedger.orderNo, body.order_no));
+    expect(ledgers).toHaveLength(1);
+    expect(ledgers[0].amount).toBe(4.5);
+  });
+
+  it('D1-RESELLER-ISOLATION B2B 目录与下单严格隔离分站私有商品、隐藏、口令与套餐商品', async () => {
+    const f = await fixture();
+    const db = createDb(getRuntime().d1);
+    const [cat] = await db.select().from(categories).limit(1);
+    const [privProd] = await db
+      .insert(products)
+      .values({
+        categoryId: cat.id,
+        ownerAgentId: 88,
+        productSource: 'tenant_private',
+        slug: 'd1-priv-iso',
+        title: '分站私有商品',
+        basePrice: 20,
+        stockMode: 'manual_stock',
+        manualStock: 10,
+        isActive: 1,
+      })
+      .returning();
+    const [hiddenProd] = await db
+      .insert(products)
+      .values({
+        categoryId: cat.id,
+        ownerAgentId: 0,
+        slug: 'd1-hidden-iso',
+        title: '隐藏商品',
+        basePrice: 20,
+        stockMode: 'manual_stock',
+        manualStock: 10,
+        isHidden: 1,
+        isActive: 1,
+      })
+      .returning();
+    const [pwdProd] = await db
+      .insert(products)
+      .values({
+        categoryId: cat.id,
+        ownerAgentId: 0,
+        slug: 'd1-pwd-iso',
+        title: '口令商品',
+        basePrice: 20,
+        stockMode: 'manual_stock',
+        manualStock: 10,
+        accessPassword: 'secret',
+        isActive: 1,
+      })
+      .returning();
+
+    const headers = { 'X-API-Key': apiKey };
+    const catalog = await getRuntime().worker.fetch('/api/v1/reseller/products', { headers });
+    const catalogBody = (await catalog.json()) as { products: Array<{ id: number }> };
+    const exposedIds = new Set(catalogBody.products.map((p) => p.id));
+    expect(exposedIds.has(privProd.id)).toBe(false);
+    expect(exposedIds.has(hiddenProd.id)).toBe(false);
+    expect(exposedIds.has(pwdProd.id)).toBe(false);
+
+    for (const blocked of [privProd, hiddenProd, pwdProd]) {
+      const ord = await post(orderPath, { product_id: blocked.id, quantity: 1 }, headers);
+      expect(ord.status).toBe(404);
+    }
+    expect((await f.readState()).balance).toBe(100);
   });
 });

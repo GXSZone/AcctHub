@@ -1,6 +1,22 @@
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RefundEvent } from '../../src/api/admin-refund.api';
-import { orderRefunds, orders, paymentIntents, paymentPlugins, products } from '../../worker/db/schema/index';
+import {
+  agents,
+  agentTiers,
+  commissionLedger,
+  orderRefunds,
+  orders,
+  paymentIntents,
+  paymentPlugins,
+  products,
+  refundCommissionRecoveries,
+  users,
+  walletTransactions,
+} from '../../worker/db/schema/index';
+import { settleRecursiveOrderProfits } from '../../worker/domains/agent/settlement.service';
+import { planAgentUpgrade } from '../../worker/domains/agent/upgrade-plan.service';
+import { postAgentUpgradePayment } from '../../worker/domains/agent/upgrade-posting.repo';
 import { claimUpstreamOrderRepo } from '../../worker/domains/upstream/upstream.orders.repo';
 import worker from '../../worker/index';
 import { resetRateLimitBucketsForTest } from '../../worker/infra/security';
@@ -613,5 +629,274 @@ describe('订单退款状态与资金边界', () => {
     expect(
       await ctx.d1.prepare('SELECT balance FROM users WHERE id = ?').bind(userId).first<number>('balance')
     ).toBe(50);
+  });
+
+  it('人工确认 proofReference 大小写一致，且定时对账遇到已终结订单主动置为 failed 释放轮询池', async () => {
+    await seedOnline('ORD-CASE-REF');
+    await refund('ORD-CASE-REF');
+    const confirmRes = await refund('ORD-CASE-REF', {
+      action: 'confirm',
+      evidence: {
+        originalPayment: 'TRADE-ORD-CASE-REF',
+        amount: 50,
+        currency: 'CNY',
+        reference: 'REF-MixedCase-99',
+      },
+    });
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.data.refund.proofReference).toBe('ref-mixedcase-99');
+
+    await seedStripePoll([{ orderNo: 'ORD-TERMINATED-POLL', status: 'pending', reply: 'pending' }]);
+    await ctx.db.update(orders).set({ status: 'expired' }).where(eq(orders.orderNo, 'ORD-TERMINATED-POLL'));
+    await runScheduled();
+    const [pollRow] = await ctx.db
+      .select()
+      .from(orderRefunds)
+      .where(eq(orderRefunds.orderNo, 'ORD-TERMINATED-POLL'));
+    expect(pollRow.status).toBe('failed');
+    expect(pollRow.completionToken).toBeNull();
+  });
+
+  it('多级分润退款产生欠款后，新订单分润与下级开户分成自动 FIFO 核销且 7 项财务巡检全绿', async () => {
+    const [tier1] = await ctx.db
+      .insert(agentTiers)
+      .values({ code: 't1_off', name: 'T1', discountRate: 0.7, minRecharge: 100 })
+      .returning();
+    const [tier2] = await ctx.db
+      .insert(agentTiers)
+      .values({ ownerAgentId: 0, code: 't2_off', name: 'T2', discountRate: 0.85, minRecharge: 100 })
+      .returning();
+
+    const [buyer] = await ctx.db
+      .insert(users)
+      .values({ email: 'buyer-off@example.com', displayName: 'Buyer', passwordHash: 'x', balance: 0 })
+      .returning();
+    const [ag1User] = await ctx.db
+      .insert(users)
+      .values({
+        email: 'ag1-off@example.com',
+        displayName: 'Ag1',
+        passwordHash: 'x',
+        role: 'agent',
+        balance: 8,
+      })
+      .returning();
+    const [ag2User] = await ctx.db
+      .insert(users)
+      .values({
+        email: 'ag2-off@example.com',
+        displayName: 'Ag2',
+        passwordHash: 'x',
+        role: 'agent',
+        balance: 50,
+      })
+      .returning();
+    const [subBuyer] = await ctx.db
+      .insert(users)
+      .values({ email: 'sub-off@example.com', displayName: 'Sub', passwordHash: 'x', balance: 200 })
+      .returning();
+
+    await ctx.db.insert(walletTransactions).values([
+      { userId: ag1User.id, type: 'recharge', amount: 8, balanceAfter: 8, refNo: 'INIT-AG1', note: '初始' },
+      { userId: ag2User.id, type: 'recharge', amount: 50, balanceAfter: 50, refNo: 'INIT-AG2', note: '初始' },
+      {
+        userId: subBuyer.id,
+        type: 'recharge',
+        amount: 200,
+        balanceAfter: 200,
+        refNo: 'INIT-SUB',
+        note: '初始',
+      },
+    ]);
+
+    const [ag1] = await ctx.db
+      .insert(agents)
+      .values({
+        userId: ag1User.id,
+        tierId: tier1.id,
+        slug: 'ag1-off',
+        brandName: 'Ag1',
+        apiKey: 'ak_ag1_off',
+        totalCommission: 20,
+        status: 'active',
+      })
+      .returning();
+    const [ag2] = await ctx.db
+      .insert(agents)
+      .values({
+        userId: ag2User.id,
+        tierId: tier2.id,
+        parentAgentId: ag1.id,
+        ancestorPath: `/${ag1.id}/`,
+        slug: 'ag2-off',
+        brandName: 'Ag2',
+        apiKey: 'ak_ag2_off',
+        totalCommission: 0,
+        status: 'active',
+      })
+      .returning();
+
+    const [subTier] = await ctx.db
+      .insert(agentTiers)
+      .values({
+        ownerAgentId: ag1.id,
+        code: 'ag1_sub',
+        name: 'Ag1下级',
+        levelRank: 1,
+        minRecharge: 6,
+        discountRate: 0.85,
+      })
+      .returning();
+
+    await ctx.db.insert(orders).values({
+      orderNo: 'ORD-OFF-1',
+      userId: buyer.id,
+      agentId: ag1.id,
+      contactEmail: buyer.email,
+      productId: 1,
+      productTitle: '原分润单',
+      unitPrice: 100,
+      totalAmount: 100,
+      commissionAmount: 20,
+      paymentMethod: 'balance',
+      status: 'delivered',
+    });
+    await ctx.db.insert(commissionLedger).values({
+      orderNo: 'ORD-OFF-1',
+      beneficiaryAgentId: ag1.id,
+      sourceAgentId: ag1.id,
+      hopDistance: 0,
+      rewardType: 'direct_sale',
+      amount: 20,
+      note: '原单分润',
+    });
+
+    // 1. 退款 ORD-OFF-1：ag1 余额仅 8，追回 8，留下 receivable_amount = 12
+    expect((await refund('ORD-OFF-1')).status).toBe(200);
+    const [recAfterRefund] = await ctx.db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'ORD-OFF-1'));
+    expect(recAfterRefund.recoveredAmount).toBe(8);
+    expect(recAfterRefund.receivableAmount).toBe(12);
+
+    // 2. 新订单分润：ag2 售出给 ag1 带来 150 * (0.85 - 0.70) = 22.5 -> 等一下，设一笔仅产生 8 元极差的新单
+    // baseMainTotal=50, 0.85 - 0.70 = 0.15 -> ag1 产生 7.5 元极差（应全额抵扣欠款 12 -> 欠款剩 4.5）
+    await ctx.db.insert(orders).values({
+      orderNo: 'ORD-OFF-2',
+      userId: buyer.id,
+      agentId: ag2.id,
+      contactEmail: buyer.email,
+      productId: 1,
+      productTitle: '新极差单',
+      unitPrice: 60,
+      totalAmount: 60,
+      paymentMethod: 'balance',
+      status: 'delivered',
+    });
+    await settleRecursiveOrderProfits({
+      env: ctx.env,
+      orderNo: 'ORD-OFF-2',
+      sellingAgentId: ag2.id,
+      baseMainTotal: 50,
+      totalAmount: 60,
+      mode: 'retail',
+    });
+    const [recMid] = await ctx.db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'ORD-OFF-1'));
+    expect(recMid.recoveredAmount).toBe(15.5);
+    expect(recMid.receivableAmount).toBe(4.5);
+
+    // 3. 下级开户分成（¥6）：ag1 入账 6 并自动核销剩余 4.5 欠款，实际净增 1.5
+    const upgPlan = await planAgentUpgrade(ctx.env, {
+      userId: subBuyer.id,
+      amount: 6,
+      ownerId: ag1.id,
+      tierId: subTier.id,
+    });
+    const upgRes = await postAgentUpgradePayment(ctx.db, {
+      refNo: 'AGT-OFF-1',
+      amount: 6,
+      tierName: subTier.name,
+      paymentMethod: 'balance',
+      plan: upgPlan,
+      fromBalance: true,
+    });
+    expect(upgRes.applied).toBe(true);
+
+    const [recDone] = await ctx.db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'ORD-OFF-1'));
+    expect(recDone.recoveredAmount).toBe(20);
+    expect(recDone.receivableAmount).toBe(0);
+
+    const [ag1After] = await ctx.db.select().from(users).where(eq(users.id, ag1User.id));
+    expect(ag1After.balance).toBe(1.5);
+
+    // 4. 核验财务 7 项守恒巡检全部通过
+    const recon = await ctx.jsonRequest<{
+      integrity_checks: Array<{ key: string; passed: boolean }>;
+    }>('/api/admin/finance/reconciliation?days=30', { headers });
+    expect(recon.status).toBe(200);
+    expect(recon.data.integrity_checks.filter((c) => !c.passed)).toEqual([]);
+  });
+
+  it('Stripe 退款请求使用 redirect: manual 且响应 302 重定向时返回 unknown 而不跟随重定向', async () => {
+    await seedOnline('ORD-STRIPE-302', 'stripe');
+    await ctx.db
+      .insert(paymentPlugins)
+      .values({
+        id: 'stripe',
+        name: 'Stripe',
+        description: '',
+        enabled: 1,
+        configJson: JSON.stringify({ secret_key: 'sk_live_fixture' }),
+      })
+      .onConflictDoUpdate({
+        target: paymentPlugins.id,
+        set: { configJson: JSON.stringify({ secret_key: 'sk_live_fixture' }) },
+      });
+    await ctx.jsonRequest('/api/admin/refund-policy', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ mode: 'automatic' }),
+    });
+
+    const redirectValues: Array<RequestRedirect | undefined> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        redirectValues.push(init?.redirect);
+        const path = new URL(url).pathname;
+        if (path.includes('/checkout/sessions/')) {
+          return Response.json({
+            id: 'cs_live_ORDSTRIPE302',
+            object: 'checkout.session',
+            livemode: true,
+            status: 'complete',
+            payment_status: 'paid',
+            amount_total: 5000,
+            currency: 'cny',
+            payment_intent: 'pi_stripe302',
+            client_reference_id: 'PAY-ORD-STRIPE-302',
+            metadata: { intent_no: 'PAY-ORD-STRIPE-302' },
+          });
+        }
+        return new Response(JSON.stringify({ id: 're_fake', object: 'refund' }), {
+          status: 302,
+          headers: { Location: 'http://127.0.0.1/steal-key' },
+        });
+      })
+    );
+
+    const refRes = await refund('ORD-STRIPE-302');
+    expect(refRes.status).toBe(200);
+    expect(refRes.data.refund.status).toBe('unknown');
+    expect(await state('ORD-STRIPE-302')).toBe('delivered');
+    expect(redirectValues.length).toBeGreaterThanOrEqual(2);
+    expect(redirectValues.every((r) => r === 'manual')).toBe(true);
   });
 });

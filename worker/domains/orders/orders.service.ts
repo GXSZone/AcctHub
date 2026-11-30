@@ -1,4 +1,3 @@
-import { roundCurrency } from '@shared/domain/money';
 import { type CreateOrderInput, evaluateOrderWarranty } from '@shared/index';
 import type { OrderRow } from '../../db/schema/index';
 import type { Env, TenantContext } from '../../env';
@@ -17,14 +16,20 @@ import {
   executeBundleFulfillment,
   finalizeInstantGroupBuyOrder,
   fulfillSelectedCardAtomically,
-  recordFlashSalePurchaseIfNeeded,
   resolveCheckoutCommerceContext,
 } from '../commerce/commerce-checkout.helper';
 import { executeUnifiedFulfillment } from '../fulfillment/fulfillment.service';
 import { isAsyncPaymentProvider } from '../payment/payment.gateway';
 import { assertOrderCreationAllowed } from '../risk/risk.service';
 import { dispatchBusinessWebhookEvent } from '../webhooks/webhooks.service';
-import { claimBalanceOrderCoupon, postBalanceOrderStock } from './orders.balance-recovery.repo';
+import {
+  claimBalanceOrderCoupon,
+  claimDirectOrderCoupon,
+  claimImmediateOrderFlashSaleRepo,
+  postBalanceOrderStock,
+  rollbackDirectOrderCoupon,
+  rollbackImmediateOrderFlashSaleRepo,
+} from './orders.balance-recovery.repo';
 import { loadRetailOrderProduct } from './orders.catalog';
 import {
   assertGuestCheckoutAllowed,
@@ -33,18 +38,16 @@ import {
   recoverCheckout,
 } from './orders.checkout';
 import { dispatchPostOrderNotifications } from './orders.notify';
-import { resolveOrderPricing } from './orders.pricing';
+import { resolveOrderPricing, resolveOrderPromoDeductionPreview } from './orders.pricing';
 import {
   applyOrderPromoDiscount,
   claimRetailOrderSlotWithIdem,
   createPendingAsyncGatewayOrder,
 } from './orders.promo';
 import {
-  claimCouponUsageAtomic,
   finalizeProcessingOrderCas,
   findIdempotentOrder,
   releaseAbortedOrderSlotRepo,
-  rollbackCouponUsage,
   updateOrderSlotMetaRepo,
 } from './orders.repo';
 import {
@@ -114,19 +117,23 @@ export async function createRetailOrder(
     body
   );
   assertProductPurchaseRules(product, qty, user, body.access_code);
+  const { paymentOwnerAgentId, settlementMode } =
+    prechecked ??
+    (await assertRetailPaymentMethodAvailable(env, db, paymentMethod, tenant, product.ownerAgentId));
   const commerce = await resolveCheckoutCommerceContext(db, {
     siteAgentId: currentSiteAgentId,
     product,
     specId: selectedSpec.id,
     qty,
     user,
+    settlementMode,
     groupBuyMode: body.group_buy_mode,
     groupBuyCode: body.group_buy_code,
     selectedCardId: body.selected_card_id,
   });
-  const { paymentOwnerAgentId, settlementMode } =
-    prechecked ??
-    (await assertRetailPaymentMethodAvailable(env, db, paymentMethod, tenant, product.ownerAgentId));
+  if (commerce.groupBuyMode && product.ownerAgentId === 0 && settlementMode === 'tenant_direct_collect') {
+    throw Errors.forbidden('主站代销商品不支持通过分站自有收款通道参与拼团');
+  }
 
   const pricing = await resolveOrderPricing(env, db, {
     tenant,
@@ -214,12 +221,15 @@ export async function createRetailOrder(
   // 5B. 不可提现推广消费金试算与原子预扣（私有商品严禁使用平台推广消费金抵扣；分站代销仅可抵扣零售毛利，严禁击穿拿货底价）
   let promoUsedAmount = 0;
   let totalAmount = pricing.totalAmount;
-  const maxDeductibleAmount =
-    product.ownerAgentId > 0
-      ? 0
-      : tenantAgentId && !buyerAgentForWholesale
-        ? Math.max(0, roundCurrency(pricing.totalAmount - pricing.sellerCostFloor))
-        : pricing.totalAmount;
+  const { maxDeductibleAmount } = resolveOrderPromoDeductionPreview({
+    user,
+    usePromoBalance: body.use_promo_balance,
+    payableAmount: pricing.totalAmount,
+    productOwnerAgentId: product.ownerAgentId,
+    tenantAgentId,
+    buyerAgentForWholesale,
+    sellerCostFloor: pricing.sellerCostFloor,
+  });
   try {
     const promoRes = await applyOrderPromoDiscount(db, {
       user,
@@ -261,13 +271,16 @@ export async function createRetailOrder(
       couponCodeApplied,
       couponDiscount,
       promoUsedAmount,
-      buyerWholesaleAgentId: buyerAgentForWholesale?.id ?? 0,
+      buyerWholesaleAgentId: commerce.groupBuyMode ? 0 : (buyerAgentForWholesale?.id ?? 0),
       fulfillment: {
         specId: selectedSpec.id,
         stockMode,
         deliveryType,
         upstreamOnly: availability.forceUpstreamOnly,
-        mainUnitPrice: selectedSpec.price,
+        mainUnitPrice:
+          commerce.groupBuyMode && commerce.groupBuyUnitPrice && commerce.groupBuyUnitPrice > 0
+            ? commerce.groupBuyUnitPrice
+            : selectedSpec.price,
         isFlashSale: commerce.isFlashSaleActive,
         groupBuyMode: commerce.groupBuyMode,
         groupBuyCode: commerce.groupBuyCode,
@@ -288,7 +301,7 @@ export async function createRetailOrder(
   const fundedByBalance = effectivePayMethod === 'balance' && totalAmount > 0;
   let couponClaimed = false;
   if (!fundedByBalance && couponIdClaimed !== null) {
-    couponClaimed = await claimCouponUsageAtomic(db, couponIdClaimed);
+    couponClaimed = await claimDirectOrderCoupon(db, orderNo, couponIdClaimed);
     if (!couponClaimed) {
       await requestImmediateOrderAbort(db, orderNo);
       await releaseAbortedOrderSlotRepo(db, orderNo, 'processing');
@@ -299,7 +312,12 @@ export async function createRetailOrder(
   const rollbackAllOnPreFulfillAbort = async () => {
     const claimedCouponId = couponClaimed ? (couponIdClaimed ?? undefined) : undefined;
     const compensated = await requestImmediateOrderAbort(db, orderNo, claimedCouponId);
-    if (!compensated && claimedCouponId !== undefined) await rollbackCouponUsage(db, claimedCouponId);
+    if (!compensated) {
+      if (claimedCouponId !== undefined) await rollbackDirectOrderCoupon(db, orderNo);
+      if (commerce.isFlashSaleActive) {
+        await rollbackImmediateOrderFlashSaleRepo(db, orderNo, body.product_id).catch(() => undefined);
+      }
+    }
     await releaseAbortedOrderSlotRepo(db, orderNo, 'processing').catch(() => undefined);
   };
 
@@ -360,6 +378,7 @@ export async function createRetailOrder(
     unitCost: selectedSpec.cost_price ?? product.costPrice ?? product.upstreamCost ?? null,
     usesUpstream:
       availability.forceUpstreamOnly || (stockMode === 'cards' && availability.localCardAvail < qty),
+    isFlashSaleActive: commerce.isFlashSaleActive,
     guard,
     rollbackOnBlock: rollbackAllOnPreFulfillAbort,
   });
@@ -383,8 +402,13 @@ export async function createRetailOrder(
     });
   }
 
-  // 6D. 拼团合租即时支付闭环：开团/入团并视满员状态原子成团发卡
+  // 6D. 拼团合租即时支付闭环：开团/入团并视满员状态原子成团发卡（参团失败已在内部原子退款并回滚券）
   if (commerce.groupBuyMode && user) {
+    const couponRollback = fundedByBalance
+      ? ({ kind: 'balance_order' } as const)
+      : couponClaimed && couponIdClaimed !== null
+        ? ({ kind: 'direct', couponId: couponIdClaimed } as const)
+        : undefined;
     return finalizeInstantGroupBuyOrder(env, db, {
       siteAgentId: currentSiteAgentId,
       product,
@@ -407,13 +431,32 @@ export async function createRetailOrder(
       groupBuyCode: commerce.groupBuyCode,
       originUrl: reqOrigin,
       warranty: orderWarranty,
+      couponRollback,
+      guard,
     });
   }
 
-  if (!(await recordFlashSalePurchaseIfNeeded(db, body.product_id, qty, commerce.isFlashSaleActive))) {
+  if (
+    commerce.isFlashSaleActive &&
+    !(await claimImmediateOrderFlashSaleRepo(db, orderNo, {
+      productId: body.product_id,
+      quantity: qty,
+      guard,
+    }))
+  ) {
     await rollbackAllOnPreFulfillAbort();
     throw Errors.conflict('限时秒杀名额刚刚已被抢空，已自动取消扣款');
   }
+
+  const postLocalStock = guard
+    ? (mode: 'cards' | 'seats' | 'manual') =>
+        postBalanceOrderStock(db, orderNo, {
+          productId: body.product_id,
+          quantity: qty,
+          mode,
+          guard,
+        })
+    : undefined;
 
   let fulfill: Awaited<ReturnType<typeof executeUnifiedFulfillment>>;
   try {
@@ -421,8 +464,11 @@ export async function createRetailOrder(
       ? await fulfillSelectedCardAtomically(env, db, {
           orderNo,
           productId: body.product_id,
+          productOwnerAgentId: product.ownerAgentId,
+          specId: selectedSpec.id,
           selectedCardId: commerce.selectedCardId,
           guard,
+          postLocalStock,
         })
       : commerce.bundleItems.length > 0
         ? await executeBundleFulfillment(env, db, {
@@ -432,6 +478,7 @@ export async function createRetailOrder(
             qty,
             guard,
             renewLease,
+            postLocalStock,
           })
         : await executeUnifiedFulfillment(env, {
             orderNo,
@@ -452,15 +499,7 @@ export async function createRetailOrder(
             availability,
             guard,
             renewLease,
-            postLocalStock: guard
-              ? (mode) =>
-                  postBalanceOrderStock(db, orderNo, {
-                    productId: body.product_id,
-                    quantity: qty,
-                    mode,
-                    guard,
-                  })
-              : undefined,
+            postLocalStock,
           });
   } catch (err) {
     if (!guard) await rollbackAllOnPreFulfillAbort();
@@ -485,6 +524,8 @@ export async function createRetailOrder(
       baseMainTotal,
       totalAmount,
       guard,
+      unitMainPrice: selectedSpec.price,
+      quantity: qty,
     });
   }
 
@@ -503,7 +544,7 @@ export async function createRetailOrder(
       upstreamStatus: fulfill.upstreamStatus,
       upstreamError: fulfill.upstreamError,
     },
-    guard ? { guard, clearStock: true } : undefined
+    guard || couponClaimed ? { guard, clearStock: true } : undefined
   );
   if (guard && !casRes.updated && casRes.current?.status === 'processing') {
     throw Errors.conflict('余额订单已交给后台恢复，请查询原订单');

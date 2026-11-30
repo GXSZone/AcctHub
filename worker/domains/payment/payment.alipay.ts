@@ -1,5 +1,6 @@
 import { type Env, isSandboxEnabled } from '../../env';
 import { Errors } from '../../infra/errors';
+import { assertSafeOutboundUrl, isRedirectStatus } from '../../infra/http';
 import type { GatewayCreateSessionResult } from './payment.gateway';
 
 export interface AlipayF2FConfig {
@@ -81,9 +82,9 @@ export async function verifyAlipayRsa2Callback(
   if (!sign) {
     return { valid: false, reason: '缺少支付宝回调签名 sign' };
   }
-  const status = (params.trade_status || '').toUpperCase();
-  if (status && status !== 'TRADE_SUCCESS' && status !== 'TRADE_FINISHED') {
-    return { valid: false, reason: `非成功交易状态：${status}` };
+  const status = (params.trade_status || '').trim().toUpperCase();
+  if (status !== 'TRADE_SUCCESS' && status !== 'TRADE_FINISHED') {
+    return { valid: false, reason: `非成功交易状态：${status || 'MISSING_STATUS'}` };
   }
 
   try {
@@ -150,6 +151,7 @@ export async function createAlipayFaceToFaceSession(
   }
 
   const gatewayUrl = (cfg.gateway_url || '').trim() || 'https://openapi.alipay.com/gateway.do';
+  assertSafeOutboundUrl(gatewayUrl, false);
   const params: Record<string, string> = {
     app_id: appId,
     method: 'alipay.trade.precreate',
@@ -174,8 +176,13 @@ export async function createAlipayFaceToFaceSession(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
     body: form.toString(),
+    // Workers 运行时拒绝 redirect: 'error'，改用 manual 并在响应阶段显式拒绝 3xx
+    redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
   });
+  if (isRedirectStatus(resp.status)) {
+    throw Errors.upstream(`支付宝当面付网关异常重定向 HTTP ${resp.status}`);
+  }
 
   const data = (await resp.json().catch(() => ({}))) as {
     alipay_trade_precreate_response?: {

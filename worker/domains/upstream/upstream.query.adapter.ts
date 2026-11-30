@@ -104,27 +104,29 @@ export async function queryUpstreamOrder(
       'canceled',
       'rejected',
       'not_accepted',
+      'failed',
+      'error',
     ].includes(st);
     if (
       hasCompleteUpstreamUnits(cards, params.quantity ?? 1) &&
       !terminalWithoutDelivery &&
-      ![
-        'pending',
-        'upstream_pending',
-        'processing',
-        'waiting',
-        'queued',
-        'accepted',
-        'paid',
-        'failed',
-        'error',
-      ].includes(st)
+      !['pending', 'upstream_pending', 'processing', 'waiting', 'queued', 'accepted', 'paid'].includes(st)
     ) {
+      const costRaw =
+        (respMap.cost_path ? getByPath(rawObj, respMap.cost_path) : undefined) ??
+        getByPath(rawObj, 'total_deducted') ??
+        getByPath(rawObj, 'data.total_deducted') ??
+        getByPath(rawObj, 'data.cost') ??
+        getByPath(rawObj, 'cost') ??
+        getByPath(rawObj, 'data.amount') ??
+        getByPath(rawObj, 'amount');
+      const actualCost =
+        Number.isFinite(Number(costRaw)) && Number(costRaw) > 0 ? Number(Number(costRaw).toFixed(2)) : 0;
       return {
         status: 'succeeded',
         upstreamOrderNo: upOrderNo,
         cards,
-        actualCost: 0,
+        actualCost,
         errorMessage: '',
         rawResponse: rawObj,
       };

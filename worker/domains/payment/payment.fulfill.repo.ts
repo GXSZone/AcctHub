@@ -5,6 +5,7 @@ import {
   paymentIntents,
   paymentPlugins,
   productCards,
+  products,
   rechargeRecords,
   upstreamOrders,
 } from '../../db/schema/index';
@@ -254,4 +255,86 @@ export async function ensureExtendedPaymentPluginsRepo(db: AppDatabase): Promise
       },
     ])
     .onConflictDoNothing();
+}
+
+/** 查询当前活跃及 2 小时宽限期内已占用的 USDT 支付尾数金额列表 */
+export async function listOccupiedUsdtPayAmountsRepo(db: AppDatabase, provider: string) {
+  return db
+    .select({ payAmount: paymentIntents.payAmount })
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.provider, provider),
+        or(
+          eq(paymentIntents.status, 'pending'),
+          and(
+            eq(paymentIntents.status, 'expired'),
+            sql`${paymentIntents.expiresAt} >= datetime('now', '-2 hours')`
+          )
+        )
+      )
+    );
+}
+
+/** 异步付款后 CAS 原子抢占秒杀名额并写入断点（重入时识别已占位直接返回 true，防双扣与误退） */
+export async function claimFlashSaleWithCheckpointRepo(
+  db: AppDatabase,
+  input: { productId: number; qty: number; lease: PaymentFulfillLease }
+): Promise<boolean> {
+  const { productId, qty, lease } = input;
+  const intent = eq(paymentIntents.intentNo, lease.intentNo);
+  const prior = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')`;
+  const guard = paymentFulfillLeaseGuard(lease);
+  const existing = await db.select({ claimed: prior }).from(paymentIntents).where(intent).get();
+  if (Number(existing?.claimed || 0) > 0) return true;
+
+  const claimProduct = db
+    .update(products)
+    .set({ flashSaleSold: sql`${products.flashSaleSold} + ${qty}` })
+    .where(
+      and(
+        eq(products.id, productId),
+        sql`(${products.flashSaleLimit} <= 0 OR ${products.flashSaleSold} + ${qty} <= ${products.flashSaleLimit})`,
+        guard,
+        sql`(${db.select({ v: prior }).from(paymentIntents).where(intent)}) IS NULL`
+      )
+    );
+  const checkpoint = db
+    .update(paymentIntents)
+    .set({
+      payloadJson: sql`json_set(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed', ${qty})`,
+    })
+    .where(and(intent, sql`changes() = 1`));
+  const [, , result] = await db.batch([
+    claimProduct,
+    checkpoint,
+    db.select({ claimed: prior }).from(paymentIntents).where(and(intent, guard)),
+  ]);
+  return Number(result[0]?.claimed || 0) > 0;
+}
+
+/** 异步付款后发生缺货退款时，按秒杀占位断点原子回滚 flash_sale_sold 并清除断点 */
+export async function rollbackFlashSaleWithCheckpointRepo(
+  db: AppDatabase,
+  input: { productId: number; lease: PaymentFulfillLease }
+): Promise<void> {
+  const { productId, lease } = input;
+  const intent = eq(paymentIntents.intentNo, lease.intentNo);
+  const guard = paymentFulfillLeaseGuard(lease);
+  const claimedQty = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')`;
+  const existing = await db.select({ claimed: claimedQty }).from(paymentIntents).where(intent).get();
+  const qty = Number(existing?.claimed || 0);
+  if (qty <= 0) return;
+
+  const hasCheckpoint = sql`(${db.select({ v: claimedQty }).from(paymentIntents).where(intent)}) IS NOT NULL`;
+  await db.batch([
+    db
+      .update(products)
+      .set({ flashSaleSold: sql`max(0, ${products.flashSaleSold} - ${qty})` })
+      .where(and(eq(products.id, productId), guard, hasCheckpoint)),
+    db
+      .update(paymentIntents)
+      .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')` })
+      .where(and(intent, or(sql`changes() = 1`, guard))),
+  ]);
 }

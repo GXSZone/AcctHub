@@ -1,7 +1,7 @@
-import { inArray, sql } from 'drizzle-orm';
-import { siteSettings } from '../../db/schema/core';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
+import { isRedirectStatus } from '../../infra/http';
+import { loadFxSettingsRepo, saveFxSettingsBatchRepo } from './payment.repo';
 
 const FX_MIN_RATE = 5.5;
 const FX_MAX_RATE = 9.0;
@@ -48,10 +48,7 @@ export function validateFxRateWithinGuard(
 /** 读取当前持久化缓存的汇率快照 */
 export async function loadCachedFxSnapshot(env: Env): Promise<LiveFxSnapshot> {
   const db = createDb(env.DB);
-  const rows = await db
-    .select({ key: siteSettings.key, value: siteSettings.value })
-    .from(siteSettings)
-    .where(inArray(siteSettings.key, ['fx_usd_cny', 'fx_usdt_cny', 'fx_updated_at', 'fx_last_source']));
+  const rows = await loadFxSettingsRepo(db, ['fx_usd_cny', 'fx_usdt_cny', 'fx_updated_at', 'fx_last_source']);
 
   const map = new Map(rows.map((r) => [r.key, r.value]));
   const usd = Number(map.get('fx_usd_cny') || FX_DEFAULT_USD_CNY);
@@ -77,10 +74,11 @@ async function fetchJsonWithTimeout<T>(url: string, fetchImpl: typeof fetch = fe
 
   try {
     const resp = await fetchImpl(url, {
+      redirect: 'manual',
       signal: controller.signal,
       headers: { Accept: 'application/json', 'User-Agent': 'AcctHub-FX/2.0' },
     });
-    if (!resp.ok) throw new Error(`FX HTTP ${resp.status}`);
+    if (isRedirectStatus(resp.status) || !resp.ok) throw new Error(`FX HTTP ${resp.status}`);
     return (await resp.json()) as T;
   } finally {
     clearTimeout(timer);
@@ -117,13 +115,13 @@ async function queryJsDelivrFx(fetchImpl: typeof fetch): Promise<FxCandidate> {
   const usdCny = Number(json.usd?.cny || 0);
   if (!Number.isFinite(usdCny) || usdCny <= 0) throw new Error('jsdelivr 汇率无效');
   const usdPerUsdt = Number(json.usd?.usdt || 0);
-  const usdtCny =
-    Number.isFinite(usdPerUsdt) && usdPerUsdt > 0.8 && usdPerUsdt < 1.2 ? usdCny / usdPerUsdt : usdCny;
+  const hasValidUsdtPeg = Number.isFinite(usdPerUsdt) && usdPerUsdt > 0.8 && usdPerUsdt < 1.2;
+  const usdtCny = hasValidUsdtPeg ? usdCny / usdPerUsdt : usdCny;
   return {
     usdCny: Number(usdCny.toFixed(4)),
     usdtCny: Number(usdtCny.toFixed(4)),
     source: 'jsdelivr-fx',
-    hasDedicatedUsdt: usdPerUsdt > 0,
+    hasDedicatedUsdt: hasValidUsdtPeg,
   };
 }
 
@@ -275,15 +273,7 @@ export async function syncLiveExchangeRates(
     ['fx_last_source', fetched.source],
   ];
 
-  for (const [key, value] of entries) {
-    await db
-      .insert(siteSettings)
-      .values({ key, value })
-      .onConflictDoUpdate({
-        target: siteSettings.key,
-        set: { value, updatedAt: sql`datetime('now')` },
-      });
-  }
+  await saveFxSettingsBatchRepo(db, entries);
 
   return {
     ok: true,

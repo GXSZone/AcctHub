@@ -1,8 +1,8 @@
-import { and, eq, or, sql } from 'drizzle-orm';
-import { paymentIntents } from '../../db/schema/index';
 import { type Env, isSandboxEnabled } from '../../env';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { isRedirectStatus } from '../../infra/http';
+import { listOccupiedUsdtPayAmountsRepo } from './payment.fulfill.repo';
 import { loadCachedFxSnapshot } from './payment.fx';
 import type { UsdtPluginConfig } from './payment.gateway';
 import { parsePaymentMinorUnits, parsePaymentTradeNo } from './payment.receipt';
@@ -56,21 +56,7 @@ export async function allocateUniqueUsdtAmount(
 
   const db = createDb(env.DB);
   // L3：同时避开活跃待支付单与最近 2 小时刚过期的 USDT 支付单尾数，防止临界迟到转账串单到新订单
-  const activeRows = await db
-    .select({ payAmount: paymentIntents.payAmount })
-    .from(paymentIntents)
-    .where(
-      and(
-        eq(paymentIntents.provider, provider),
-        or(
-          eq(paymentIntents.status, 'pending'),
-          and(
-            eq(paymentIntents.status, 'expired'),
-            sql`${paymentIntents.expiresAt} >= datetime('now', '-2 hours')`
-          )
-        )
-      )
-    );
+  const activeRows = await listOccupiedUsdtPayAmountsRepo(db, provider);
   const occupied = new Set(activeRows.map((r) => parsePaymentMinorUnits(r.payAmount, 4)));
 
   let chosen: number | null = null;
@@ -116,8 +102,12 @@ export async function fetchRecentUsdtChainTransfers(
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (cfg.trongrid_api_key?.trim()) headers['TRON-PRO-API-KEY'] = cfg.trongrid_api_key.trim();
 
-    const resp = await fetch(url, { headers, signal: AbortSignal.timeout(8_000) });
-    if (!resp.ok) {
+    const resp = await fetch(url, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (isRedirectStatus(resp.status) || !resp.ok) {
       throw new Error(`TronGrid API HTTP ${resp.status}`);
     }
     const json = (await resp.json()) as {
@@ -168,8 +158,11 @@ export async function fetchRecentUsdtChainTransfers(
   const apiKey = (cfg.explorer_api_key || '').trim();
   const baseApi = `https://api.etherscan.io/v2/api?chainid=${chainId}&module=account&action=tokentx&contractaddress=${contract}&address=${encodeURIComponent(wallet)}&page=1&offset=100&sort=desc${apiKey ? `&apikey=${encodeURIComponent(apiKey)}` : ''}`;
 
-  const resp = await fetch(baseApi, { signal: AbortSignal.timeout(8_000) });
-  if (!resp.ok) {
+  const resp = await fetch(baseApi, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (isRedirectStatus(resp.status) || !resp.ok) {
     throw new Error(`${provider.toUpperCase()} 区块浏览器 API HTTP ${resp.status}`);
   }
   const json = (await resp.json()) as {

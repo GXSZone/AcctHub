@@ -51,6 +51,7 @@ export async function prepareAffiliateRewardAfterOrderFinalization(
       join ${users} buyer on buyer.id = ${orders.userId}
       join ${users} referrer on referrer.id = buyer.referred_by_user_id
       where ${orders.orderNo} = ${orderNo} and ${orders.status} = ${status}
+        and ${orders.productOwnerAgentId} = 0
         and ${orders.channel} = 'web' and coalesce(${orders.agentId}, 0) = ${siteId}
         and buyer.site_agent_id = ${siteId} and ${referrerScope}
         and buyer.role = 'user' and buyer.id <> referrer.id
@@ -67,8 +68,10 @@ type AffiliateReward = Pick<
 
 export async function reserveOrderPromoAtomically(
   db: AppDatabase,
-  input: { userId: number; maxAmount: number; orderNo: string; note: string }
+  input: { userId: number; maxAmount: number; orderNo: string; note: string },
+  options?: { payableAmount?: number }
 ) {
+  const payableAmount = options?.payableAmount ?? input.maxAmount;
   const available = db
     .select({ amount: sql<number>`max(0, min(${input.maxAmount}, round(${users.promoBalance}, 2)))` })
     .from(users)
@@ -106,7 +109,7 @@ export async function reserveOrderPromoAtomically(
           .update(orders)
           .set({
             promoUsedAmount: sql`(${postedAmount})`,
-            totalAmount: sql`round(${input.maxAmount} - (${postedAmount}), 2)`,
+            totalAmount: sql`round(${payableAmount} - (${postedAmount}), 2)`,
           })
           .where(and(reserveOrder, owned)),
       ];

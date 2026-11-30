@@ -28,6 +28,40 @@ export async function countAvailableCardsForSpec(
   return hasLoop && count > 0 ? Math.max(count, 999) : count;
 }
 
+/** 批量统计多个商品各规格的可用卡密数（按 ownerAgentId:productId:specId 聚合，自动分片防 SQLite 变量上限） */
+export async function countAvailableCardsForSpecsBatchRepo(
+  db: AppDatabase,
+  productIds: number[]
+): Promise<Map<string, number>> {
+  const uniqueIds = Array.from(new Set(productIds.filter((id) => Number.isSafeInteger(id) && id > 0)));
+  const out = new Map<string, number>();
+  if (uniqueIds.length === 0) return out;
+
+  // 控制单批绑定参数 <= 51，远低于 Cloudflare D1 100 绑定参数硬上限
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    const rows = await db
+      .select({
+        ownerAgentId: productCards.ownerAgentId,
+        productId: productCards.productId,
+        specId: productCards.specId,
+        c: sql<number>`count(*)`,
+        hasLoop: sql<number>`MAX(CASE WHEN ${productCards.isLoop} = 1 THEN 1 ELSE 0 END)`,
+      })
+      .from(productCards)
+      .where(and(inArray(productCards.productId, chunk), eq(productCards.status, 'available')))
+      .groupBy(productCards.ownerAgentId, productCards.productId, productCards.specId);
+    for (const r of rows) {
+      const count = Number(r.c ?? 0);
+      const hasLoop = Number(r.hasLoop ?? 0) === 1;
+      const avail = hasLoop && count > 0 ? Math.max(count, 999) : count;
+      out.set(`${r.ownerAgentId}:${r.productId}:${r.specId}`, avail);
+    }
+  }
+  return out;
+}
+
 /** 原子扣减商品手动库存并累加销量 */
 export async function decrementManualStockAtomic(
   db: AppDatabase,

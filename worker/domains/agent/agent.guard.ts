@@ -5,6 +5,7 @@ import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { findAgentByUserId, mapAgentRow } from '../auth/auth.repo';
 import { getAuthUser, getUserAgentTier } from '../auth/auth.service';
+import { getAgentLineageNodeRepo } from './settlement.repo';
 
 export interface ActiveAgentContext {
   user: AuthUser;
@@ -52,7 +53,14 @@ export async function requireActiveAgent(
       throw Errors.forbidden('请通过您的分站独立域名进入「运营管理」工作台进行操作');
     }
   }
-  const tier = await getUserAgentTier(env, user.id);
+  const [rawTier, lineageNode] = await Promise.all([
+    getUserAgentTier(env, user.id),
+    getAgentLineageNodeRepo(db, agentRow.id),
+  ]);
+  const tier =
+    rawTier && lineageNode
+      ? { ...rawTier, discount_rate: Math.max(rawTier.discount_rate, lineageNode.discount_rate) }
+      : rawTier;
   return { user, agent: mapAgentRow(agentRow), agentRow, tier, tenant: preResolvedTenant };
 }
 

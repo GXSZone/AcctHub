@@ -45,3 +45,28 @@ export async function redeemCdkWithWalletPosting(
   );
   return event.applied ? getUserBalance(db, userId) : null;
 }
+
+/** 沙盒模式免回调直充原子写入余额与钱包流水。 */
+export async function postSandboxRechargeWithWalletPosting(
+  db: AppDatabase,
+  input: { refNo: string; userId: number; amount: number; paymentMethod: string }
+): Promise<number | null> {
+  const { refNo, userId, amount, paymentMethod } = input;
+  const event = await commitWalletEvent(
+    db,
+    {
+      eventKey: walletEventKey('sandbox-recharge', refNo),
+      amount,
+      when: accountCanPost(db, userId, amount),
+    },
+    (owned) =>
+      walletPosting(db, owned, {
+        userId,
+        type: 'recharge',
+        amount,
+        refNo,
+        note: `充值中心在线充值（通道：${paymentMethod}）`,
+      })
+  );
+  return event.applied ? getUserBalance(db, userId) : null;
+}

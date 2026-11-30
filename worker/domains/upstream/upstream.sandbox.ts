@@ -1,8 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { upstreamSources } from '../../db/schema/index';
 import { type Env, isSandboxEnabled } from '../../env';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { debitSandboxSourceBalanceAtomicRepo } from './upstream.repo';
 import type {
   UpstreamPlaceOrderRequest,
   UpstreamPlaceOrderResult,
@@ -131,21 +130,8 @@ export async function runSandboxPlaceOrder(
   }
 
   // 原子条件扣减沙盒预存余额，防止高并发下超扣
-  const db = createDb(env.DB);
-  const deducted = await db
-    .update(upstreamSources)
-    .set({
-      cachedBalance: sql`round(COALESCE(${upstreamSources.cachedBalance}, 0) - ${totalCost}, 2)`,
-      balanceUpdatedAt: sql`datetime('now')`,
-    })
-    .where(
-      and(
-        eq(upstreamSources.id, source.id),
-        sql`COALESCE(${upstreamSources.cachedBalance}, 0) >= ${totalCost}`
-      )
-    )
-    .returning({ id: upstreamSources.id });
-  if (deducted.length !== 1) {
+  const deducted = await debitSandboxSourceBalanceAtomicRepo(createDb(env.DB), source.id, totalCost);
+  if (!deducted) {
     return {
       status: 'failed',
       upstreamOrderNo: '',

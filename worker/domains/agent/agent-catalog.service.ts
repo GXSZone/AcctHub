@@ -4,10 +4,9 @@ import {
   buildWarrantySummaryTemplate,
   normalizeTierPricingRules,
   normalizeWarrantyType,
+  roundCurrency,
 } from '@shared/index';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
-import { categories, productCards, products } from '../../db/schema/index';
 import type { Env } from '../../env';
 import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from '../../infra/credential-storage';
 import { encryptSecret } from '../../infra/crypto';
@@ -16,6 +15,18 @@ import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { listEnabledTenantPaymentMethods } from '../payment/tenant-payment.service';
 import type { ActiveAgentContext } from './agent.guard';
+import {
+  deleteAgentPrivateCardRepo,
+  deleteAgentPrivateProductRepo,
+  findDefaultCategoryForAgentRepo,
+  hasOwnedPrivateProductRepo,
+  insertAgentPrivateCardsBatchRepo,
+  insertAgentPrivateProductRepo,
+  listAgentPrivateCardSecretsRepo,
+  listAgentPrivateCardsRepo,
+  listAgentPrivateProductsRepo,
+  updateAgentPrivateProductRepo,
+} from './agent-catalog.repo';
 
 type AgentPrivateProductInput = z.infer<typeof agentPrivateProductInputSchema>;
 
@@ -48,26 +59,7 @@ async function assertTenantOwnPaymentConfigured(
 export async function listAgentPrivateProducts(env: Env, ctx: ActiveAgentContext) {
   assertPrivateProductsAllowed(ctx);
   const db = createDb(env.DB);
-  const [rows, cardCounts, categoryRows] = await Promise.all([
-    db
-      .select()
-      .from(products)
-      .where(and(eq(products.ownerAgentId, ctx.agent.id), eq(products.productSource, 'tenant_private')))
-      .orderBy(desc(products.id)),
-    db
-      .select({
-        productId: productCards.productId,
-        available: sql<number>`count(*)`,
-      })
-      .from(productCards)
-      .where(and(eq(productCards.ownerAgentId, ctx.agent.id), eq(productCards.status, 'available')))
-      .groupBy(productCards.productId),
-    db
-      .select({ id: categories.id, name: categories.name, ownerAgentId: categories.ownerAgentId })
-      .from(categories)
-      .where(and(eq(categories.isActive, 1), inArray(categories.ownerAgentId, [ctx.agent.id, 0])))
-      .orderBy(desc(categories.ownerAgentId), asc(categories.sortOrder), asc(categories.id)),
-  ]);
+  const { rows, cardCounts, categoryRows } = await listAgentPrivateProductsRepo(db, ctx.agent.id);
 
   const countMap = new Map(cardCounts.map((r) => [Number(r.productId), Number(r.available || 0)]));
   return {
@@ -146,22 +138,12 @@ export async function createAgentPrivateProduct(
     await assertTenantOwnPaymentConfigured(db, ctx.agent.id);
   }
 
-  let categoryId = body.category_id;
-  if (!categoryId) {
-    const firstCat = await db
-      .select({ id: categories.id })
-      .from(categories)
-      .where(and(eq(categories.isActive, 1), inArray(categories.ownerAgentId, [ctx.agent.id, 0])))
-      .orderBy(desc(categories.ownerAgentId), asc(categories.sortOrder), asc(categories.id))
-      .limit(1);
-    categoryId = firstCat[0]?.id ?? 1;
-  }
-
+  const categoryId = body.category_id || (await findDefaultCategoryForAgentRepo(db, ctx.agent.id));
   const rawSlug = (body.slug?.trim() || `p-${ctx.agent.id}-${Date.now().toString(36)}`)
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '-');
-  const price = Number(body.base_price.toFixed(2));
+  const price = roundCurrency(body.base_price);
   const specs =
     body.specs && body.specs.length > 0
       ? body.specs
@@ -177,62 +159,59 @@ export async function createAgentPrivateProduct(
     String(body.warranty_summary || '').trim() || buildWarrantySummaryTemplate(warrantyType, warrantyDays);
 
   try {
-    const [inserted] = await db
-      .insert(products)
-      .values({
-        ownerAgentId: ctx.agent.id,
-        productSource: 'tenant_private',
-        categoryId,
-        slug: rawSlug,
-        title: body.title.trim(),
-        titleEn: (body.title_en || body.title).trim(),
-        subtitle: (body.subtitle || '').trim(),
-        subtitleEn: (body.subtitle_en || body.subtitle || '').trim(),
-        iconKey: body.icon_key || 'sparkles',
-        accentColor: body.accent_color || '#D97757',
-        deliveryType: body.delivery_type || 'auto',
-        tagsJson: JSON.stringify(body.tags && body.tags.length > 0 ? body.tags : ['店内自营', '自动发货']),
-        basePrice: price,
-        originalPrice: body.original_price ?? null,
-        costPrice: body.cost_price ?? null,
-        stockMode: body.stock_mode || 'cards',
-        manualStock: Math.max(0, Number(body.manual_stock ?? 0)),
-        seatTotal: Math.max(0, Number(body.seat_total ?? 0)),
-        seatUsed: Math.max(0, Number(body.seat_used ?? 0)),
-        summaryMarkdown: (body.summary_markdown || '').trim(),
-        detailMarkdown: (body.detail_markdown || '').trim(),
-        riskNotice: (body.risk_notice || '').trim(),
-        warrantyType,
-        warrantyDays,
-        warrantySummary,
-        specsJson: JSON.stringify(specs),
-        tierPricingJson: JSON.stringify(normalizeTierPricingRules(body.tier_pricing)),
-        faqJson: JSON.stringify(body.faq ?? []),
-        customFieldsJson: JSON.stringify(body.custom_fields ?? []),
-        isFeatured: toFlag(body.is_featured, 1),
-        isActive: activeFlag,
-        sortOrder: Number(body.sort_order ?? 5),
-        minQuantity: Math.max(1, Math.min(999, Math.floor(Number(body.min_quantity || 1)))),
-        maxQuantity: Math.max(0, Math.min(999, Math.floor(Number(body.max_quantity || 0)))),
-        requireLogin: toFlag(body.require_login, 0),
-        isHidden: toFlag(body.is_hidden, 0),
-        accessPassword: String(body.access_password || '')
-          .trim()
-          .slice(0, 64),
-        flashSalePrice: body.flash_sale_price ?? null,
-        flashSaleStartAt: String(body.flash_sale_start_at || '').trim(),
-        flashSaleEndAt: String(body.flash_sale_end_at || '').trim(),
-        flashSaleLimit: Math.max(0, Math.floor(Number(body.flash_sale_limit || 0))),
-        bundleItemsJson: JSON.stringify(normalizeBundleItems(body.bundle_items)),
-        groupBuyEnabled: toFlag(body.group_buy_enabled, 0),
-        groupBuySize: Math.max(2, Math.min(20, Math.floor(Number(body.group_buy_size || 2)))),
-        groupBuyPrice: body.group_buy_price ?? null,
-        groupBuyHours: Math.max(1, Math.min(168, Math.floor(Number(body.group_buy_hours || 24)))),
-        allowCardSelection: toFlag(body.allow_card_selection, 0),
-        cardSelectFee: Math.max(0, Number(body.card_select_fee || 0)),
-        memberPrice: body.member_price ?? null,
-      })
-      .returning({ id: products.id, slug: products.slug });
+    const inserted = await insertAgentPrivateProductRepo(db, {
+      ownerAgentId: ctx.agent.id,
+      productSource: 'tenant_private',
+      categoryId,
+      slug: rawSlug,
+      title: body.title.trim(),
+      titleEn: (body.title_en || body.title).trim(),
+      subtitle: (body.subtitle || '').trim(),
+      subtitleEn: (body.subtitle_en || body.subtitle || '').trim(),
+      iconKey: body.icon_key || 'sparkles',
+      accentColor: body.accent_color || '#D97757',
+      deliveryType: body.delivery_type || 'auto',
+      tagsJson: JSON.stringify(body.tags && body.tags.length > 0 ? body.tags : ['店内自营', '自动发货']),
+      basePrice: price,
+      originalPrice: body.original_price ?? null,
+      costPrice: body.cost_price ?? null,
+      stockMode: body.stock_mode || 'cards',
+      manualStock: Math.max(0, Number(body.manual_stock ?? 0)),
+      seatTotal: Math.max(0, Number(body.seat_total ?? 0)),
+      seatUsed: Math.max(0, Number(body.seat_used ?? 0)),
+      summaryMarkdown: (body.summary_markdown || '').trim(),
+      detailMarkdown: (body.detail_markdown || '').trim(),
+      riskNotice: (body.risk_notice || '').trim(),
+      warrantyType,
+      warrantyDays,
+      warrantySummary,
+      specsJson: JSON.stringify(specs),
+      tierPricingJson: JSON.stringify(normalizeTierPricingRules(body.tier_pricing)),
+      faqJson: JSON.stringify(body.faq ?? []),
+      customFieldsJson: JSON.stringify(body.custom_fields ?? []),
+      isFeatured: toFlag(body.is_featured, 1),
+      isActive: activeFlag,
+      sortOrder: Number(body.sort_order ?? 5),
+      minQuantity: Math.max(1, Math.min(999, Math.floor(Number(body.min_quantity || 1)))),
+      maxQuantity: Math.max(0, Math.min(999, Math.floor(Number(body.max_quantity || 0)))),
+      requireLogin: toFlag(body.require_login, 0),
+      isHidden: toFlag(body.is_hidden, 0),
+      accessPassword: String(body.access_password || '')
+        .trim()
+        .slice(0, 64),
+      flashSalePrice: body.flash_sale_price ?? null,
+      flashSaleStartAt: String(body.flash_sale_start_at || '').trim(),
+      flashSaleEndAt: String(body.flash_sale_end_at || '').trim(),
+      flashSaleLimit: Math.max(0, Math.floor(Number(body.flash_sale_limit || 0))),
+      bundleItemsJson: JSON.stringify(normalizeBundleItems(body.bundle_items)),
+      groupBuyEnabled: toFlag(body.group_buy_enabled, 0),
+      groupBuySize: Math.max(2, Math.min(20, Math.floor(Number(body.group_buy_size || 2)))),
+      groupBuyPrice: body.group_buy_price ?? null,
+      groupBuyHours: Math.max(1, Math.min(168, Math.floor(Number(body.group_buy_hours || 24)))),
+      allowCardSelection: toFlag(body.allow_card_selection, 0),
+      cardSelectFee: Math.max(0, Number(body.card_select_fee || 0)),
+      memberPrice: body.member_price ?? null,
+    });
     return { ok: true, id: inserted.id, slug: inserted.slug };
   } catch (err) {
     if (/unique/i.test(err instanceof Error ? err.message : '')) {
@@ -256,9 +235,7 @@ export async function updateAgentPrivateProduct(
   if (body.is_active !== false && body.is_active !== 0) {
     await assertTenantOwnPaymentConfigured(db, ctx.agent.id);
   }
-  const patch: Partial<typeof products.$inferInsert> = {
-    updatedAt: sql`datetime('now')` as unknown as string,
-  };
+  const patch: Parameters<typeof updateAgentPrivateProductRepo>[3] = {};
   if (body.category_id !== undefined) patch.categoryId = Number(body.category_id);
   if (body.title !== undefined) {
     patch.title = body.title.trim();
@@ -276,7 +253,7 @@ export async function updateAgentPrivateProduct(
   if (body.accent_color !== undefined) patch.accentColor = body.accent_color;
   if (body.delivery_type !== undefined) patch.deliveryType = body.delivery_type;
   if (body.tags !== undefined) patch.tagsJson = JSON.stringify(body.tags);
-  if (body.base_price !== undefined) patch.basePrice = Number(body.base_price.toFixed(2));
+  if (body.base_price !== undefined) patch.basePrice = roundCurrency(body.base_price);
   if (body.original_price !== undefined) patch.originalPrice = body.original_price;
   if (body.cost_price !== undefined) patch.costPrice = body.cost_price;
   if (body.stock_mode !== undefined) patch.stockMode = body.stock_mode;
@@ -337,44 +314,16 @@ export async function updateAgentPrivateProduct(
     patch.specsJson = JSON.stringify(body.specs);
   }
 
-  const updated = await db
-    .update(products)
-    .set(patch)
-    .where(
-      and(
-        eq(products.id, productId),
-        eq(products.ownerAgentId, ctx.agent.id),
-        eq(products.productSource, 'tenant_private')
-      )
-    )
-    .returning({ id: products.id });
-  if (updated.length === 0) throw Errors.notFound('未找到该分站私有商品');
+  const ok = await updateAgentPrivateProductRepo(db, ctx.agent.id, productId, patch);
+  if (!ok) throw Errors.notFound('未找到该分站私有商品');
   return { ok: true };
 }
 
 export async function deleteAgentPrivateProduct(env: Env, ctx: ActiveAgentContext, productId: number) {
   assertPrivateProductsAllowed(ctx);
   const db = createDb(env.DB);
-  const deleted = await db
-    .delete(products)
-    .where(
-      and(
-        eq(products.id, productId),
-        eq(products.ownerAgentId, ctx.agent.id),
-        eq(products.productSource, 'tenant_private')
-      )
-    )
-    .returning({ id: products.id });
-  if (deleted.length === 0) throw Errors.notFound('未找到该分站私有商品');
-  await db
-    .delete(productCards)
-    .where(
-      and(
-        eq(productCards.productId, productId),
-        eq(productCards.ownerAgentId, ctx.agent.id),
-        eq(productCards.status, 'available')
-      )
-    );
+  const deleted = await deleteAgentPrivateProductRepo(db, ctx.agent.id, productId);
+  if (!deleted) throw Errors.notFound('未找到该分站私有商品');
   return { ok: true };
 }
 
@@ -383,30 +332,15 @@ async function assertOwnedPrivateProduct(
   agentId: number,
   productId: number
 ) {
-  const rows = await db
-    .select({ id: products.id })
-    .from(products)
-    .where(
-      and(
-        eq(products.id, productId),
-        eq(products.ownerAgentId, agentId),
-        eq(products.productSource, 'tenant_private')
-      )
-    )
-    .limit(1);
-  if (!rows[0]) throw Errors.notFound('未找到该分站私有商品');
+  const exists = await hasOwnedPrivateProductRepo(db, agentId, productId);
+  if (!exists) throw Errors.notFound('未找到该分站私有商品');
 }
 
 export async function listAgentPrivateCards(env: Env, ctx: ActiveAgentContext, productId: number) {
   assertPrivateProductsAllowed(ctx);
   const db = createDb(env.DB);
   await assertOwnedPrivateProduct(db, ctx.agent.id, productId);
-  const rows = await db
-    .select()
-    .from(productCards)
-    .where(and(eq(productCards.productId, productId), eq(productCards.ownerAgentId, ctx.agent.id)))
-    .orderBy(desc(productCards.id))
-    .limit(200);
+  const rows = await listAgentPrivateCardsRepo(db, ctx.agent.id, productId);
 
   const cards = await Promise.all(
     rows.map(async (c) => ({
@@ -445,10 +379,7 @@ export async function importAgentPrivateCards(
   const dedupe = body.dedupe !== false;
   let toInsert = rawLines;
   if (dedupe) {
-    const existingRows = await db
-      .select({ cardContent: productCards.cardContent })
-      .from(productCards)
-      .where(and(eq(productCards.productId, productId), eq(productCards.ownerAgentId, ctx.agent.id)));
+    const existingRows = await listAgentPrivateCardSecretsRepo(db, ctx.agent.id, productId);
     const existingSet = new Set(
       await Promise.all(
         existingRows.map(async (r) =>
@@ -469,7 +400,8 @@ export async function importAgentPrivateCards(
       toInsert.map((line) => encryptSecret(env, line, INVENTORY_CREDENTIAL_SCOPE))
     );
     const isLoop = body.is_loop ? 1 : 0;
-    await db.insert(productCards).values(
+    await insertAgentPrivateCardsBatchRepo(
+      db,
       sealed.map((cardContent: string) => ({
         ownerAgentId: ctx.agent.id,
         productId,
@@ -486,16 +418,7 @@ export async function importAgentPrivateCards(
 export async function deleteAgentPrivateCard(env: Env, ctx: ActiveAgentContext, cardId: number) {
   assertPrivateProductsAllowed(ctx);
   const db = createDb(env.DB);
-  const deleted = await db
-    .delete(productCards)
-    .where(
-      and(
-        eq(productCards.id, cardId),
-        eq(productCards.ownerAgentId, ctx.agent.id),
-        eq(productCards.status, 'available')
-      )
-    )
-    .returning({ id: productCards.id });
-  if (deleted.length === 0) throw Errors.notFound('未找到该待售自有卡密');
+  const deleted = await deleteAgentPrivateCardRepo(db, ctx.agent.id, cardId);
+  if (!deleted) throw Errors.notFound('未找到该待售自有卡密');
   return { ok: true };
 }

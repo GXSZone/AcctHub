@@ -4,6 +4,7 @@ import {
   normalizeTierPricingRules,
   resolveEffectiveUnitPrice,
   resolveFlashSaleSpecUnitPrice,
+  roundCurrency,
 } from '@shared/index';
 import type { AuthUser, ProductSpec } from '../../db/types';
 import type { Env, TenantContext } from '../../env';
@@ -75,7 +76,8 @@ export async function resolveOrderPricing(
 
   let agentDiscountRate: number | null = null;
   let buyerAgentForWholesale: { id: number; parentAgentId: number | null } | null = null;
-  if (isPlatformProduct && user && user.role === 'agent') {
+  // 拼团订单按统一拼团价成交，不套用代理批发身份（避免零售优惠券被拒、推广金击穿底价或误走 b2b_api 结算）
+  if (!params.groupBuyUnitPrice && isPlatformProduct && user && user.role === 'agent') {
     const buyerAgent = await findActiveAgentByUserIdForOrder(db, user.id);
     if (buyerAgent && canBuyAtAgentPrice(tenantAgentId, buyerAgent)) {
       const tier = await getUserAgentTier(env, user.id);
@@ -141,9 +143,14 @@ export async function resolveOrderPricing(
 
   const selectFee = Math.max(0, Number(params.extraSelectFee || 0));
   const rawOrderSubtotal = Number((unitPrice * qty + selectFee).toFixed(2));
+  // 拼团订单以拼团成交原价作为分站拿货底价基数，与成团结算及上游异步延迟分润口径保持一致
+  const floorMainUnit =
+    params.groupBuyUnitPrice && params.groupBuyUnitPrice > 0
+      ? Number(params.groupBuyUnitPrice.toFixed(2))
+      : selectedSpec.price;
   const sellerCostFloor =
     tenantAgentId && isPlatformProduct
-      ? Number((selectedSpec.price * qty * (sellerDiscount ?? 0.9)).toFixed(2))
+      ? Number((floorMainUnit * qty * (sellerDiscount ?? 0.9)).toFixed(2))
       : 0;
 
   let couponCodeApplied: string | null = null;
@@ -198,4 +205,38 @@ export async function resolveOrderPricing(
     buyerAgentForWholesale,
     appliedBulkTier,
   };
+}
+
+/**
+ * 推广消费金可抵扣上限与净应付试算（供下单扣款与前台只读试算同源复用）：
+ * - 私有商品严禁使用平台推广消费金抵扣；
+ * - 分站代销平台商品时仅可抵扣站长零售毛利，严禁击穿拿货底价。
+ */
+export function resolveOrderPromoDeductionPreview(params: {
+  user: AuthUser | null;
+  usePromoBalance?: boolean;
+  payableAmount: number;
+  productOwnerAgentId: number;
+  tenantAgentId: number | null;
+  buyerAgentForWholesale: { id: number; parentAgentId: number | null } | null;
+  sellerCostFloor: number;
+}): { maxDeductibleAmount: number; promoUsedAmount: number; netTotalAmount: number } {
+  const basePayable = Math.max(0, roundCurrency(params.payableAmount));
+  const maxDeductibleAmount =
+    params.productOwnerAgentId > 0
+      ? 0
+      : params.tenantAgentId && !params.buyerAgentForWholesale
+        ? Math.max(0, roundCurrency(basePayable - params.sellerCostFloor))
+        : basePayable;
+  const deductibleCap = Math.max(0, Math.min(basePayable, roundCurrency(maxDeductibleAmount)));
+  if (!params.usePromoBalance || !params.user || deductibleCap <= 0) {
+    return { maxDeductibleAmount, promoUsedAmount: 0, netTotalAmount: basePayable };
+  }
+  const available = Math.max(
+    0,
+    Math.min(deductibleCap, roundCurrency(Number(params.user.promo_balance || 0)))
+  );
+  const promoUsedAmount = available >= 0.01 ? available : 0;
+  const netTotalAmount = Math.max(0, roundCurrency(basePayable - promoUsedAmount));
+  return { maxDeductibleAmount, promoUsedAmount, netTotalAmount };
 }

@@ -120,7 +120,7 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
     // 退款后佣金账本净额应与逐受益方已登记的应收差额一致。
     db
       .select({
-        orderNo: orders.orderNo,
+        c: sql<number>`count(*)`,
       })
       .from(orders)
       .where(
@@ -161,7 +161,7 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
           )
         )
       ),
-    // 资金守恒巡检 4B（L2）：钱包充值已付支付单缺失充值流水或履约失败
+    // 资金守恒巡检 4B（L2）：钱包充值已付支付单缺失充值流水、履约失败或超期卡死
     db
       .select({ c: sql<number>`count(*)` })
       .from(paymentIntents)
@@ -173,7 +173,17 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
         and(
           eq(paymentIntents.bizType, 'wallet_recharge'),
           eq(paymentIntents.status, 'paid'),
-          or(sql`${walletTransactions.id} IS NULL`, eq(paymentIntents.fulfillStatus, 'failed'))
+          or(
+            sql`${walletTransactions.id} IS NULL`,
+            eq(paymentIntents.fulfillStatus, 'failed'),
+            and(
+              inArray(paymentIntents.fulfillStatus, ['pending', 'processing']),
+              or(
+                sql`${paymentIntents.paidAt} IS NULL`,
+                sql`${paymentIntents.paidAt} <= datetime('now', '-2 minutes')`
+              )
+            )
+          )
         )
       ),
     // 资金守恒巡检 4C（L2）：代理开户/升级在线已付单履约失败或超期卡死
@@ -273,7 +283,7 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
     withdrawals: wdRows[0],
     checks: {
       commissionOverflow: Number(overflowRows[0]?.c || 0),
-      unreversedRefunds: unreversedRows.length,
+      unreversedRefunds: Number(unreversedRows[0]?.c || 0),
       negativeBalances: Number(negBalRows[0]?.c || 0),
       orphanIntents,
       promoConservationIssues,

@@ -1,3 +1,5 @@
+import { roundCurrency } from '@shared/domain/money';
+import { canBuyAtAgentPrice } from '@shared/domain/pricing';
 import type { OrderRow } from '../../db/schema/index';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
@@ -10,6 +12,8 @@ import { type AppDatabase, createDb } from '../../infra/db';
 import { safeJsonParse } from '../../infra/http';
 import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
 import { settleRecursiveOrderProfits } from '../agent/settlement.service';
+import { listAvailableLoopCardsForSpecRepo } from '../commerce/commerce.repo';
+import { findGroupBuySessionPriceByIdRepo } from '../commerce/group-buy.repo';
 import { buildLocalOrderDelivery } from '../fulfillment/fulfillment.service';
 import { findClaimedCardsByOrderNoRepo } from '../payment/payment.fulfill.repo';
 import { findProductById } from '../payment/payment.order.repo';
@@ -73,26 +77,58 @@ async function recoverBalanceOrder(env: Env, db: AppDatabase, order: OrderRow) {
       })) === null
     )
       return;
+  } else if (checkpoint?.mode === 'cards' && product) {
+    // 恢复已写卡密断点但无 sold 卡密记录的订单（典型场景：普通或预选循环卡密）
+    const loopCards = await listAvailableLoopCardsForSpecRepo(db, {
+      productId,
+      productOwnerAgentId: product.ownerAgentId,
+      specId: order.specId || 'default',
+    });
+    if (loopCards.length > 0) {
+      lines = [];
+      for (let i = 0; i < quantity; i++) {
+        const lc = loopCards[i % loopCards.length];
+        const cred = await readStoredCredential(env, lc.cardContent, INVENTORY_CREDENTIAL_SCOPE);
+        lines.push(lc.publicLabel ? `[${lc.publicLabel}] ${cred}` : cred);
+      }
+    } else {
+      await requestImmediateOrderAbort(db, orderNo, undefined, guard);
+      return;
+    }
   } else {
     if (!checkpoint) await requestImmediateOrderAbort(db, orderNo, undefined, guard);
     return;
   }
 
   let commissionAmount = 0;
-  if (order.agentId && product) {
+  if (
+    order.agentId &&
+    product &&
+    product.ownerAgentId === 0 &&
+    order.settlementMode !== 'tenant_direct_collect'
+  ) {
     const specs = safeJsonParse<ProductSpec[]>(product.specsJson, []);
     const spec = specs.find((item) => item.id === order.specId);
+    const groupBuyPrice = order.groupBuySessionId
+      ? await findGroupBuySessionPriceByIdRepo(db, order.groupBuySessionId)
+      : null;
+    const unitMainPrice =
+      groupBuyPrice !== null && groupBuyPrice > 0 ? groupBuyPrice : Number(spec?.price ?? product.basePrice);
     const buyerAgent =
-      channel === 'web' && order.userId ? await findActiveAgentByUserIdForOrder(db, order.userId) : null;
-    const wholesaleAgent = buyerAgent?.parentAgentId === order.agentId ? buyerAgent : null;
+      channel === 'web' && order.userId && !order.groupBuySessionId
+        ? await findActiveAgentByUserIdForOrder(db, order.userId)
+        : null;
+    const wholesaleAgent = buyerAgent && canBuyAtAgentPrice(order.agentId, buyerAgent) ? buyerAgent : null;
     const posted = await settleRecursiveOrderProfits({
       env,
       orderNo,
       sellingAgentId: wholesaleAgent?.id ?? order.agentId,
-      baseMainTotal: Number(spec?.price ?? product.basePrice) * quantity,
+      baseMainTotal: roundCurrency(unitMainPrice * quantity),
       totalAmount: order.totalAmount,
       mode: channel === 'reseller_api' || wholesaleAgent ? 'b2b_api' : 'retail',
       guard,
+      unitMainPrice,
+      quantity,
     });
     commissionAmount = posted.totalSettledToChain;
   }

@@ -1,3 +1,6 @@
+import { roundCurrency } from '@shared/domain/money';
+import { canBuyAtAgentPrice } from '@shared/domain/pricing';
+import type { SQL } from 'drizzle-orm';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
 import { sealDeliveryPayload } from '../../infra/credential-storage';
@@ -6,8 +9,12 @@ import { safeJsonParse } from '../../infra/http';
 import { type QueuedMailResult, sendQueuedOrderEmails } from '../../infra/mail.outbox';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
+import { readWalletEvent, walletEventKey } from '../account/wallet-event.repo';
 import { settleRecursiveOrderProfits } from '../agent/settlement.service';
+import { findGroupBuySessionPriceByIdRepo } from '../commerce/group-buy.repo';
 import { findActiveAgentByUserIdForOrder } from '../orders/orders.repo';
+import { findIntentPayloadJsonByNoRepo } from '../payment/payment.order.repo';
+import { settleDirectCollectUpstreamProfits } from '../payment/tenant-payment.service';
 import { decrementBindingCachedStockRepo } from './upstream.bindings.repo';
 import {
   hasCompleteUpstreamUnits,
@@ -129,7 +136,7 @@ export async function executeUpstreamProcurement(
     purpose?: 'order_fulfill' | 'manual_retry' | 'restock_pull' | 'after_sale_replace';
     specificSourceId?: number;
     customInputs?: Record<string, string>;
-    guard?: import('drizzle-orm').SQL;
+    guard?: SQL;
     renewLease?: () => Promise<void>;
   }
 ): Promise<UpstreamFulfillmentOutcome> {
@@ -361,40 +368,127 @@ export async function finalizeOrderDeliveryWithCards(
     await updateUpstreamOrderRepo(env, params.upstreamOrderRowId, {
       status: 'succeeded',
       ...(params.upstreamOrderNo ? { upstreamOrderNo: params.upstreamOrderNo } : {}),
+      ...(params.upstreamCostTotal && params.upstreamCostTotal > 0
+        ? { upstreamCost: params.upstreamCostTotal }
+        : {}),
       cardsJson: JSON.stringify(params.cards),
       errorMessage: '',
     });
   }
 
-  // S8 延迟分润收口：仅首次从 upstream_pending/processing 真正交付出卡时补结算代理分润与推客返佣
-  if (Number(order.commissionAmount || 0) === 0 && order.agentId && Number(order.agentId) > 0) {
+  // S8 延迟分润收口：仅首次从 upstream_pending/processing 真正交付出卡时补结算代理分润与推客返佣（严防直收双重派润 & 漏派主站批发极差）
+  if (Number(order.commissionAmount || 0) === 0 && Number(order.productOwnerAgentId || 0) === 0) {
     const qty = Math.max(1, Number(order.quantity || 1));
     const specs = safeJsonParse<ProductSpec[]>(found.prodSpecsJson || '[]', []);
     const matchedSpec = specs.find((s) => s.id === order.specId);
-    const mainUnitPrice = Number(matchedSpec?.price ?? order.unitPrice ?? 0);
-    const baseMainTotal = Number((mainUnitPrice * qty).toFixed(2));
+    const intentPayloadJson = order.paymentIntentNo
+      ? await findIntentPayloadJsonByNoRepo(db, order.paymentIntentNo)
+      : null;
+    const intentPayload = safeJsonParse<{
+      buyer_wholesale_agent_id?: number;
+      fulfillment?: { mainUnitPrice?: number };
+    }>(intentPayloadJson || '{}', {});
+
+    const snapMainUnit = intentPayload.fulfillment?.mainUnitPrice;
+    // 拼团订单无论走余额还是异步网关，必须优先以拼团场次成交原价作为主站基准单价（与同步成团结算口径 100% 一致）
+    const groupBuyPrice = order.groupBuySessionId
+      ? await findGroupBuySessionPriceByIdRepo(db, order.groupBuySessionId)
+      : null;
+    const mainUnitPrice =
+      groupBuyPrice !== null && groupBuyPrice > 0
+        ? groupBuyPrice
+        : typeof snapMainUnit === 'number' && snapMainUnit > 0
+          ? snapMainUnit
+          : Number(matchedSpec?.price ?? order.unitPrice ?? 0);
+    const baseMainTotal = roundCurrency(mainUnitPrice * qty);
     const totalAmount = Number(order.totalAmount || 0);
+    // 拼团订单严格屏蔽历史污染快照中的批发代理 ID，彻底隔离 b2b_api 批发链路
+    const hasExplicitWholesaleSnap =
+      !order.groupBuySessionId && typeof intentPayload.buyer_wholesale_agent_id === 'number';
+    const snapWholesaleAgentId = order.groupBuySessionId
+      ? 0
+      : Number(intentPayload.buyer_wholesale_agent_id || 0);
 
-    let mode: 'retail' | 'b2b_api' = order.channel === 'reseller_api' ? 'b2b_api' : 'retail';
-    let sellingAgentId = Number(order.agentId);
-    if (mode === 'retail' && order.userId) {
-      const buyerAgent = await findActiveAgentByUserIdForOrder(db, order.userId);
-      if (buyerAgent && Number(buyerAgent.parentAgentId || 0) === sellingAgentId) {
-        mode = 'b2b_api';
-        sellingAgentId = buyerAgent.id;
+    if (order.settlementMode === 'tenant_direct_collect') {
+      if (order.agentId && Number(order.agentId) > 0) {
+        const floorDebit = await readWalletEvent(
+          db,
+          walletEventKey('direct-collect-floor', params.localOrderNo)
+        );
+        const floorAmount = roundCurrency(Number(floorDebit?.amount ?? 0));
+        if (floorAmount > 0) {
+          const settledAmt = await settleDirectCollectUpstreamProfits(env, {
+            orderNo: params.localOrderNo,
+            sellingAgentId: Number(order.agentId),
+            baseMainTotal,
+            floorAmount,
+            unitMainPrice: mainUnitPrice,
+            quantity: qty,
+          });
+          if (settledAmt > 0) {
+            await updateOrderCommissionAmountRepo(db, params.localOrderNo, settledAmt);
+          }
+        }
       }
-    }
+    } else if (order.agentId && Number(order.agentId) > 0) {
+      let mode: 'retail' | 'b2b_api' = order.channel === 'reseller_api' ? 'b2b_api' : 'retail';
+      let sellingAgentId = Number(order.agentId);
+      if (mode === 'retail') {
+        if (snapWholesaleAgentId > 0 && !order.groupBuySessionId) {
+          mode = 'b2b_api';
+          sellingAgentId = snapWholesaleAgentId;
+        } else if (!hasExplicitWholesaleSnap && order.userId && !order.groupBuySessionId) {
+          const buyerAgent = await findActiveAgentByUserIdForOrder(db, order.userId);
+          if (buyerAgent && canBuyAtAgentPrice(sellingAgentId, buyerAgent)) {
+            mode = 'b2b_api';
+            sellingAgentId = buyerAgent.id;
+          }
+        }
+      }
 
-    const settled = await settleRecursiveOrderProfits({
-      env,
-      orderNo: params.localOrderNo,
-      sellingAgentId,
-      baseMainTotal,
-      totalAmount,
-      mode,
-    });
-    if (settled.totalSettledToChain > 0) {
-      await updateOrderCommissionAmountRepo(db, params.localOrderNo, settled.totalSettledToChain);
+      const settled = await settleRecursiveOrderProfits({
+        env,
+        orderNo: params.localOrderNo,
+        sellingAgentId,
+        baseMainTotal,
+        totalAmount,
+        mode,
+        unitMainPrice: mainUnitPrice,
+        quantity: qty,
+      });
+      if (settled.totalSettledToChain > 0) {
+        await updateOrderCommissionAmountRepo(db, params.localOrderNo, settled.totalSettledToChain);
+      }
+    } else {
+      // 主站代理享批发价下单走上游异步出卡时（order.agentId 为空），严格核验直属关系后再补结其上级极差
+      let wholesaleAgentId = order.groupBuySessionId ? 0 : snapWholesaleAgentId;
+      if (
+        wholesaleAgentId <= 0 &&
+        !hasExplicitWholesaleSnap &&
+        order.userId &&
+        !order.groupBuySessionId &&
+        order.unitPrice < mainUnitPrice
+      ) {
+        const buyerAgent = await findActiveAgentByUserIdForOrder(db, order.userId);
+        if (buyerAgent && canBuyAtAgentPrice(0, buyerAgent)) {
+          wholesaleAgentId = buyerAgent.id;
+        }
+      }
+      if (wholesaleAgentId > 0) {
+        const settled = await settleRecursiveOrderProfits({
+          env,
+          orderNo: params.localOrderNo,
+          sellingAgentId: wholesaleAgentId,
+          baseMainTotal,
+          totalAmount,
+          mode: 'b2b_api',
+          unitMainPrice: mainUnitPrice,
+          quantity: qty,
+        });
+        if (settled.totalSettledToChain > 0) {
+          await updateOrderCommissionAmountRepo(db, params.localOrderNo, settled.totalSettledToChain);
+        }
+      }
     }
   }
 

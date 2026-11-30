@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, like, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
 import {
   agentProductOverrides,
   agentProductPrices,
@@ -9,6 +10,7 @@ import {
   mailOutbox,
   orders,
   rechargeRecords,
+  siteSettings,
   tenantDomains,
   users,
 } from '../../db/schema/index';
@@ -207,7 +209,6 @@ export function mapWithdrawalRow(w: typeof agentWithdrawals.$inferSelect) {
 
 /** 读取主站配置的代理提现手续费比例（0–30%，默认 0%） */
 export async function readAgentWithdrawalFeePct(db: AppDatabase): Promise<number> {
-  const { siteSettings } = await import('../../db/schema/index');
   const row = await db
     .select({ value: siteSettings.value })
     .from(siteSettings)
@@ -296,6 +297,136 @@ export async function deleteAgentProductPriceRepo(
     return;
   }
   await db.delete(agentProductPrices).where(eq(agentProductPrices.agentId, agentId));
+}
+
+/** 批量插入或更新分站自定义规格定价（使用 db.batch 消除 N+1 写入）。 */
+export async function batchUpsertAgentProductPricesRepo(
+  db: AppDatabase,
+  agentId: number,
+  rows: Array<{ productId: number; specId: string; customPrice: number }>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const statements: BatchItem<'sqlite'>[] = rows.map((row) =>
+    db
+      .insert(agentProductPrices)
+      .values({ agentId, productId: row.productId, specId: row.specId, customPrice: row.customPrice })
+      .onConflictDoUpdate({
+        target: [agentProductPrices.agentId, agentProductPrices.productId, agentProductPrices.specId],
+        set: { customPrice: row.customPrice, updatedAt: sql`datetime('now')` },
+      })
+  );
+  // 分批控制单次 batch 语句数上限，避免超大型目录触及 D1 单批次限制
+  for (let i = 0; i < statements.length; i += 100) {
+    const [first, ...rest] = statements.slice(i, i + 100);
+    if (first) await db.batch([first, ...rest]);
+  }
+}
+
+/** 批量删除指定的分站自定义规格定价（使用 db.batch 消除 N+1 删除）。 */
+export async function batchDeleteAgentProductPricesRepo(
+  db: AppDatabase,
+  agentId: number,
+  targets: Array<{ product_id: number; spec_id: string }>
+): Promise<number> {
+  if (targets.length === 0) return 0;
+  const statements: BatchItem<'sqlite'>[] = targets.map((t) =>
+    db
+      .delete(agentProductPrices)
+      .where(
+        and(
+          eq(agentProductPrices.agentId, agentId),
+          eq(agentProductPrices.productId, t.product_id),
+          eq(agentProductPrices.specId, t.spec_id)
+        )
+      )
+  );
+  for (let i = 0; i < statements.length; i += 100) {
+    const [first, ...rest] = statements.slice(i, i + 100);
+    if (first) await db.batch([first, ...rest]);
+  }
+  return targets.length;
+}
+
+/** 分站独立订单检索（严格按 agent_id 租户隔离）。 */
+export async function searchAgentOrdersRepo(
+  db: AppDatabase,
+  agentId: number,
+  query: { q: string; status: string; page: number; limit: number }
+) {
+  const conds = [eq(orders.agentId, agentId)];
+  if (query.q) {
+    const pat = `%${query.q.toLowerCase()}%`;
+    const searchCond = or(
+      sql`lower(${orders.orderNo}) LIKE ${pat}`,
+      sql`lower(${orders.publicOrderNo}) LIKE ${pat}`,
+      sql`lower(${orders.contactEmail}) LIKE ${pat}`,
+      sql`lower(${orders.productTitle}) LIKE ${pat}`
+    );
+    if (searchCond) conds.push(searchCond);
+  }
+  if (query.status && query.status !== 'all') {
+    conds.push(eq(orders.status, query.status));
+  }
+
+  const whereClause = and(...conds);
+  const offset = (query.page - 1) * query.limit;
+  const [countRows, rows] = await Promise.all([
+    db.select({ c: sql<number>`count(*)` }).from(orders).where(whereClause),
+    db.select().from(orders).where(whereClause).orderBy(desc(orders.id)).limit(query.limit).offset(offset),
+  ]);
+  return { total: Number(countRows[0]?.c || 0), rows };
+}
+
+/** 分站本店注册会员检索及本页会员订单消费统计（仅按本页 memberIds 过滤聚合，避免全站订单扫描）。 */
+export async function listAgentStoreMembersRepo(
+  db: AppDatabase,
+  agentId: number,
+  query: { q: string; page: number; limit: number }
+) {
+  const conds = [eq(users.siteAgentId, agentId)];
+  if (query.q) {
+    const pat = `%${query.q.toLowerCase()}%`;
+    const searchCond = or(
+      sql`lower(${users.email}) LIKE ${pat}`,
+      sql`lower(${users.displayName}) LIKE ${pat}`
+    );
+    if (searchCond) conds.push(searchCond);
+  }
+  const whereClause = and(...conds);
+  const offset = (query.page - 1) * query.limit;
+
+  const [countRows, memberRows] = await Promise.all([
+    db.select({ c: sql<number>`count(*)` }).from(users).where(whereClause),
+    db
+      .select({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        status: users.status,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(whereClause)
+      .orderBy(desc(users.id))
+      .limit(query.limit)
+      .offset(offset),
+  ]);
+
+  const memberIds = memberRows.map((m) => m.id);
+  const orderStats =
+    memberIds.length > 0
+      ? await db
+          .select({
+            userId: orders.userId,
+            orderCount: sql<number>`count(*)`,
+            totalSpent: sql<number>`COALESCE(SUM(CASE WHEN ${orders.status} IN ('paid','delivered','upstream_pending') THEN ${orders.totalAmount} ELSE 0 END), 0)`,
+          })
+          .from(orders)
+          .where(and(eq(orders.agentId, agentId), inArray(orders.userId, memberIds)))
+          .groupBy(orders.userId)
+      : [];
+
+  return { total: Number(countRows[0]?.c || 0), memberRows, orderStats };
 }
 
 export async function upsertAgentProductOverrideRepo(

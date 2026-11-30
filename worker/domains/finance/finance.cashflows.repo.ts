@@ -1,3 +1,4 @@
+import { addMoney, roundCurrency, subMoney } from '@shared/domain/money';
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
@@ -182,9 +183,17 @@ export async function queryFinanceExtraMetricsRepo(db: AppDatabase, sinceDate: s
   };
 }
 
+/** 解析 SQLite datetime('now') 为毫秒时间戳，兼容异常格式时返回 NaN */
+function parseSqliteUtcMs(value: unknown): number {
+  const raw = String(value || '').trim();
+  if (!raw) return Number.NaN;
+  const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  return Date.parse(iso);
+}
+
 /** 查询全店非商品资金流水（代理开户升级流水 + 会员在线充值与 CDK 兑换流水） */
 export async function queryAdminCashflowsRepo(db: AppDatabase) {
-  const [upgradeRows, parentShareRows, rechargeIntentRows, cdkUsedRows] = await Promise.all([
+  const [upgradeRows, rechargeIntentRows, cdkUsedRows] = await Promise.all([
     db
       .select({
         id: rechargeRecords.id,
@@ -195,6 +204,7 @@ export async function queryAdminCashflowsRepo(db: AppDatabase) {
         createdAt: rechargeRecords.createdAt,
         userEmail: users.email,
         userName: users.displayName,
+        agentId: agents.id,
         agentSlug: agents.slug,
         agentBrand: agents.brandName,
         parentAgentId: agents.parentAgentId,
@@ -204,19 +214,6 @@ export async function queryAdminCashflowsRepo(db: AppDatabase) {
       .leftJoin(agents, eq(agents.userId, rechargeRecords.userId))
       .orderBy(desc(rechargeRecords.id))
       .limit(100),
-    db
-      .select({
-        sourceAgentId: commissionLedger.sourceAgentId,
-        amount: commissionLedger.amount,
-        createdAt: commissionLedger.createdAt,
-        beneficiarySlug: agents.slug,
-        beneficiaryBrand: agents.brandName,
-      })
-      .from(commissionLedger)
-      .leftJoin(agents, eq(agents.id, commissionLedger.beneficiaryAgentId))
-      .where(eq(commissionLedger.rewardType, 'tier_upgrade_fee'))
-      .orderBy(desc(commissionLedger.id))
-      .limit(200),
     db
       .select({
         id: paymentIntents.id,
@@ -251,24 +248,86 @@ export async function queryAdminCashflowsRepo(db: AppDatabase) {
       .limit(100),
   ]);
 
-  // 关联开户记录与对应的上级开户费分成（按时间近邻匹配）
-  const parentAgents = await db
-    .select({ id: agents.id, slug: agents.slug, brandName: agents.brandName })
-    .from(agents);
-  const agentById = new Map(parentAgents.map((a) => [a.id, a]));
-  const shareByAgentTime = new Map<string, number>();
+  const parentAgentIds = [
+    ...new Set(upgradeRows.map((r) => r.parentAgentId).filter((id): id is number => Boolean(id && id > 0))),
+  ];
+  const sourceAgentIds = [
+    ...new Set(upgradeRows.map((r) => r.agentId).filter((id): id is number => Boolean(id && id > 0))),
+  ];
+
+  // 仅查询本页关联的上级代理与关联开户分成记录，消除全表扫描 agents
+  const [parentAgents, parentShareRows] = await Promise.all([
+    parentAgentIds.length > 0
+      ? db
+          .select({ id: agents.id, slug: agents.slug, brandName: agents.brandName })
+          .from(agents)
+          .where(inArray(agents.id, parentAgentIds))
+      : Promise.resolve([]),
+    sourceAgentIds.length > 0
+      ? db
+          .select({
+            id: commissionLedger.id,
+            sourceAgentId: commissionLedger.sourceAgentId,
+            amount: commissionLedger.amount,
+            createdAt: commissionLedger.createdAt,
+          })
+          .from(commissionLedger)
+          .where(
+            and(
+              eq(commissionLedger.rewardType, 'tier_upgrade_fee'),
+              inArray(commissionLedger.sourceAgentId, sourceAgentIds)
+            )
+          )
+          .orderBy(desc(commissionLedger.id))
+          .limit(300)
+      : Promise.resolve([]),
+  ]);
+
+  const parentAgentById = new Map(parentAgents.map((a) => [a.id, a]));
+  const sharesBySource = new Map<
+    number,
+    Array<{ id: number; amount: number; createdAt: string; ts: number; consumed: boolean }>
+  >();
   for (const s of parentShareRows) {
-    const key = `${s.sourceAgentId}:${String(s.createdAt).slice(0, 16)}`;
-    shareByAgentTime.set(key, Number(((shareByAgentTime.get(key) ?? 0) + Number(s.amount || 0)).toFixed(2)));
+    const list = sharesBySource.get(s.sourceAgentId) ?? [];
+    list.push({
+      id: s.id,
+      amount: roundCurrency(Number(s.amount || 0)),
+      createdAt: s.createdAt,
+      ts: parseSqliteUtcMs(s.createdAt),
+      consumed: false,
+    });
+    sharesBySource.set(s.sourceAgentId, list);
   }
 
   const agentUpgrades = upgradeRows.map((r) => {
-    const parent = r.parentAgentId ? agentById.get(r.parentAgentId) : null;
-    const myAgentId = parentAgents.find((a) => a.slug === r.agentSlug)?.id;
-    const shareKey = myAgentId ? `${myAgentId}:${String(r.createdAt).slice(0, 16)}` : '';
-    const parentShare = shareKey ? (shareByAgentTime.get(shareKey) ?? 0) : 0;
-    const amount = Number(r.amount || 0);
-    const platformNet = Number(Math.max(0, amount - parentShare).toFixed(2));
+    const parent = r.parentAgentId ? parentAgentById.get(r.parentAgentId) : null;
+    let parentShare = 0;
+    if (r.agentId) {
+      const candidates = sharesBySource.get(r.agentId) ?? [];
+      const recTs = parseSqliteUtcMs(r.createdAt);
+      let bestMatch: (typeof candidates)[number] | undefined;
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (const cand of candidates) {
+        if (cand.consumed) continue;
+        if (Number.isFinite(recTs) && Number.isFinite(cand.ts)) {
+          const diff = Math.abs(recTs - cand.ts);
+          if (diff <= 5000 && diff < bestDiff) {
+            bestDiff = diff;
+            bestMatch = cand;
+          }
+        } else if (String(cand.createdAt).slice(0, 16) === String(r.createdAt).slice(0, 16)) {
+          bestMatch = cand;
+          break;
+        }
+      }
+      if (bestMatch) {
+        bestMatch.consumed = true;
+        parentShare = addMoney(parentShare, bestMatch.amount);
+      }
+    }
+    const amount = roundCurrency(Number(r.amount || 0));
+    const platformNet = Math.max(0, subMoney(amount, parentShare));
     return {
       id: r.id,
       user_id: r.userId,

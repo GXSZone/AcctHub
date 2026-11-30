@@ -1,6 +1,6 @@
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import { parseMinTopupAmount } from '@shared/domain/payment-plugin-settings';
-import { and, asc, desc, eq, gte, inArray, isNull, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import {
   orders,
   paymentPlugins,
@@ -71,12 +71,15 @@ export async function listMemberOrdersWithWarranty(db: AppDatabase, userId: numb
     .limit(limit);
 }
 
-/** 按兑换码查询充值 CDK */
+/** 按兑换码查询充值 CDK（优先精确匹配唯一索引，兜底兼容历史大小写夹具） */
 export async function findRechargeCdkByCode(db: AppDatabase, code: string) {
+  const upperCode = code.toUpperCase();
+  const [exact] = await db.select().from(rechargeCdks).where(eq(rechargeCdks.code, upperCode)).limit(1);
+  if (exact) return exact;
   const rows = await db
     .select()
     .from(rechargeCdks)
-    .where(sql`upper(${rechargeCdks.code}) = ${code.toUpperCase()}`)
+    .where(sql`upper(${rechargeCdks.code}) = ${upperCode}`)
     .limit(1);
   return rows[0] ?? null;
 }
@@ -224,29 +227,44 @@ export async function listTicketMessages(db: AppDatabase, ticketId: number) {
 export async function appendMemberTicketReply(
   db: AppDatabase,
   ticketId: number,
+  userId: number,
   senderName: string,
   content: string
-): Promise<void> {
+): Promise<boolean> {
+  // 原子守卫：仅未关闭的本人所属工单允许追加回复
+  const [updated] = await db
+    .update(supportTickets)
+    .set({
+      status: sql`CASE WHEN ${supportTickets.status} = 'resolved' THEN 'open' ELSE ${supportTickets.status} END`,
+      updatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        eq(supportTickets.id, ticketId),
+        eq(supportTickets.userId, userId),
+        ne(supportTickets.status, 'closed')
+      )
+    )
+    .returning({ id: supportTickets.id });
+
+  if (!updated) return false;
+
   await db.insert(ticketMessages).values({
     ticketId,
     senderRole: 'user',
     senderName,
     content,
   });
-  await db
-    .update(supportTickets)
-    .set({
-      status: sql`CASE WHEN ${supportTickets.status} = 'resolved' THEN 'open' ELSE ${supportTickets.status} END`,
-      updatedAt: sql`datetime('now')`,
-    })
-    .where(eq(supportTickets.id, ticketId));
+  return true;
 }
 
-export async function closeMemberTicket(db: AppDatabase, ticketId: number, userId: number): Promise<void> {
-  await db
+export async function closeMemberTicket(db: AppDatabase, ticketId: number, userId: number): Promise<boolean> {
+  const [closed] = await db
     .update(supportTickets)
     .set({ status: 'closed', updatedAt: sql`datetime('now')` })
-    .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.userId, userId)));
+    .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.userId, userId)))
+    .returning({ id: supportTickets.id });
+  return Boolean(closed);
 }
 
 export async function listUserLoginLogs(db: AppDatabase, userId: number) {
@@ -317,6 +335,22 @@ export async function insertUserTotpVaultRecord(
 ): Promise<number> {
   const [inserted] = await db.insert(userTotpVault).values(input).returning({ id: userTotpVault.id });
   return inserted.id;
+}
+
+export async function insertUserTotpVaultRecordsBatch(
+  db: AppDatabase,
+  items: Array<{
+    userId: number;
+    issuer: string;
+    accountName: string;
+    encryptedSecret: string;
+    digits: number;
+    period: number;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const inserted = await db.insert(userTotpVault).values(items).returning({ id: userTotpVault.id });
+  return inserted.length;
 }
 
 export async function deleteUserTotpVaultRecord(db: AppDatabase, id: number, userId: number): Promise<void> {

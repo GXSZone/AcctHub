@@ -1,17 +1,13 @@
 import type { AsyncPaymentProvider } from '@shared/constants/enums';
-import { and, eq } from 'drizzle-orm';
-import { paymentPlugins, tenantPaymentPlugins } from '../../db/schema/index';
 import { type Env, isSandboxEnabled } from '../../env';
 import { hmacSha256Hex, md5Hex, timingSafeEqual } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
-import { assertSafeOutboundUrl } from '../../infra/http';
-import {
-  parsePaymentPluginConfig,
-  readPaymentPluginCredentials,
-} from '../../infra/payment-credential-storage';
+import { assertSafeOutboundUrl, isRedirectStatus } from '../../infra/http';
+import { readPaymentPluginCredentials } from '../../infra/payment-credential-storage';
 import { loadCachedFxSnapshot } from './payment.fx';
 import { isSimulatedTrade } from './payment.provenance';
+import { loadStoredPaymentPluginConfigRepo } from './payment.repo';
 
 export type { AlipayF2FConfig } from './payment.alipay';
 export {
@@ -293,12 +289,17 @@ export async function createStripeCheckoutSession(
 
   const resp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
     method: 'POST',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Bearer ${secretKey}`,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body: form.toString(),
   });
+  if (isRedirectStatus(resp.status)) {
+    throw Errors.upstream(`Stripe 收银台异常重定向 HTTP ${resp.status}`);
+  }
   const data = (await resp.json().catch(() => ({}))) as {
     id?: string;
     url?: string;
@@ -323,31 +324,7 @@ export async function createStripeCheckoutSession(
 }
 
 async function loadStoredPaymentPluginConfig(env: Env, pluginId: string, ownerAgentId = 0) {
-  const db = createDb(env.DB);
-  if (ownerAgentId > 0) {
-    const tRows = await db
-      .select({ enabled: tenantPaymentPlugins.enabled, configJson: tenantPaymentPlugins.configJson })
-      .from(tenantPaymentPlugins)
-      .where(
-        and(eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId), eq(tenantPaymentPlugins.pluginId, pluginId))
-      )
-      .limit(1);
-    const tRow = tRows[0];
-    return {
-      enabled: tRow?.enabled === 1,
-      config: tRow ? parsePaymentPluginConfig(tRow.configJson) : {},
-    };
-  }
-  const rows = await db
-    .select({ enabled: paymentPlugins.enabled, configJson: paymentPlugins.configJson })
-    .from(paymentPlugins)
-    .where(eq(paymentPlugins.id, pluginId))
-    .limit(1);
-  const row = rows[0];
-  return {
-    enabled: row?.enabled === 1,
-    config: row ? parsePaymentPluginConfig(row.configJson) : {},
-  };
+  return loadStoredPaymentPluginConfigRepo(createDb(env.DB), pluginId, ownerAgentId);
 }
 
 export async function loadStripeCurrencyConfig(env: Env, ownerAgentId = 0) {

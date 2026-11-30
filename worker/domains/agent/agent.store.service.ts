@@ -1,4 +1,4 @@
-import type { AgentRechargeInput } from '@shared/index';
+import { type AgentRechargeInput, roundCurrency, subMoney } from '@shared/index';
 import { type Env, isSandboxEnabled, type TenantContext } from '../../env';
 import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
 import { generateBizNo } from '../../infra/crypto';
@@ -9,6 +9,7 @@ import { findAgentByUserId, findUserById, mapAgentRowWithSecret } from '../auth/
 import { getAuthUser, getUserAgentTier } from '../auth/auth.service';
 import { isAsyncPaymentProvider } from '../payment/payment.gateway';
 import { createPaymentIntent } from '../payment/payment.service';
+import { getAgentTotalReceivableRepo } from '../refund/recovery-offset.repo';
 import { checkAgentSlugAvailability } from './agent.brand.service';
 import { assertActiveAgent, parseTierWithPerks } from './agent.guard';
 import {
@@ -77,6 +78,7 @@ export async function getAgentWorkbenchBootstrap(env: Env, req: Request, tenant:
       my_downline_tiers: [],
       total_recharged: user.total_recharged ?? 0,
       balance: user.balance,
+      receivable_amount: 0,
       sub_agents: [],
       direct_sub_count: 0,
       total_downline_count: 0,
@@ -89,7 +91,10 @@ export async function getAgentWorkbenchBootstrap(env: Env, req: Request, tenant:
     };
   }
 
-  const wb = await loadAgentWorkbenchData(db, agent.id);
+  const [wb, receivableAmount] = await Promise.all([
+    loadAgentWorkbenchData(db, agent.id),
+    getAgentTotalReceivableRepo(db, agent.id),
+  ]);
   const rawTotalRecharged = Number(user.total_recharged ?? 0);
   // 若管理员曾手动调低等级导致历史 total_recharged 高于当前等级门槛，展示与补差基准自动对齐当前等级
   const effectiveTotalRecharged =
@@ -104,6 +109,7 @@ export async function getAgentWorkbenchBootstrap(env: Env, req: Request, tenant:
     my_downline_tiers: wb.myTiers.map(parseTierWithPerks),
     total_recharged: effectiveTotalRecharged,
     balance: user.balance,
+    receivable_amount: receivableAmount,
     sub_agents: wb.directSubs,
     direct_sub_count: wb.directSubs.length,
     total_downline_count: wb.totalDownlineCount,
@@ -170,7 +176,7 @@ export async function rechargeAgentTier(
     currentTier && rawPaid > Number(currentTier.min_recharge || 0)
       ? Number(currentTier.min_recharge || 0)
       : rawPaid;
-  const amount = Math.max(0, Number((targetTier.min_recharge - effectivePaid).toFixed(2)));
+  const amount = Math.max(0, subMoney(targetTier.min_recharge, effectivePaid));
   if (amount <= 0) {
     throw Errors.validation(`您当前已达成或超越「${targetTier.name}」，无需重复购买。`);
   }
@@ -240,19 +246,28 @@ export async function rechargeAgentTier(
     tierId: targetTier.id,
     desiredSlug,
     desiredBrandName,
+    skipParentSettlement: !mustDeductBalance,
   });
   if (plan.tier?.id !== targetTier.id || !plan.changeTier) {
     throw Errors.conflict('代理等级已变更，请重新选择要升级的等级');
   }
-  const payment = await postAgentUpgradePayment(db, {
-    refNo: ledgerRefNo,
-    plan,
-    amount,
-    tierName: targetTier.name,
-    paymentMethod: mustDeductBalance ? 'balance' : payMethod || 'demo_instant',
-    fromBalance: mustDeductBalance,
-    expectedTotal: Number(rawPaid.toFixed(2)),
-  });
+  let payment: Awaited<ReturnType<typeof postAgentUpgradePayment>>;
+  try {
+    payment = await postAgentUpgradePayment(db, {
+      refNo: ledgerRefNo,
+      plan,
+      amount,
+      tierName: targetTier.name,
+      paymentMethod: mustDeductBalance ? 'balance' : payMethod || 'demo_instant',
+      fromBalance: mustDeductBalance,
+      expectedTotal: roundCurrency(rawPaid),
+    });
+  } catch (error) {
+    if (/UNIQUE constraint failed:\s*agents\.slug/i.test(String(error))) {
+      throw Errors.conflict('该二级域名前缀已被占用，请更换后重试');
+    }
+    throw error;
+  }
   if (!payment.applied) {
     if (mustDeductBalance && (await getUserBalance(db, user.id)) < amount) {
       throw Errors.insufficientBalance(

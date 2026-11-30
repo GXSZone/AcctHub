@@ -3,8 +3,11 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  agents,
+  agentTiers,
   categories,
   categoryGroups,
+  commissionLedger,
   orderRefunds,
   orders,
   paymentIntents,
@@ -12,6 +15,7 @@ import {
   productCards,
   products,
   rechargeCdks,
+  refundCommissionRecoveries,
   users,
   walletEvents,
   walletTransactions,
@@ -499,5 +503,280 @@ describe('workerd D1', () => {
     expect(await getDb().select().from(walletEvents)).toHaveLength(1);
     const [done] = await getDb().select().from(paymentIntents);
     expect(done).toMatchObject({ status: 'paid', fulfillStatus: 'done' });
+  });
+
+  it('D1-REFUND-ZERO-ROW-SKIP 余额更新命中零行时整批原子回滚不提前结单', async () => {
+    const administrator = await adminToken();
+    const buyer = await member(5);
+    const productId = await product();
+    const orderNo = 'D1-GATE-REFUND-ZERO';
+    await getDb().insert(orders).values({
+      orderNo,
+      userId: buyer.id,
+      contactEmail: email,
+      productId,
+      productTitle: '零行跳过退款测试',
+      unitPrice: 30,
+      totalAmount: 30,
+      paymentMethod: 'balance',
+      status: 'delivered',
+    });
+
+    await getRuntime()
+      .d1.prepare(
+        `CREATE TRIGGER d1_gate_skip_refund_balance BEFORE UPDATE OF balance ON users
+         WHEN NEW.id = ${buyer.id} BEGIN SELECT RAISE(IGNORE); END`
+      )
+      .run();
+
+    const failed = await request(`/api/admin/orders/${orderNo}/refund`, { restock: false }, administrator);
+    expect(failed.status).toBe(500);
+    expect(await wallet(buyer.id)).toEqual({ balance: 5, ledger: [] });
+    expect(await getDb().select().from(walletEvents)).toEqual([]);
+    const [orderRow] = await getDb().select().from(orders).where(eq(orders.orderNo, orderNo));
+    expect(orderRow.status).toBe('delivered');
+    const [refundRow] = await getDb().select().from(orderRefunds).where(eq(orderRefunds.orderNo, orderNo));
+    expect(refundRow.status).toBe('ready');
+  });
+
+  it('D1-RECEIVABLE-COMMISSION-OFFSET 并发新订单分润按序自动核销历史退款欠款且 7 项巡检全绿', async () => {
+    const administrator = await adminToken();
+    const db = getDb();
+    const regBuyer = await request('/api/auth/register', {
+      email: 'd1-off-buyer@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const buyerId = ((await regBuyer.json()) as { user: { id: number } }).user.id;
+    const regL1 = await request('/api/auth/register', {
+      email: 'd1-off-l1@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const l1UserId = ((await regL1.json()) as { user: { id: number } }).user.id;
+    const regL2 = await request('/api/auth/register', {
+      email: 'd1-off-l2@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const l2UserId = ((await regL2.json()) as { user: { id: number } }).user.id;
+
+    await db.update(users).set({ balance: 0 }).where(eq(users.id, buyerId));
+    await db.update(users).set({ role: 'agent', balance: 8 }).where(eq(users.id, l1UserId));
+    await db.update(users).set({ role: 'agent', balance: 500 }).where(eq(users.id, l2UserId));
+    await db.insert(walletTransactions).values([
+      { userId: l1UserId, type: 'recharge', amount: 8, balanceAfter: 8, refNo: 'INIT-L1', note: '初始' },
+      { userId: l2UserId, type: 'recharge', amount: 500, balanceAfter: 500, refNo: 'INIT-L2', note: '初始' },
+    ]);
+
+    const [t1] = await db
+      .insert(agentTiers)
+      .values({ code: 'd1_off_t1', name: 'L1', discountRate: 0.7 })
+      .returning();
+    const [t2] = await db
+      .insert(agentTiers)
+      .values({ code: 'd1_off_t2', name: 'L2', discountRate: 0.8 })
+      .returning();
+    const [a1] = await db
+      .insert(agents)
+      .values({
+        userId: l1UserId,
+        tierId: t1.id,
+        slug: 'd1-off-l1',
+        brandName: 'L1',
+        apiKey: 'ak-d1-off-l1',
+        totalCommission: 20,
+        status: 'active',
+      })
+      .returning();
+    const l2Key = 'ah_d1_off_l2_secret';
+    await db.insert(agents).values({
+      userId: l2UserId,
+      tierId: t2.id,
+      parentAgentId: a1.id,
+      ancestorPath: `/${a1.id}/`,
+      slug: 'd1-off-l2',
+      brandName: 'L2',
+      apiKey: 'ak-d1-off-l2',
+      apiKeyHash: createHash('sha256').update(l2Key).digest('hex'),
+      status: 'active',
+    });
+
+    const [grp] = await db.insert(categoryGroups).values({ slug: 'off-g', name: 'G' }).returning();
+    const [cat] = await db
+      .insert(categories)
+      .values({ groupId: grp.id, slug: 'off-c', name: 'C' })
+      .returning();
+    const [prod] = await db
+      .insert(products)
+      .values({
+        categoryId: cat.id,
+        slug: 'off-p',
+        title: '抵扣测试商品',
+        basePrice: 100,
+        stockMode: 'manual_stock',
+        manualStock: 50,
+      })
+      .returning();
+
+    // 构造原分润订单 ORD-1（L1 曾得 20，目前余额仅 8）
+    await db.insert(orders).values({
+      orderNo: 'D1-OFF-ORD-1',
+      userId: buyerId,
+      agentId: a1.id,
+      contactEmail: 'd1-off-buyer@example.test',
+      productId: prod.id,
+      productTitle: '抵扣测试商品',
+      unitPrice: 100,
+      totalAmount: 100,
+      commissionAmount: 20,
+      paymentMethod: 'balance',
+      status: 'delivered',
+    });
+    await db.insert(commissionLedger).values({
+      orderNo: 'D1-OFF-ORD-1',
+      beneficiaryAgentId: a1.id,
+      sourceAgentId: a1.id,
+      hopDistance: 0,
+      rewardType: 'direct_sale',
+      amount: 20,
+      note: '原单分润',
+    });
+
+    const refRes = await request('/api/admin/orders/D1-OFF-ORD-1/refund', { restock: false }, administrator);
+    expect(refRes.status).toBe(200);
+    const [recBefore] = await db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'D1-OFF-ORD-1'));
+    expect(recBefore).toMatchObject({ recoveredAmount: 8, receivableAmount: 12 });
+
+    // 并发两笔 L2 B2B 批采（各产生 L1 极差 10 元），按序自动核销 10 + 2 = 12，L1 实收 8 元
+    const b2bOrder = (key: string) =>
+      getRuntime().worker.fetch('/api/v1/reseller/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': l2Key },
+        body: JSON.stringify({ product_id: prod.id, quantity: 1, idempotency_key: key }),
+      });
+    const [r1, r2] = await Promise.all([b2bOrder('off-race-1'), b2bOrder('off-race-2')]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+
+    const [recAfter] = await db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'D1-OFF-ORD-1'));
+    expect(recAfter).toMatchObject({ recoveredAmount: 20, receivableAmount: 0 });
+    const l1Wallet = await wallet(l1UserId);
+    expect(l1Wallet.balance).toBe(8);
+    expect(
+      l1Wallet.ledger.filter((tx) => tx.type === 'commission_clawback').reduce((s, tx) => s + tx.amount, 0)
+    ).toBe(-12);
+
+    const recon = await request('/api/admin/finance/reconciliation?days=30', undefined, administrator);
+    expect(recon.status).toBe(200);
+    const reconBody = (await recon.json()) as {
+      integrity_checks: Array<{ key: string; passed: boolean }>;
+    };
+    expect(reconBody.integrity_checks.filter((c) => !c.passed)).toEqual([]);
+  });
+
+  it('D1-RECEIVABLE-WITHDRAWAL-OFFSET 申请提现优先核销欠款且驳回后欠款状态不回退', async () => {
+    const administrator = await adminToken();
+    const db = getDb();
+    const regL1 = await request('/api/auth/register', {
+      email: 'd1-wd-l1@example.test',
+      password: 'LocalD1Password123!',
+    });
+    const regBody = (await regL1.json()) as { token: string; user: { id: number } };
+    const l1Token = regBody.token;
+    const l1UserId = regBody.user.id;
+
+    await db.update(users).set({ role: 'agent', balance: 100 }).where(eq(users.id, l1UserId));
+    await db.insert(walletTransactions).values({
+      userId: l1UserId,
+      type: 'recharge',
+      amount: 100,
+      balanceAfter: 100,
+      refNo: 'INIT-WD-L1',
+      note: '初始',
+    });
+    const [t1] = await db
+      .insert(agentTiers)
+      .values({ code: 'd1_wd_t1', name: 'L1', discountRate: 0.7 })
+      .returning();
+    const [a1] = await db
+      .insert(agents)
+      .values({
+        userId: l1UserId,
+        tierId: t1.id,
+        slug: 'd1-wd-l1',
+        brandName: 'WD-L1',
+        apiKey: 'ak-d1-wd-l1',
+        status: 'active',
+      })
+      .returning();
+
+    await db.insert(refundCommissionRecoveries).values({
+      orderNo: 'D1-WD-REF-1',
+      beneficiaryAgentId: a1.id,
+      userId: l1UserId,
+      assessedAmount: 20,
+      recoveredAmount: 8,
+      receivableAmount: 12,
+    });
+    await db.insert(commissionLedger).values([
+      {
+        orderNo: 'D1-WD-REF-1',
+        beneficiaryAgentId: a1.id,
+        sourceAgentId: a1.id,
+        rewardType: 'direct_sale',
+        amount: 20,
+      },
+      {
+        orderNo: 'D1-WD-REF-1',
+        beneficiaryAgentId: a1.id,
+        sourceAgentId: a1.id,
+        rewardType: 'refund_reversal',
+        amount: -8,
+      },
+    ]);
+
+    // 1) 余额 100、欠款 12，申请提现 95 (> 88) 被拒
+    const failWd = await request(
+      'http://d1-wd-l1.localhost/api/agent/withdrawals',
+      { amount: 95, channel: 'alipay', account_info: 'wd@alipay.com' },
+      l1Token
+    );
+    expect(failWd.status).toBe(400);
+    expect(JSON.stringify(await failWd.json())).toContain('88.00');
+
+    // 2) 申请提现 50 -> 核销欠款 12 + 冻结 50，剩余 38
+    const okWd = await request(
+      'http://d1-wd-l1.localhost/api/agent/withdrawals',
+      { amount: 50, channel: 'alipay', account_info: 'wd@alipay.com' },
+      l1Token
+    );
+    const okWdBody = (await okWd.json()) as { id: number; balance: number; offset_amount: number };
+    expect(okWd.status, JSON.stringify(okWdBody)).toBe(201);
+    expect(okWdBody.balance).toBe(38);
+    expect(okWdBody.offset_amount).toBe(12);
+
+    const [recCleared] = await db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'D1-WD-REF-1'));
+    expect(recCleared).toMatchObject({ recoveredAmount: 20, receivableAmount: 0 });
+
+    // 3) 驳回提现仅退回冻结的 50 至 88，欠款已结清不回退
+    const rejectRes = await getRuntime().worker.fetch(`/api/admin/withdrawals/${okWdBody.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${administrator}` },
+      body: JSON.stringify({ action: 'rejected', admin_note: '测试驳回' }),
+    });
+    expect(rejectRes.status).toBe(200);
+    expect((await wallet(l1UserId)).balance).toBe(88);
+    const [recStillCleared] = await db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'D1-WD-REF-1'));
+    expect(recStillCleared.receivableAmount).toBe(0);
   });
 });

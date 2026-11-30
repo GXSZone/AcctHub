@@ -3,12 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   categories,
   categoryGroups,
+  coupons,
   groupBuySessions,
   orders,
   productCards,
   products,
+  promoTransactions,
   users,
 } from '../../worker/db/schema/index';
+import { fulfillSelectedCardAtomically } from '../../worker/domains/commerce/card-selection.service';
 import { runScheduledFinanceSentinel } from '../../worker/domains/risk/risk.service';
 import { saveSiteMailConfig } from '../../worker/infra/mail';
 import { resetRateLimitBucketsForTest } from '../../worker/infra/security';
@@ -443,5 +446,231 @@ describe('高转化商品形态：隐藏口令、限时秒杀、组合套餐原�
       { method: 'POST', headers: adminHeaders }
     );
     expect(maint2.data.renewal.reminded).toBe(0);
+  });
+
+  it('4. 拼团含推广金与优惠券参团冲突退款 + 同步秒杀风控拦截回滚名额 + 预选卡密跨规格防篡改', async () => {
+    const u1 = await registerAndFundUser('gbp-u1@example.com', 100);
+    const u2 = await registerAndFundUser('gbp-u2@example.com', 100);
+    const u3 = await registerAndFundUser('gbp-u3@example.com', 100);
+    await ctx.db.update(users).set({ promoBalance: 10 }).where(eq(users.id, u3.userId));
+    await ctx.db.insert(promoTransactions).values({
+      userId: u3.userId,
+      type: 'reward',
+      amount: 10,
+      balanceAfter: 10,
+      refNo: 'TEST-PROMO-INIT',
+      note: '测试初始推广金入账',
+    });
+
+    await ctx.db.insert(coupons).values({
+      code: 'GBPROMO5',
+      name: '拼团5元券',
+      discountType: 'fixed',
+      discountValue: 5,
+      maxUses: 10,
+      usedCount: 0,
+      isActive: 1,
+    });
+
+    const gbProdRes = await ctx.jsonRequest<{ id: number }>('/api/admin/products', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        category_id: categoryId,
+        title: '推广金拼团+预选测试商品',
+        base_price: 60,
+        stock_mode: 'cards',
+        specs: [
+          { id: 's1', name: '规格一', price: 60 },
+          { id: 's2', name: '规格二', price: 80 },
+        ],
+        allow_card_selection: true,
+        group_buy_enabled: true,
+        group_buy_size: 2,
+        group_buy_price: 30,
+        group_buy_hours: 12,
+      }),
+    });
+    const pid = gbProdRes.data.id;
+    const [cardS1, cardS2] = await ctx.db
+      .insert(productCards)
+      .values([
+        { productId: pid, specId: 's1', cardContent: 'SEL-S1-1', publicLabel: '号1', status: 'available' },
+        { productId: pid, specId: 's2', cardContent: 'SEL-S2-1', publicLabel: '号2', status: 'available' },
+        { productId: pid, specId: 's1', cardContent: 'SEL-S1-2', publicLabel: '号3', status: 'available' },
+        { productId: pid, specId: 's1', cardContent: 'SEL-S1-3', publicLabel: '号4', status: 'available' },
+      ])
+      .returning();
+
+    // 预选卡密跨规格下单必须拦截；fulfillSelectedCardAtomically 传错规格/归属也必须拒发
+    const crossSpecRes = await ctx.jsonRequest('/api/orders', {
+      method: 'POST',
+      headers: u1.headers,
+      body: JSON.stringify({
+        product_id: pid,
+        spec_id: 's1',
+        quantity: 1,
+        contact_email: 'gbp-u1@example.com',
+        payment_method: 'balance',
+        selected_card_id: cardS2.id,
+      }),
+    });
+    expect(crossSpecRes.status).toBe(409);
+
+    const directMismatch = await fulfillSelectedCardAtomically(ctx.env, ctx.db, {
+      orderNo: 'DUMMY-MISMATCH',
+      productId: pid,
+      productOwnerAgentId: 0,
+      specId: 's1',
+      selectedCardId: cardS2.id,
+    });
+    expect(directMismatch.ok).toBe(false);
+    const directOwnerMismatch = await fulfillSelectedCardAtomically(ctx.env, ctx.db, {
+      orderNo: 'DUMMY-OWNER-MISMATCH',
+      productId: pid,
+      productOwnerAgentId: 999,
+      specId: 's1',
+      selectedCardId: cardS1.id,
+    });
+    expect(directOwnerMismatch.ok).toBe(false);
+
+    // u1 开团，u2 参团立即满员成团
+    const startGb = await ctx.jsonRequest<{
+      order: { group_buy_session: { code: string } };
+    }>('/api/orders', {
+      method: 'POST',
+      headers: u1.headers,
+      body: JSON.stringify({
+        product_id: pid,
+        spec_id: 's1',
+        quantity: 1,
+        contact_email: 'gbp-u1@example.com',
+        payment_method: 'balance',
+        group_buy_mode: 'start',
+      }),
+    });
+    const gbCode = startGb.data.order.group_buy_session.code;
+
+    const joinOk = await ctx.jsonRequest('/api/orders', {
+      method: 'POST',
+      headers: u2.headers,
+      body: JSON.stringify({
+        product_id: pid,
+        spec_id: 's1',
+        quantity: 1,
+        contact_email: 'gbp-u2@example.com',
+        payment_method: 'balance',
+        group_buy_mode: 'join',
+        group_buy_code: gbCode,
+      }),
+    });
+    expect(joinOk.status).toBe(200);
+
+    const [u3Before] = await ctx.db.select().from(users).where(eq(users.id, u3.userId));
+    const u3InitialBalance = Number(u3Before.balance);
+
+    // u3 携带推广消费金与优惠券尝试加入已满员拼团 -> 被拦截且推广金、余额与优惠券全部原样保留
+    const joinFull = await ctx.jsonRequest('/api/orders', {
+      method: 'POST',
+      headers: u3.headers,
+      body: JSON.stringify({
+        product_id: pid,
+        spec_id: 's1',
+        quantity: 1,
+        contact_email: 'gbp-u3@example.com',
+        payment_method: 'balance',
+        coupon_code: 'GBPROMO5',
+        use_promo_balance: true,
+        group_buy_mode: 'join',
+        group_buy_code: gbCode,
+      }),
+    });
+    expect(joinFull.status).toBe(409);
+    const [u3Row] = await ctx.db.select().from(users).where(eq(users.id, u3.userId));
+    expect(u3Row.balance).toBe(u3InitialBalance);
+    expect(u3Row.promoBalance).toBe(10);
+    const [couponRow] = await ctx.db.select().from(coupons).where(eq(coupons.code, 'GBPROMO5'));
+    expect(couponRow.usedCount).toBe(0);
+
+    // u3 使用推广金 + 余额新开一团并超时 -> 巡检自动退还余额与推广金
+    const expPromoGb = await ctx.jsonRequest<{
+      order: { order_no: string; promo_used_amount: number; group_buy_session: { id: number } };
+    }>('/api/orders', {
+      method: 'POST',
+      headers: u3.headers,
+      body: JSON.stringify({
+        product_id: pid,
+        spec_id: 's1',
+        quantity: 1,
+        contact_email: 'gbp-u3@example.com',
+        payment_method: 'balance',
+        use_promo_balance: true,
+        group_buy_mode: 'start',
+      }),
+    });
+    expect(expPromoGb.status).toBe(200);
+    expect(expPromoGb.data.order.promo_used_amount).toBe(10);
+
+    await ctx.db
+      .update(groupBuySessions)
+      .set({ expiresAt: new Date(Date.now() - 60_000).toISOString() })
+      .where(eq(groupBuySessions.id, expPromoGb.data.order.group_buy_session.id));
+
+    const maint = await ctx.jsonRequest<{ group_buy: { refundedMembers: number } }>(
+      '/api/admin/commerce/run-maintenance',
+      { method: 'POST', headers: adminHeaders }
+    );
+    expect(maint.status).toBe(200);
+    expect(maint.data.group_buy.refundedMembers).toBe(1);
+
+    const [u3AfterExp] = await ctx.db.select().from(users).where(eq(users.id, u3.userId));
+    expect(u3AfterExp.balance).toBe(u3InitialBalance);
+    expect(u3AfterExp.promoBalance).toBe(10);
+
+    // 同步秒杀商品在 hold_delivery 拦截时不扣减秒杀名额 flashSaleSold
+    const flashRes = await ctx.jsonRequest<{ id: number }>('/api/admin/products', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        category_id: categoryId,
+        title: '秒杀风控回滚测试',
+        base_price: 100,
+        stock_mode: 'cards',
+        specs: [{ id: 'std', name: '标准版', price: 100 }],
+        flash_sale_price: 49,
+        flash_sale_end_at: new Date(Date.now() + 3_600_000).toISOString(),
+        flash_sale_limit: 2,
+      }),
+    });
+    const fpid = flashRes.data.id;
+    await ctx.db.insert(productCards).values({
+      productId: fpid,
+      specId: 'std',
+      cardContent: 'FLASH-RISK-CARD-1',
+      status: 'available',
+    });
+    await ctx.jsonRequest('/api/admin/risk/emergency', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ emergency_mode: 'hold_delivery', reason: '秒杀风控演练' }),
+    });
+    const heldFlash = await ctx.jsonRequest<{ order: { status: string } }>('/api/orders', {
+      method: 'POST',
+      headers: u1.headers,
+      body: JSON.stringify({
+        product_id: fpid,
+        spec_id: 'std',
+        quantity: 1,
+        contact_email: 'gbp-u1@example.com',
+        payment_method: 'balance',
+      }),
+    });
+    expect(heldFlash.status).toBe(200);
+    expect(heldFlash.data.order.status).toBe('risk_review');
+    const [fpRow] = await ctx.db.select().from(products).where(eq(products.id, fpid));
+    expect(fpRow.flashSaleSold).toBe(0);
+
+    const sentinel = await runScheduledFinanceSentinel(ctx.env);
+    expect(sentinel.healthy).toBe(true);
   });
 });

@@ -1,10 +1,9 @@
 import { evaluateSubscriptionRenewalHint } from '@shared/domain/commerce-modes';
-import { and, eq, gt, isNotNull } from 'drizzle-orm';
-import { orders } from '../../db/schema/index';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
 import { drainMailOutbox, enqueueMail } from '../../infra/mail.outbox';
 import { resolveSiteBrandName } from '../payment/payment.order.repo';
+import { listExpiringDeliveredOrdersRepo, markOrderRenewalRemindedCasRepo } from './commerce.repo';
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,32 +17,7 @@ export async function runScheduledRenewalReminders(env: Env): Promise<{
   reminded: number;
 }> {
   const db = createDb(env.DB);
-  const candidates = await db
-    .select({
-      id: orders.id,
-      orderNo: orders.orderNo,
-      publicOrderNo: orders.publicOrderNo,
-      agentId: orders.agentId,
-      contactEmail: orders.contactEmail,
-      productId: orders.productId,
-      productTitle: orders.productTitle,
-      specId: orders.specId,
-      specName: orders.specName,
-      lookupUrl: orders.lookupUrl,
-      warrantyType: orders.warrantyType,
-      warrantyDays: orders.warrantyDays,
-      deliveredAt: orders.deliveredAt,
-    })
-    .from(orders)
-    .where(
-      and(
-        eq(orders.status, 'delivered'),
-        eq(orders.renewalRemindedAt, ''),
-        gt(orders.warrantyDays, 0),
-        isNotNull(orders.deliveredAt)
-      )
-    )
-    .limit(100);
+  const candidates = await listExpiringDeliveredOrdersRepo(db, 100);
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -59,12 +33,7 @@ export async function runScheduledRenewalReminders(env: Env): Promise<{
     }
 
     // CAS 原子标记已提醒，防止并发定时任务重复发信
-    const marked = await db
-      .update(orders)
-      .set({ renewalRemindedAt: nowIso })
-      .where(and(eq(orders.id, row.id), eq(orders.renewalRemindedAt, '')))
-      .returning({ id: orders.id });
-    if (marked.length === 0) continue;
+    if (!(await markOrderRenewalRemindedCasRepo(db, row.id, nowIso))) continue;
 
     const ownerAgentId = row.agentId && row.agentId > 0 ? row.agentId : 0;
     const brandName = await resolveSiteBrandName(db, ownerAgentId).catch(() => 'AcctHub');

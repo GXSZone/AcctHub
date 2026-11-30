@@ -13,23 +13,26 @@ import { safeJsonParse } from '../../infra/http';
 import { sendQueuedOrderEmails } from '../../infra/mail.outbox';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
-import { settleOrderProfitDispatch } from '../agent/settlement.service';
+import { readWalletEvent, walletEventKey } from '../account/wallet-event.repo';
+import { getAgentLineageNode, settleOrderProfitDispatch } from '../agent/settlement.service';
 import { findUserById } from '../auth/auth.repo';
 import {
   checkOrderAvailabilityWithBundle,
   executeBundleFulfillment,
   fulfillSelectedCardAtomically,
-  recordFlashSalePurchaseIfNeeded,
 } from '../commerce/commerce-checkout.helper';
 import { commitPaidGroupBuyOrder } from '../commerce/group-buy.service';
 import { postPaidOrderStock, releaseClaimedCards } from '../fulfillment/fulfillment.repo';
 import { executeUnifiedFulfillment, type UnifiedFulfillmentResult } from '../fulfillment/fulfillment.service';
 import { holdAsyncOrderIfRisky } from '../orders/orders.risk-fee';
 import { hasCompleteUpstreamUnits } from '../upstream/upstream.order.adapter';
+import { dispatchBusinessWebhookEvent } from '../webhooks/webhooks.service';
 import {
   claimCouponUsageByCodeAtomic,
+  claimFlashSaleWithCheckpointRepo,
   findClaimedCardsByOrderNoRepo,
   findExistingUpstreamOrderForLocalNoRepo,
+  rollbackFlashSaleWithCheckpointRepo,
   rollbackPaymentCouponUsage,
 } from './payment.fulfill.repo';
 import {
@@ -43,8 +46,9 @@ import {
   getOutstandingPromoForOrder,
   postOrderFulfillmentFailure,
   reclaimLateOrderPromo,
+  refundDirectCollectFloorAtomicRepo,
 } from './payment-posting.repo';
-import { ensureDirectCollectFloorFunded } from './tenant-payment.service';
+import { ensureDirectCollectFloorFunded, settleDirectCollectUpstreamProfits } from './tenant-payment.service';
 
 /** 根据历史断点（卡密已扣或上游单已生成）恢复半截履约结果，避免重入时重复扣库/重复采购 */
 async function tryResumeExistingFulfillment(
@@ -215,6 +219,19 @@ export async function fulfillPaidAsyncOrder(
     orderLocked.previousStatus === 'processing' ? await findClaimedCardsByOrderNoRepo(db, orderNo) : [];
   const handlePostPayOutOfStock = async (reason: string) => {
     await renewLease();
+    // 若已抢占过秒杀名额，先按断点原子回滚 flash_sale_sold
+    await rollbackFlashSaleWithCheckpointRepo(db, { productId: order.productId, lease });
+    // 若已扣除分站直收拿货底价，必须在订单状态离开 processing 之前原子退还站长底价
+    if (order.settlementMode === 'tenant_direct_collect' && order.agentId && Number(order.agentId) > 0) {
+      const seller = await getAgentLineageNode(env, Number(order.agentId));
+      if (seller) {
+        await refundDirectCollectFloorAtomicRepo(db, {
+          orderNo,
+          sellingUserId: seller.user_id,
+          lease,
+        });
+      }
+    }
     await releaseClaimedCards(
       db,
       priorCardClaims.map((card) => card.id),
@@ -311,23 +328,6 @@ export async function fulfillPaidAsyncOrder(
       return;
     }
 
-    // Phase 4 资金风控：分站自有收款售出平台代销商品时，出卡前必须原子扣除站长平台拿货底价，不足则挂起 awaiting_agent_funding
-    if (order.settlementMode === 'tenant_direct_collect' && product.ownerAgentId === 0 && order.agentId) {
-      const snapUnit = fulfillmentSnapshot?.mainUnitPrice;
-      const baseMain = Number(
-        ((typeof snapUnit === 'number' ? snapUnit : selectedSpec.price) * qty).toFixed(2)
-      );
-      const funded = await ensureDirectCollectFloorFunded(env, db, {
-        orderNo,
-        sellingAgentId: Number(order.agentId),
-        baseMainTotal: baseMain,
-        totalAmount,
-        lease,
-        renewLease,
-      });
-      if (!funded) return;
-    }
-
     const bundleItems = normalizeBundleItems(product.bundleItemsJson);
     const availability = await checkOrderAvailabilityWithBundle(env, db, {
       product,
@@ -352,7 +352,7 @@ export async function fulfillPaidAsyncOrder(
     }
     if (fulfillmentSnapshot?.upstreamOnly) availability.forceUpstreamOnly = true;
 
-    // 异步支付回调履约前 5 维风控闸：疑似盗刷/大额/速率触顶时保留资金并转人工待审，绝不吐出卡密
+    // 异步支付回调履约前 5 维风控闸：疑似盗刷/大额/速率触顶时保留资金并转人工待审，绝不吐出卡密（且暂不扣直收底价）
     if (!alreadyClaimed && priorCardClaims.length === 0) {
       const unitCost = selectedSpec.cost_price ?? product.costPrice ?? product.upstreamCost ?? null;
       const held = await holdAsyncOrderIfRisky(env, db, {
@@ -372,39 +372,87 @@ export async function fulfillPaidAsyncOrder(
       if (held) return;
     }
 
-    // 异步收银台拼团合租回调分支：入团或成团发卡后直接结束
-    if (fulfillmentSnapshot?.groupBuyMode && order.userId) {
-      const buyerRow = await findUserById(db, order.userId);
-      if (buyerRow) {
-        await commitPaidGroupBuyOrder(env, db, {
-          siteAgentId: Number(order.agentId || 0),
-          product,
-          specId,
-          orderNo,
-          user: { id: buyerRow.id, displayName: buyerRow.displayName, email: buyerRow.email },
-          contactEmail: email,
-          paidAmount: totalAmount,
-          promoUsedAmount: promoOutstanding,
-          mode: fulfillmentSnapshot.groupBuyMode,
-          groupBuyCode: fulfillmentSnapshot.groupBuyCode,
-          originUrl,
-        });
+    // 异步收银台拼团合租回调分支：入团或成团发卡后直接结束；参团冲突已原子退款并回滚券，正常推进支付单为 done
+    if (fulfillmentSnapshot?.groupBuyMode) {
+      if (order.settlementMode === 'tenant_direct_collect' && product.ownerAgentId === 0) {
+        await handlePostPayOutOfStock('主站商品严禁通过分站直收渠道参与拼团');
+        return;
+      }
+      if (order.userId) {
+        const buyerRow = await findUserById(db, order.userId);
+        if (buyerRow) {
+          await commitPaidGroupBuyOrder(env, db, {
+            siteAgentId: Number(order.agentId || 0),
+            product,
+            specId,
+            orderNo,
+            user: { id: buyerRow.id, displayName: buyerRow.displayName, email: buyerRow.email },
+            contactEmail: email,
+            paidAmount: totalAmount,
+            promoUsedAmount: promoOutstanding,
+            mode: fulfillmentSnapshot.groupBuyMode,
+            groupBuyCode: fulfillmentSnapshot.groupBuyCode,
+            originUrl,
+            couponRollback: order.couponCode ? { kind: 'payment_intent', lease } : undefined,
+          });
+          return;
+        }
+      }
+    }
+
+    // 秒杀名额原子占位（校验返回值并写断点，超卖时立即转入缺货退款）
+    if (fulfillmentSnapshot?.isFlashSale) {
+      await renewLease();
+      const claimedFlash = await claimFlashSaleWithCheckpointRepo(db, {
+        productId: product.id,
+        qty,
+        lease,
+      });
+      if (!claimedFlash) {
+        await handlePostPayOutOfStock('限时秒杀名额在付款期间已被抢空');
         return;
       }
     }
 
-    if (fulfillmentSnapshot?.isFlashSale) {
-      await recordFlashSalePurchaseIfNeeded(db, product.id, qty, true);
+    // Phase 4 资金风控（校验库存/风控/拼团/秒杀通过后再扣站长底价）：不足则挂起 awaiting_agent_funding
+    if (order.settlementMode === 'tenant_direct_collect' && product.ownerAgentId === 0 && order.agentId) {
+      const snapUnit = fulfillmentSnapshot?.mainUnitPrice;
+      const baseMain = Number(
+        ((typeof snapUnit === 'number' ? snapUnit : selectedSpec.price) * qty).toFixed(2)
+      );
+      const funded = await ensureDirectCollectFloorFunded(env, db, {
+        orderNo,
+        sellingAgentId: Number(order.agentId),
+        baseMainTotal: baseMain,
+        totalAmount,
+        lease,
+        renewLease,
+      });
+      if (!funded) return;
     }
 
     const customInputs = safeJsonParse<Record<string, string>>(order.customInputsJson || '{}', {});
+    const postLocalStock = guard
+      ? (mode: 'cards' | 'seats' | 'manual') =>
+          postPaidOrderStock(db, {
+            intentNo: lease.intentNo,
+            guard,
+            productId: product.id,
+            quantity: qty,
+            mode,
+          })
+      : undefined;
     await renewLease();
     fulfill = fulfillmentSnapshot?.selectedCardId
       ? await fulfillSelectedCardAtomically(env, db, {
           orderNo,
           productId: product.id,
+          productOwnerAgentId: product.ownerAgentId,
+          specId,
           selectedCardId: fulfillmentSnapshot.selectedCardId,
           guard,
+          alreadyClaimed,
+          postLocalStock,
         })
       : bundleItems.length > 0
         ? await executeBundleFulfillment(env, db, {
@@ -414,6 +462,8 @@ export async function fulfillPaidAsyncOrder(
             qty,
             guard,
             renewLease,
+            alreadyClaimed,
+            postLocalStock,
           })
         : await executeUnifiedFulfillment(env, {
             orderNo,
@@ -434,7 +484,14 @@ export async function fulfillPaidAsyncOrder(
             availability,
             priorCardClaims,
             guard,
-            paymentStock: guard ? { intentNo: lease.intentNo, guard, alreadyClaimed } : undefined,
+            paymentStock: guard
+              ? {
+                  intentNo: lease.intentNo,
+                  guard,
+                  alreadyClaimed,
+                  endSeat: alreadyClaimed ? Number(extra.fulfill_local_stock) : undefined,
+                }
+              : undefined,
             renewLease,
           });
   }
@@ -446,32 +503,46 @@ export async function fulfillPaidAsyncOrder(
 
   // S8 防护：仅在订单确认已交付(delivered)或人工接单(paid)时结算佣金；upstream_pending 延后至出卡时结算
   const snapshotUnitPrice = fulfillmentSnapshot?.mainUnitPrice;
-  const baseMainTotal = Number(
-    (
-      (typeof snapshotUnitPrice === 'number' ? snapshotUnitPrice : (selectedSpec?.price ?? order.unitPrice)) *
-      qty
-    ).toFixed(2)
-  );
+  const resolvedMainUnitPrice =
+    typeof snapshotUnitPrice === 'number' ? snapshotUnitPrice : (selectedSpec?.price ?? order.unitPrice);
+  const baseMainTotal = Number((resolvedMainUnitPrice * qty).toFixed(2));
   let commissionAmount = Number(order.commissionAmount || 0);
   const buyerWholesaleAgentId = Number(extra.buyer_wholesale_agent_id || 0);
   const sellingAgentId = order.agentId ? Number(order.agentId) : 0;
+  const effectiveProductOwner = Number(order.productOwnerAgentId || product?.ownerAgentId || 0);
 
-  const canSettleProfitNow =
-    order.settlementMode !== 'tenant_direct_collect' &&
-    (fulfill.orderStatus === 'delivered' || fulfill.orderStatus === 'paid') &&
-    commissionAmount === 0;
-  if (canSettleProfitNow) {
-    await renewLease();
-    commissionAmount = await settleOrderProfitDispatch({
-      env,
-      orderNo,
-      productOwnerAgentId: Number(order.productOwnerAgentId || product?.ownerAgentId || 0),
-      buyerWholesaleAgentId,
-      sellingAgentId,
-      baseMainTotal,
-      totalAmount,
-      guard,
-    });
+  if ((fulfill.orderStatus === 'delivered' || fulfill.orderStatus === 'paid') && commissionAmount === 0) {
+    if (order.settlementMode === 'tenant_direct_collect') {
+      if (effectiveProductOwner === 0 && sellingAgentId > 0) {
+        const floorDebit = await readWalletEvent(db, walletEventKey('direct-collect-floor', orderNo));
+        const floorAmount = roundCurrency(Number(floorDebit?.amount ?? 0));
+        if (floorAmount > 0) {
+          await renewLease();
+          commissionAmount = await settleDirectCollectUpstreamProfits(env, {
+            orderNo,
+            sellingAgentId,
+            baseMainTotal,
+            floorAmount,
+            unitMainPrice: resolvedMainUnitPrice,
+            quantity: qty,
+          });
+        }
+      }
+    } else {
+      await renewLease();
+      commissionAmount = await settleOrderProfitDispatch({
+        env,
+        orderNo,
+        productOwnerAgentId: effectiveProductOwner,
+        buyerWholesaleAgentId,
+        sellingAgentId,
+        baseMainTotal,
+        totalAmount,
+        guard,
+        unitMainPrice: resolvedMainUnitPrice,
+        quantity: qty,
+      });
+    }
   }
 
   const deliveredPayload = fulfill.deliveredLines.join('\n');
@@ -496,6 +567,23 @@ export async function fulfillPaidAsyncOrder(
 
   if (fulfill.orderStatus === 'delivered' || fulfill.orderStatus === 'paid') {
     await settleAffiliateRewardForOrder(env, orderNo);
+    // 出站 Webhook 同步覆写凭证已由 dispatchBusinessWebhookEvent 内部带状态守卫原子写入，无需在此二次覆写
+    await dispatchBusinessWebhookEvent(
+      env,
+      fulfill.orderStatus === 'delivered' ? 'order.delivered' : 'order.created',
+      {
+        order_no: orderNo,
+        public_order_no: order.publicOrderNo || orderNo,
+        product_id: order.productId,
+        product_title: order.productTitle,
+        spec_id: specId,
+        quantity: qty,
+        total_amount: totalAmount,
+        contact_email: email,
+        status: fulfill.orderStatus,
+        custom_inputs: safeJsonParse<Record<string, string>>(order.customInputsJson || '{}', {}),
+      }
+    ).catch(() => undefined);
     if (order.publicOrderNo) {
       await sendQueuedOrderEmails(env, order.agentId ?? 0, order.publicOrderNo).catch(() => undefined);
     }

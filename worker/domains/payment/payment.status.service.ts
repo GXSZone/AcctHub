@@ -45,14 +45,15 @@ function tryAcquireUsdtCheckSlot(intentNo: string): boolean {
   return true;
 }
 
-/** 扫描活跃 + 2 小时宽限期内的 USDT 支付单并匹配未被占用的链上交易（S5 防一笔多核 + L3 防漏单） */
+/** 扫描活跃 + 2 小时宽限期内的 USDT 支付单并匹配未被占用的链上交易（S5 防一笔多核 + L3 防漏单，严格按收款租户隔离插件配置） */
 async function matchUsdtIntentsOnChain(
   env: Env,
   intents: PaymentIntentRow[],
   chainProvider: UsdtChainProvider,
+  paymentOwnerAgentId: number,
   originUrl: string
 ): Promise<number> {
-  const plugin = await loadPaymentPluginConfig<UsdtPluginConfig>(env, chainProvider);
+  const plugin = await loadPaymentPluginConfig<UsdtPluginConfig>(env, chainProvider, paymentOwnerAgentId);
   if (!plugin.enabled || !plugin.config.wallet_address) return 0;
 
   let oldestCreatedMs = Date.now() - 30 * 60 * 1000;
@@ -241,18 +242,33 @@ export async function runScheduledPaymentMaintenance(
   const db = createDb(env.DB);
   let matchedUsdt = 0;
 
-  // L3：在过期关单之前先扫链上转账，让临近过期压线付款的订单直接正常成单
+  // L3：在过期关单之前先扫链上转账，让临近过期压线付款的订单直接正常成单（按通道与收款租户分组加载钱包配置）
   const usdtCandidates = await listUsdtMatchCandidatesRepo(db);
   if (usdtCandidates.length > 0) {
-    const grouped = new Map<UsdtChainProvider, PaymentIntentRow[]>();
+    const grouped = new Map<
+      string,
+      { provider: UsdtChainProvider; ownerAgentId: number; intents: PaymentIntentRow[] }
+    >();
     for (const intent of usdtCandidates) {
       if (!isUsdtProvider(intent.provider)) continue;
-      const list = grouped.get(intent.provider) || [];
-      list.push(intent);
-      grouped.set(intent.provider, list);
+      const ownerAgentId = Number(intent.payment_owner_agent_id || 0);
+      const groupKey = `${intent.provider}:${ownerAgentId}`;
+      const bucket = grouped.get(groupKey) || {
+        provider: intent.provider,
+        ownerAgentId,
+        intents: [],
+      };
+      bucket.intents.push(intent);
+      grouped.set(groupKey, bucket);
     }
-    for (const [chainProvider, intents] of grouped.entries()) {
-      matchedUsdt += await matchUsdtIntentsOnChain(env, intents, chainProvider, originUrl);
+    for (const bucket of grouped.values()) {
+      matchedUsdt += await matchUsdtIntentsOnChain(
+        env,
+        bucket.intents,
+        bucket.provider,
+        bucket.ownerAgentId,
+        originUrl
+      );
     }
   }
 
@@ -292,7 +308,13 @@ export async function checkPaymentIntentNow(env: Env, req: Request, tenant: Tena
   ) {
     if (tryAcquireUsdtCheckSlot(intentNo)) {
       const targetProvider = intent.provider;
-      await matchUsdtIntentsOnChain(env, [intent], targetProvider, originUrl);
+      await matchUsdtIntentsOnChain(
+        env,
+        [intent],
+        targetProvider,
+        Number(intent.payment_owner_agent_id || 0),
+        originUrl
+      );
       intent = (await findPaymentIntentByNo(db, intentNo)) ?? intent;
     }
   } else if (intent.status === 'pending') {

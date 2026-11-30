@@ -1,5 +1,6 @@
 import { type Env, isSandboxEnabled } from '../../env';
 import { createDb } from '../../infra/db';
+import { AppError } from '../../infra/errors';
 import { extractCardsArray } from './upstream.catalog.adapter';
 import { updateSourceCachedBalanceRepo } from './upstream.repo';
 import { runSandboxPlaceOrder } from './upstream.sandbox';
@@ -300,6 +301,17 @@ export async function placeUpstreamOrder(
       rawResponse: rawObj,
     };
   } catch (err) {
+    // 明确的 SSRF/入参校验拦截在请求发出前发生，直接判定为 failed 而非 timeout_unknown
+    if (err instanceof AppError && err.code === 'VALIDATION_ERROR') {
+      return {
+        status: 'failed',
+        upstreamOrderNo: '',
+        cards: [],
+        actualCost: 0,
+        errorMessage: err.message,
+        rawResponse: { error: err.message },
+      };
+    }
     const msg = err instanceof Error ? err.message : '网络请求超时';
     return {
       status: 'timeout_unknown',

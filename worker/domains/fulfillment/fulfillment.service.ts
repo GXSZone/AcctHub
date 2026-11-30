@@ -143,7 +143,7 @@ export interface UnifiedFulfillmentInput {
   customInputs?: Record<string, string>;
   availability: SpecAvailabilityResult;
   priorCardClaims?: Array<{ id: number; cardContent: string }>;
-  paymentStock?: { intentNo: string; guard: SQL; alreadyClaimed: boolean };
+  paymentStock?: { intentNo: string; guard: SQL; alreadyClaimed: boolean; endSeat?: number };
   postLocalStock?: (mode: 'cards' | 'seats' | 'manual') => Promise<number | null>;
   guard?: SQL;
   renewLease?: () => Promise<void>;
@@ -313,24 +313,28 @@ export async function executeUnifiedFulfillment(
         return makeFailure(`该规格库存刚刚被抢空，仅剩 ${claimedIds.length} 件，已自动取消扣款。`);
       }
     } else if (postStock) {
-      if ((await postStock('cards')) === null) {
+      if (!paymentStock?.alreadyClaimed && (await postStock('cards')) === null) {
         throw new Error('本地卡密库存入账未完成');
       }
     } else {
       await incrementProductSalesCount(db, productId, quantity, guard);
     }
   } else if (!shouldUseUpstream && stockMode === 'seats') {
-    const endSeat = postStock
-      ? await postStock('seats')
-      : await claimSeatsAtomic(db, productId, quantity, guard);
+    const endSeat = paymentStock?.alreadyClaimed
+      ? (paymentStock.endSeat ?? null)
+      : postStock
+        ? await postStock('seats')
+        : await claimSeatsAtomic(db, productId, quantity, guard);
     if (endSeat === null) {
       return makeFailure('该车队剩余席位不足，已自动取消扣款。');
     }
     deliveredLines.push(...buildLocalOrderDelivery(input, 'seats', endSeat));
   } else if (!shouldUseUpstream) {
-    const ok = postStock
-      ? (await postStock('manual')) !== null
-      : await decrementManualStockAtomic(db, productId, quantity, guard);
+    const ok = paymentStock?.alreadyClaimed
+      ? true
+      : postStock
+        ? (await postStock('manual')) !== null
+        : await decrementManualStockAtomic(db, productId, quantity, guard);
     if (!ok) {
       if (hasHealthyUpstream) {
         shouldUseUpstream = true;

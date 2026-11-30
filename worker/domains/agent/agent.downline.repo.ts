@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, like, lt, or, sql } from 'drizzle-orm';
 import { agents, agentTiers, agentWithdrawals } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { mapWithdrawalRow } from './agent.repo';
@@ -96,6 +96,28 @@ export async function updateDirectDownlineRepo(
     .where(and(eq(agents.id, downlineId), eq(agents.parentAgentId, parentAgentId)));
 }
 
+/** 级联抬升指定代理及全部后代代理自建下级等级的最低折率，防止上级调高折率后出现倒挂亏损。 */
+export async function cascadeLiftDescendantTiersRepo(
+  db: AppDatabase,
+  rootAgentId: number,
+  minDiscountRate: number
+): Promise<void> {
+  const descendantsSubquery = db
+    .select({ id: agents.id })
+    .from(agents)
+    .where(or(eq(agents.id, rootAgentId), like(agents.ancestorPath, `%/${rootAgentId}/%`)));
+
+  await db
+    .update(agentTiers)
+    .set({ discountRate: minDiscountRate })
+    .where(
+      and(
+        sql`${agentTiers.ownerAgentId} IN (${descendantsSubquery})`,
+        lt(agentTiers.discountRate, minDiscountRate)
+      )
+    );
+}
+
 export async function listAgentWithdrawalsRepo(db: AppDatabase, agentId: number) {
   const rows = await db
     .select()
@@ -104,22 +126,4 @@ export async function listAgentWithdrawalsRepo(db: AppDatabase, agentId: number)
     .orderBy(desc(agentWithdrawals.id))
     .limit(50);
   return rows.map(mapWithdrawalRow);
-}
-
-export async function createAgentWithdrawalRepo(
-  db: AppDatabase,
-  input: {
-    agentId: number;
-    userId: number;
-    amount: number;
-    channel: string;
-    accountInfo: string;
-    accountName: string;
-  }
-): Promise<number> {
-  const [ins] = await db
-    .insert(agentWithdrawals)
-    .values({ ...input, status: 'pending' })
-    .returning({ id: agentWithdrawals.id });
-  return ins.id;
 }

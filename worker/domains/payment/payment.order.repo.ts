@@ -7,6 +7,7 @@ import {
   paymentIntents,
   products,
   siteSettings,
+  tenantPaymentPlugins,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
@@ -196,4 +197,151 @@ export async function expireOverdueIntentsAndOrders(db: AppDatabase): Promise<nu
     }
   }
   return expired;
+}
+
+/** 列出指定分站全部自有收款通道配置记录 */
+export async function listTenantPaymentPluginsRepo(db: AppDatabase, ownerAgentId: number) {
+  return db.select().from(tenantPaymentPlugins).where(eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId));
+}
+
+/** 列出指定分站已启用的自有收款通道 */
+export async function listEnabledTenantPaymentPluginsRepo(db: AppDatabase, ownerAgentId: number) {
+  return db
+    .select({ pluginId: tenantPaymentPlugins.pluginId, configJson: tenantPaymentPlugins.configJson })
+    .from(tenantPaymentPlugins)
+    .where(and(eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId), eq(tenantPaymentPlugins.enabled, 1)));
+}
+
+/** 查询指定分站的单个自有收款通道 */
+export async function findTenantPaymentPluginRepo(db: AppDatabase, ownerAgentId: number, pluginId: string) {
+  const rows = await db
+    .select()
+    .from(tenantPaymentPlugins)
+    .where(
+      and(eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId), eq(tenantPaymentPlugins.pluginId, pluginId))
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/** 检查分站是否启用了指定自有收款通道 */
+export async function isTenantPaymentPluginEnabledRepo(
+  db: AppDatabase,
+  ownerAgentId: number,
+  pluginId: string
+): Promise<boolean> {
+  const rows = await db
+    .select({ enabled: tenantPaymentPlugins.enabled })
+    .from(tenantPaymentPlugins)
+    .where(
+      and(
+        eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId),
+        eq(tenantPaymentPlugins.pluginId, pluginId),
+        eq(tenantPaymentPlugins.enabled, 1)
+      )
+    )
+    .limit(1);
+  return rows.length === 1;
+}
+
+/** 原子保存分站自有收款通道配置（无强转，采用 Drizzle 默认时间与 SQL 时间戳） */
+export async function upsertTenantPaymentPluginRepo(
+  db: AppDatabase,
+  input: {
+    ownerAgentId: number;
+    pluginId: string;
+    enabled: number;
+    configJson: string;
+  }
+): Promise<void> {
+  await db
+    .insert(tenantPaymentPlugins)
+    .values({
+      ownerAgentId: input.ownerAgentId,
+      pluginId: input.pluginId,
+      enabled: input.enabled,
+      configJson: input.configJson,
+    })
+    .onConflictDoUpdate({
+      target: [tenantPaymentPlugins.ownerAgentId, tenantPaymentPlugins.pluginId],
+      set: {
+        enabled: input.enabled,
+        configJson: input.configJson,
+        updatedAt: sql`datetime('now')`,
+      },
+    });
+}
+
+/** CAS 锁定 awaiting_agent_funding -> processing，防止站长并发补扣底价 */
+export async function lockAwaitingAgentFundingCasRepo(db: AppDatabase, orderNo: string): Promise<boolean> {
+  const locked = await db
+    .update(orders)
+    .set({ status: 'processing' })
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'awaiting_agent_funding')))
+    .returning({ id: orders.id });
+  return locked.length === 1;
+}
+
+/** 补扣余额仍不足时安全回退 processing -> awaiting_agent_funding */
+export async function revertAwaitingAgentFundingCasRepo(db: AppDatabase, orderNo: string): Promise<void> {
+  await db
+    .update(orders)
+    .set({ status: 'awaiting_agent_funding' })
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing')));
+}
+
+/** 补发时库存不足，将订单标记为 fulfillment_failed */
+export async function markTenantOrderFulfillFailedRepo(
+  db: AppDatabase,
+  orderNo: string,
+  errorMsg: string
+): Promise<void> {
+  await db
+    .update(orders)
+    .set({ status: 'fulfillment_failed', upstreamError: errorMsg })
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing')));
+}
+
+/** 补扣底价履约完成后原子推进订单终态、同步计入上游销量并记录推客待返佣 */
+export async function markTenantOrderFulfillResultRepo(
+  db: AppDatabase,
+  orderNo: string,
+  data: {
+    status: string;
+    commissionAmount: number;
+    deliveredPayload: string;
+    fulfillmentSource: string;
+    upstreamSourceId: number | null;
+    upstreamOrderNo: string;
+    upstreamCostTotal: number;
+    upstreamStatus: string;
+    upstreamError: string;
+  }
+): Promise<boolean> {
+  const finalize = db
+    .update(orders)
+    .set(data)
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing')))
+    .returning({ id: orders.id });
+  const rewards = await prepareAffiliateRewardAfterOrderFinalization(db, orderNo, data.status);
+  const sales =
+    data.status === 'delivered' && data.fulfillmentSource === 'upstream'
+      ? [countUpstreamSaleAfterDelivery(db, orderNo)]
+      : [];
+  const rows =
+    sales.length || rewards.length ? (await db.batch([finalize, ...sales, ...rewards]))[0] : await finalize;
+  return rows.length === 1;
+}
+
+/** 读取支付单关联的 payload_json 快照字符串 */
+export async function findIntentPayloadJsonByNoRepo(
+  db: AppDatabase,
+  intentNo: string
+): Promise<string | null> {
+  const rows = await db
+    .select({ payloadJson: paymentIntents.payloadJson })
+    .from(paymentIntents)
+    .where(eq(paymentIntents.intentNo, intentNo))
+    .limit(1);
+  return rows[0]?.payloadJson ?? null;
 }

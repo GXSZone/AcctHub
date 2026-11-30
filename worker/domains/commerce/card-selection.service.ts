@@ -1,13 +1,18 @@
 import type { SelectableCardPublicDto } from '@shared/contracts/extensions.contract';
 import { roundCurrency } from '@shared/domain/money';
-import { and, asc, eq, ne, type SQL } from 'drizzle-orm';
-import { type ProductRow, productCards } from '../../db/schema/index';
+import type { SQL } from 'drizzle-orm';
+import type { ProductRow } from '../../db/schema/index';
 import type { Env, TenantContext } from '../../env';
 import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from '../../infra/credential-storage';
 import { type AppDatabase, createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { claimSingleCardAtomic, incrementProductSalesCount } from '../fulfillment/fulfillment.repo';
 import { findActiveProductByIdOrSlug } from '../storefront/storefront.repo';
+import {
+  findAvailableSelectableCardForFulfillRepo,
+  findSelectableCardByIdRepo,
+  listPublicSelectableCardsRepo,
+} from './commerce.repo';
 
 /** 前台查询支持卡密预选商品的公开标签列表（严禁返回 card_content 密文/明文） */
 export async function listSelectableCardsPublic(
@@ -24,26 +29,7 @@ export async function listSelectableCardsPublic(
     return { allow_card_selection: false, default_select_fee: 0, cards: [] };
   }
 
-  const conds = [
-    eq(productCards.productId, prod.id),
-    eq(productCards.ownerAgentId, prod.ownerAgentId),
-    eq(productCards.status, 'available'),
-    ne(productCards.publicLabel, ''),
-  ];
-  if (specId.trim()) {
-    conds.push(eq(productCards.specId, specId.trim()));
-  }
-
-  const rows = await db
-    .select({
-      id: productCards.id,
-      publicLabel: productCards.publicLabel,
-      selectFee: productCards.selectFee,
-    })
-    .from(productCards)
-    .where(and(...conds))
-    .orderBy(asc(productCards.id))
-    .limit(100);
+  const rows = await listPublicSelectableCardsRepo(db, prod.id, prod.ownerAgentId, specId);
 
   const defaultFee = Math.max(0, roundCurrency(Number(prod.cardSelectFee || 0)));
   return {
@@ -76,19 +62,7 @@ export async function validateSelectedCardForCheckout(
   if (params.qty !== 1) {
     throw Errors.validation('指定预选卡密每次仅支持购买 1 件');
   }
-  const [card] = await db
-    .select({
-      id: productCards.id,
-      productId: productCards.productId,
-      ownerAgentId: productCards.ownerAgentId,
-      specId: productCards.specId,
-      status: productCards.status,
-      publicLabel: productCards.publicLabel,
-      selectFee: productCards.selectFee,
-    })
-    .from(productCards)
-    .where(eq(productCards.id, params.selectedCardId))
-    .limit(1);
+  const card = await findSelectableCardByIdRepo(db, params.selectedCardId);
 
   if (
     !card ||
@@ -109,32 +83,32 @@ export async function validateSelectedCardForCheckout(
   };
 }
 
-/** CAS 原子锁定并交付买家预选的特定卡密 */
+/** CAS 原子锁定并交付买家预选的特定卡密（含二次归属/规格校验与循环卡密恢复断点） */
 export async function fulfillSelectedCardAtomically(
   env: Env,
   db: AppDatabase,
   params: {
     orderNo: string;
     productId: number;
+    productOwnerAgentId: number;
+    specId: string;
     selectedCardId: number;
     guard?: SQL;
+    alreadyClaimed?: boolean;
+    postLocalStock?: (mode: 'cards' | 'seats' | 'manual') => Promise<number | null>;
   }
 ) {
-  const [card] = await db
-    .select({
-      id: productCards.id,
-      cardContent: productCards.cardContent,
-      isLoop: productCards.isLoop,
-      publicLabel: productCards.publicLabel,
-    })
-    .from(productCards)
-    .where(and(eq(productCards.id, params.selectedCardId), eq(productCards.status, 'available')))
-    .limit(1);
+  const card = await findAvailableSelectableCardForFulfillRepo(db, {
+    cardId: params.selectedCardId,
+    productId: params.productId,
+    productOwnerAgentId: params.productOwnerAgentId,
+    specId: params.specId,
+  });
 
   if (!card) {
     return {
       ok: false as const,
-      conflictError: '您预选的卡密刚刚已被其他买家抢先拍下，已自动取消扣款',
+      conflictError: '您预选的卡密刚刚已被其他买家抢先拍下或归属已失效，已自动取消扣款',
       deliveredLines: [] as string[],
       orderStatus: 'fulfillment_failed' as const,
       fulfillmentSource: 'local' as const,
@@ -165,7 +139,14 @@ export async function fulfillSelectedCardAtomically(
     }
   }
 
-  await incrementProductSalesCount(db, params.productId, 1, params.guard);
+  // 循环卡密与普通预选卡密在有恢复检查点能力时统一写入断点，防止崩溃重入重复累加或误退单
+  if (params.postLocalStock && !params.alreadyClaimed) {
+    if ((await params.postLocalStock('cards')) === null) {
+      throw new Error('预选卡密库存入账未完成');
+    }
+  } else if (!params.alreadyClaimed) {
+    await incrementProductSalesCount(db, params.productId, 1, params.guard);
+  }
   return {
     ok: true as const,
     deliveredLines: [card.publicLabel ? `[${card.publicLabel}] ${cred}` : cred],

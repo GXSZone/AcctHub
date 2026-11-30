@@ -7,7 +7,8 @@ import { findActiveProductForOrder, findAgentOrderOverride } from './orders.repo
 export async function loadRetailOrderProduct(
   db: AppDatabase,
   siteId: number | null,
-  input: { product_id: number; spec_id?: string; custom_inputs?: Record<string, string> }
+  input: { product_id: number; spec_id?: string; custom_inputs?: Record<string, string> },
+  options?: { skipCustomFieldValidation?: boolean }
 ) {
   const product = await findActiveProductForOrder(db, input.product_id);
   if (!product) throw Errors.notFound('商品不存在或已下架');
@@ -28,13 +29,15 @@ export async function loadRetailOrderProduct(
   const selectedSpec = specs.find((spec) => spec.id === input.spec_id) ??
     specs[0] ?? { id: 'default', name: '标准版', price: Number(product.basePrice) };
 
-  const fields = safeJsonParse<Array<{ key: string; label: string; required?: boolean }>>(
-    product.customFieldsJson || '[]',
-    []
-  );
-  for (const field of fields) {
-    if (field.required && !input.custom_inputs?.[field.key]?.trim()) {
-      throw Errors.validation(`请填写必填信息：${field.label}`);
+  if (!options?.skipCustomFieldValidation) {
+    const fields = safeJsonParse<Array<{ key: string; label: string; required?: boolean }>>(
+      product.customFieldsJson || '[]',
+      []
+    );
+    for (const field of fields) {
+      if (field.required && !input.custom_inputs?.[field.key]?.trim()) {
+        throw Errors.validation(`请填写必填信息：${field.label}`);
+      }
     }
   }
   return { product, specs, selectedSpec, effectiveProductTitle };

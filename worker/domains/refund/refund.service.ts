@@ -1,26 +1,19 @@
 import { roundCurrency } from '@shared/domain/money';
-import { eq } from 'drizzle-orm';
-import {
-  type OrderRefund,
-  type OrderRow,
-  orders,
-  paymentIntents,
-  type RefundMode,
-  type RefundRoute,
-  refundPolicies,
-} from '../../db/schema/index';
+import type { OrderRefund, OrderRow, RefundMode, RefundRoute } from '../../db/schema/index';
 import type { Env } from '../../env';
-import { createDb } from '../../infra/db';
 import { AppError, Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import {
   claimRefundPollBatch,
+  findRefundPaymentIntentRepo,
+  findRefundTargetOrderRepo,
   finishOrderRefund,
   insertOrderRefund,
   readOrderRefund,
   readRefundMode,
   releaseRefundPollLease,
   updateProviderRefund,
+  upsertRefundPolicyRepo,
 } from './refund.repo';
 import { createStripeRefund, queryStripeRefund, stripeRefundKey } from './refund.stripe';
 
@@ -40,14 +33,6 @@ export interface RefundCommand {
 const refundable = ['delivered', 'paid', 'fulfillment_failed'];
 const referenceFormat = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{2,127}$/;
 
-function findOrderByNo(db: ReturnType<typeof createDb>, orderNo: string) {
-  return db.select().from(orders).where(eq(orders.orderNo, orderNo)).get();
-}
-
-function findPaymentIntentByNo(db: ReturnType<typeof createDb>, intentNo: string) {
-  return db.select().from(paymentIntents).where(eq(paymentIntents.intentNo, intentNo)).get();
-}
-
 function publicRefund(event: OrderRefund) {
   const { mode, route, status, provider, originalPayment, currency, amount, amountCny, proofReference } =
     event;
@@ -60,16 +45,12 @@ export async function getRefundPolicy(env: Env) {
 
 export async function saveRefundPolicy(env: Env, mode: unknown): Promise<{ mode: RefundMode }> {
   if (mode !== 'manual' && mode !== 'automatic') throw Errors.validation('请选择有效的全站退款模式');
-  const db = createDb(env.DB);
-  await db.insert(refundPolicies).values({ siteAgentId: 0, mode }).onConflictDoUpdate({
-    target: refundPolicies.siteAgentId,
-    set: { mode },
-  });
+  await upsertRefundPolicyRepo(env.DB, mode);
   return { mode };
 }
 
 export async function getOrderRefund(env: Env, orderNo: string) {
-  const order = await findOrderByNo(createDb(env.DB), orderNo);
+  const order = await findRefundTargetOrderRepo(env.DB, orderNo);
   if (!order) throw Errors.notFound('订单不存在');
   const event = await readOrderRefund(env.DB, orderNo);
   return {
@@ -101,7 +82,7 @@ async function getOriginalPayment(env: Env, order: OrderRow, route?: RefundRoute
     throw Errors.validation('仅已确认失败的会员在线订单可执行钱包补偿');
   }
   const payment = order.paymentIntentNo
-    ? await findPaymentIntentByNo(createDb(env.DB), order.paymentIntentNo)
+    ? await findRefundPaymentIntentRepo(env.DB, order.paymentIntentNo)
     : null;
   if (
     payment?.status !== 'paid' ||
@@ -139,7 +120,7 @@ function isWorking(event: OrderRefund) {
 
 async function existingPaymentWasLive(env: Env, event: OrderRefund) {
   const intent = event.paymentIntentNo
-    ? await findPaymentIntentByNo(createDb(env.DB), event.paymentIntentNo)
+    ? await findRefundPaymentIntentRepo(env.DB, event.paymentIntentNo)
     : null;
   return (
     intent?.status === 'paid' &&
@@ -205,13 +186,15 @@ async function reconcileOnlineRefund(
 export async function runScheduledRefundReconciliation(env: Env) {
   const token = crypto.randomUUID();
   const events = await claimRefundPollBatch(env.DB, token);
-  const db = createDb(env.DB);
   const outcomes = await Promise.allSettled(
     events.map(async (event) => {
       try {
-        const order = await findOrderByNo(db, event.orderNo);
-        if (!order || !refundable.includes(order.status) || !(await existingPaymentWasLive(env, event)))
+        const order = await findRefundTargetOrderRepo(env.DB, event.orderNo);
+        if (!order || !refundable.includes(order.status) || !(await existingPaymentWasLive(env, event))) {
+          // 订单已终结或非 live 交易，推进为 failed 释放轮询队列名额
+          await updateProviderRefund(env.DB, event, 'failed', undefined, token);
           return;
+        }
         const key = await stripeRefundKey(env, event);
         if (key) await reconcileOnlineRefund(env, order, event, key, token);
       } finally {
@@ -235,15 +218,17 @@ async function handleOnlineRefund(env: Env, order: OrderRow, event: OrderRefund,
   if (cmd.action === 'confirm') {
     if (event.status === 'ready') throw Errors.conflict('请先提交退款申请再核对结果');
     const reference = validateEvidence(event, cmd.evidence);
+    let storedReference = reference;
     if (isWorking(event) || (event.provider === 'stripe' && key)) {
       if (!key) throw Errors.conflict('需通过原网关核对未知退款，当前无法查询');
       const result = await queryStripeRefund(key, event, reference);
       if (result.status !== 'succeeded') throw Errors.conflict('原网关未确认该证明对应的全额退款已成功');
       await finishOrderRefund(env.DB, order, event, { reference, providerRefundId: result.id });
     } else {
-      await finishOrderRefund(env.DB, order, event, { reference: reference.toLowerCase() });
+      storedReference = reference.toLowerCase();
+      await finishOrderRefund(env.DB, order, event, { reference: storedReference });
     }
-    return refundResult({ ...event, status: 'succeeded', proofReference: reference });
+    return refundResult({ ...event, status: 'succeeded', proofReference: storedReference });
   }
 
   if (cmd.action === 'query') {
@@ -286,7 +271,7 @@ export async function processOrderRefund(
   if (cmd.route !== undefined && !['original_payment', 'wallet', 'wallet_compensation'].includes(cmd.route)) {
     throw Errors.validation('无效的退款去向');
   }
-  const order = await findOrderByNo(createDb(env.DB), orderNo);
+  const order = await findRefundTargetOrderRepo(env.DB, orderNo);
   if (!order) throw Errors.notFound('订单不存在');
   const existing = await readOrderRefund(env.DB, orderNo);
   if (cmd.action === 'query' && existing?.status === 'succeeded') return refundResult(existing);

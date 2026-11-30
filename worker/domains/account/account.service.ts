@@ -1,9 +1,10 @@
-import type {
-  AccountRechargeIntentInput,
-  AccountSandboxRechargeInput,
-  ChangePasswordInput,
-  RedeemCdkInput,
-  UpdateProfileInput,
+import {
+  type AccountRechargeIntentInput,
+  type AccountSandboxRechargeInput,
+  type ChangePasswordInput,
+  type RedeemCdkInput,
+  roundCurrency,
+  type UpdateProfileInput,
 } from '@shared/index';
 import type { AuthUser } from '../../db/types';
 import { type Env, isSandboxEnabled, type TenantContext } from '../../env';
@@ -25,8 +26,8 @@ import {
   updateUserDisplayName,
   updateUserPasswordHash,
 } from './account.repo';
-import { redeemCdkWithWalletPosting } from './account-posting.repo';
-import { creditUserBalance, listUserWalletTransactions, recordWalletTx } from './wallet.repo';
+import { postSandboxRechargeWithWalletPosting, redeemCdkWithWalletPosting } from './account-posting.repo';
+import { listUserWalletTransactions } from './wallet.repo';
 
 /** 要求有效登录态，未登录时统一抛出 401 */
 export async function requireAuthUser(req: Request, env: Env, tenant: TenantContext): Promise<AuthUser> {
@@ -125,28 +126,27 @@ export async function createMemberRechargeIntent(
   };
 }
 
-/** 会员沙盒直充（生产环境强制 403 禁用） */
+/** 会员沙盒直充（生产环境强制 403 禁用，使用原子资金事件同步加款与记流水） */
 export async function executeSandboxRecharge(env: Env, user: AuthUser, input: AccountSandboxRechargeInput) {
   if (!isSandboxEnabled(env)) {
     throw Errors.sandboxDisabled('生产环境已关闭免回调沙盒直充，请使用充值卡密 (CDK) 或真实支付网关回调');
   }
   const db = createDb(env.DB);
   const minTopup = await getConfiguredMinTopupAmountRepo(db);
-  const amount = Number(input.amount.toFixed(2));
+  const amount = roundCurrency(input.amount);
   if (amount < minTopup) {
     throw Errors.validation(`单次余额充值金额不能低于 ¥${minTopup}`);
   }
   const refNo = generateBizNo('RCG');
-  const newBalance = await creditUserBalance(db, user.id, amount);
-
-  await recordWalletTx(env, {
-    userId: user.id,
-    type: 'recharge',
-    amount,
-    balanceAfter: newBalance,
+  const newBalance = await postSandboxRechargeWithWalletPosting(db, {
     refNo,
-    note: `充值中心在线充值（通道：${input.payment_method}）`,
+    userId: user.id,
+    amount,
+    paymentMethod: input.payment_method,
   });
+  if (newBalance === null) {
+    throw Errors.conflict('账户状态异常，充值未能入账');
+  }
 
   return { ok: true, ref_no: refNo, added: amount, balance: newBalance };
 }

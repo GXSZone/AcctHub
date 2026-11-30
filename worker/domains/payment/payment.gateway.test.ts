@@ -12,7 +12,9 @@ import {
 describe('worker/domains/payment/payment.gateway（Phase 1 真实支付网关签名与回调验签）', () => {
   it('[B15] Stripe HKD 按配置的人民币兑港币价格创建整数分会话', async () => {
     let posted = new URLSearchParams();
+    let capturedInit: RequestInit | undefined;
     vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      capturedInit = init;
       posted = new URLSearchParams(String(init.body));
       return Response.json({
         id: 'cs_fixture_b15',
@@ -37,8 +39,22 @@ describe('worker/domains/payment/payment.gateway（Phase 1 真实支付网关签
         returnUrl: 'https://example.test/orders',
       });
       expect(result).toMatchObject({ currency: 'HKD', payAmount: 100, providerTradeNo: 'cs_fixture_b15' });
+      expect(capturedInit?.redirect).toBe('manual');
+      expect(capturedInit?.signal).toBeDefined();
       expect(posted.get('line_items[0][price_data][unit_amount]')).toBe('10000');
       expect(posted.get('line_items[0][price_data][currency]')).toBe('hkd');
+
+      // Stripe 响应 302 重定向时必须显式拦截并抛出 UPSTREAM_ERROR
+      vi.stubGlobal('fetch', async () => new Response(null, { status: 302 }));
+      await expect(
+        createStripeCheckoutSession({} as Env, config, {
+          intentNo: 'PAY-FX-302',
+          subject: '重定向测试',
+          amountCny: 90,
+          originUrl: 'https://example.test',
+          returnUrl: 'https://example.test/orders',
+        })
+      ).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
     } finally {
       vi.unstubAllGlobals();
     }

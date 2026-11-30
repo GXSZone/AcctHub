@@ -1,8 +1,41 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
-import { mailOutbox, orders, supportTickets, ticketMessages, upstreamOrders } from '../../db/schema/index';
+import {
+  mailOutbox,
+  orders,
+  paymentIntents,
+  supportTickets,
+  ticketMessages,
+  upstreamOrders,
+} from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 
 const pending = inArray(upstreamOrders.status, ['pending', 'timeout_unknown']);
+
+/** 校验在线订单关联的支付单是否已真实确认付款 */
+export async function hasPaidOrderPaymentIntentRepo(db: AppDatabase, orderNo: string): Promise<boolean> {
+  const [payment] = await db
+    .select({ bizType: paymentIntents.bizType, status: paymentIntents.status })
+    .from(paymentIntents)
+    .where(eq(paymentIntents.bizRef, orderNo))
+    .limit(1);
+  return payment?.bizType === 'order' && payment.status === 'paid';
+}
+
+/** 按工单 ID 查询对应的售后换新上游采购单 */
+export async function findReplacementByTicketIdRepo(db: AppDatabase, ticketId: number) {
+  const [row] = await db
+    .select()
+    .from(upstreamOrders)
+    .where(eq(upstreamOrders.replacementTicketId, ticketId))
+    .limit(1);
+  return row ?? null;
+}
+
+/** 原子抢占售后换新上游采购单槽位（每张工单仅允许一笔换新采购） */
+export async function claimReplacementOrderRepo(db: AppDatabase, values: typeof upstreamOrders.$inferInsert) {
+  const [row] = await db.insert(upstreamOrders).values(values).onConflictDoNothing().returning();
+  return row ?? null;
+}
 
 export async function orphanReplacementRepo(
   db: AppDatabase,

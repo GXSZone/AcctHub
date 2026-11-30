@@ -1,3 +1,4 @@
+import { roundCurrency } from '@shared/domain/money';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
@@ -53,7 +54,7 @@ export async function listResellerProducts(env: Env, agent: ActiveResellerAgent)
         title: p.title,
         delivery_type: p.deliveryType,
         retail_price: Number(p.basePrice),
-        wholesale_price: Number((Number(p.basePrice) * tierDiscount).toFixed(2)),
+        wholesale_price: roundCurrency(Number(p.basePrice) * tierDiscount),
         available_stock: stock,
         specs: specs.map((s) => {
           const localSpecStock =
@@ -69,7 +70,7 @@ export async function listResellerProducts(env: Env, agent: ActiveResellerAgent)
             id: s.id,
             name: s.name,
             retail_price: s.price,
-            wholesale_price: Number((s.price * tierDiscount).toFixed(2)),
+            wholesale_price: roundCurrency(s.price * tierDiscount),
             available_stock:
               p.stockMode === 'cards'
                 ? isUpOnly
@@ -140,7 +141,7 @@ export async function getResellerCompatCatalog(env: Env, agent: ActiveResellerAg
         product_id: pid,
         spec_id: s.id,
         name: list.length > 1 ? `${p.title} - ${s.name}` : p.title,
-        price: Number((Number(s.price) * tierDiscount).toFixed(2)),
+        price: roundCurrency(Number(s.price) * tierDiscount),
         stock,
         delivery: p.deliveryType || 'auto',
       });

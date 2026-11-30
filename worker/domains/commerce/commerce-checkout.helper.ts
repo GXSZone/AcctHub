@@ -9,10 +9,14 @@ import { getUserBalance } from '../account/wallet.repo';
 import { checkSpecAvailability, type SpecAvailabilityResult } from '../fulfillment/fulfillment.service';
 import { fulfillBundleCardsAtomically, resolveBundleStockAndTitles } from './bundle.service';
 import { fulfillSelectedCardAtomically, validateSelectedCardForCheckout } from './card-selection.service';
-import { claimFlashSaleQuotaAtomicRepo } from './group-buy.repo';
+import {
+  claimFlashSaleQuotaAtomicRepo,
+  type GroupBuyCouponRollback,
+  rollbackFlashSaleQuotaAtomicRepo,
+} from './group-buy.repo';
 import { commitPaidGroupBuyOrder, validateGroupBuyCheckout } from './group-buy.service';
 
-export { fulfillSelectedCardAtomically };
+export { fulfillSelectedCardAtomically, rollbackFlashSaleQuotaAtomicRepo };
 
 export interface CheckoutCommerceContext {
   bundleItems: BundleItemRule[];
@@ -34,6 +38,7 @@ export async function resolveCheckoutCommerceContext(
     specId: string;
     qty: number;
     user: AuthUser | null;
+    settlementMode?: 'platform_collect' | 'tenant_direct_collect';
     groupBuyMode?: 'start' | 'join';
     groupBuyCode?: string;
     selectedCardId?: number;
@@ -55,6 +60,7 @@ export async function resolveCheckoutCommerceContext(
       specId: params.specId,
       qty: params.qty,
       user: params.user,
+      settlementMode: params.settlementMode,
       mode: params.groupBuyMode,
       code: params.groupBuyCode,
     });
@@ -146,6 +152,8 @@ export async function executeBundleFulfillment(
     qty: number;
     guard?: SQL;
     renewLease?: () => Promise<void>;
+    alreadyClaimed?: boolean;
+    postLocalStock?: (mode: 'cards' | 'seats' | 'manual') => Promise<number | null>;
   }
 ) {
   const res = await fulfillBundleCardsAtomically(env, db, {
@@ -155,6 +163,8 @@ export async function executeBundleFulfillment(
     quantity: params.qty,
     guard: params.guard,
     renewLease: params.renewLease,
+    alreadyClaimed: params.alreadyClaimed,
+    postLocalStock: params.postLocalStock,
   });
   if (!res.ok) {
     return {
@@ -220,6 +230,8 @@ export async function finalizeInstantGroupBuyOrder(
     groupBuyCode?: string;
     originUrl: string;
     warranty: unknown;
+    couponRollback?: GroupBuyCouponRollback;
+    guard?: SQL;
   }
 ) {
   const gbRes = await commitPaidGroupBuyOrder(env, db, {
@@ -234,7 +246,12 @@ export async function finalizeInstantGroupBuyOrder(
     mode: params.mode,
     groupBuyCode: params.groupBuyCode,
     originUrl: params.originUrl,
+    couponRollback: params.couponRollback,
+    guard: params.guard,
   });
+  if (gbRes.refundedOnJoinConflict) {
+    throw Errors.conflict(gbRes.conflictMessage);
+  }
   return {
     order: {
       order_no: params.orderNo,

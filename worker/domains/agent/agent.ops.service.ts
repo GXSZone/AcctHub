@@ -241,12 +241,7 @@ export async function sendAgentTestMail(env: Env, ctx: ActiveAgentContext, toEma
   return { ok: true, provider: res.provider };
 }
 
-export async function resendAgentOrderEmail(
-  env: Env,
-  ctx: ActiveAgentContext,
-  orderNo: string,
-  _originUrl?: string
-) {
+export async function resendAgentOrderEmail(env: Env, ctx: ActiveAgentContext, orderNo: string) {
   const db = createDb(env.DB);
   const found = await findAgentOrderWithProductWarranty(db, orderNo, ctx.agent.id);
   if (!found) throw Errors.notFound('订单不存在或非本店成交订单');

@@ -1,5 +1,3 @@
-import { sql } from 'drizzle-orm';
-import { upstreamSources } from '../../db/schema/index';
 import type { Env } from '../../env';
 import { keyedDataDigest } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
@@ -15,6 +13,7 @@ import { fetchFromUpstreamAdapter, fetchUpstreamBalance } from './upstream.catal
 import { applyUpstreamItemToLocalProduct } from './upstream.collect.service';
 import { updateLocalProductFromUpstreamRepo } from './upstream.recovery.repo';
 import {
+  claimUpstreamItemForCollectCasRepo,
   createUpstreamSourceRepo,
   deleteUpstreamSourceCascadeRepo,
   findUpstreamItemByIdRepo,
@@ -24,6 +23,7 @@ import {
   listUpstreamItemsForSourceRepo,
   listUpstreamSourcesWithStats,
   listUpstreamSyncLogs,
+  type UpstreamSourceJsonPatch,
   updateUpstreamItemRepo,
   updateUpstreamSourceRepo,
 } from './upstream.repo';
@@ -37,9 +37,7 @@ export async function getUpstreamAdminOverview(env: Env) {
     listUpstreamSyncLogs(db, 40),
     getUpstreamOrderExceptionCounts(db),
   ]);
-  const sanitizedSources = await Promise.all(
-    sources.map((s) => sanitizeUpstreamSourceForAdmin(env, s as unknown as Record<string, unknown>))
-  );
+  const sanitizedSources = await Promise.all(sources.map((s) => sanitizeUpstreamSourceForAdmin(env, s)));
   return {
     sources: sanitizedSources,
     logs: logs.map((l) => ({ ...l, alerts: safeJsonParse<string[]>(l.alerts_json || '[]', []) })),
@@ -131,7 +129,8 @@ export async function createUpstreamSource(env: Env, b: Record<string, unknown>,
 
 /** 更新上游货源配置（留空密钥不覆盖，显式传 clear_* 时清空） */
 export async function updateUpstreamSource(env: Env, id: number, b: Record<string, unknown>) {
-  const patch: Record<string, unknown> = {};
+  const patch: Parameters<typeof updateUpstreamSourceRepo>[2] = {};
+  const jsonPatch: UpstreamSourceJsonPatch = {};
   if (b.name !== undefined) patch.name = String(b.name).trim();
   if (b.adapter_type !== undefined) patch.adapterType = String(b.adapter_type);
   if (b.auth_mode !== undefined) patch.authMode = String(b.auth_mode);
@@ -143,16 +142,11 @@ export async function updateUpstreamSource(env: Env, id: number, b: Record<strin
   if (b.proxy_relay_url !== undefined) patch.proxyRelayUrl = String(b.proxy_relay_url).trim();
   if (b.auth_header !== undefined) patch.authHeader = String(b.auth_header);
   if (b.auth_prefix !== undefined) patch.authPrefix = String(b.auth_prefix);
-  if (b.field_mapping)
-    patch.fieldMappingJson = sql`json_patch(${upstreamSources.fieldMappingJson}, ${JSON.stringify(b.field_mapping)})`;
-  if (b.filter_rules)
-    patch.filterRulesJson = sql`json_patch(${upstreamSources.filterRulesJson}, ${JSON.stringify(b.filter_rules)})`;
-  if (b.pricing_rules)
-    patch.pricingRulesJson = sql`json_patch(${upstreamSources.pricingRulesJson}, ${JSON.stringify(b.pricing_rules)})`;
-  if (b.order_template)
-    patch.orderTemplateJson = sql`json_patch(${upstreamSources.orderTemplateJson}, ${JSON.stringify(b.order_template)})`;
-  if (b.response_mapping)
-    patch.responseMappingJson = sql`json_patch(${upstreamSources.responseMappingJson}, ${JSON.stringify(b.response_mapping)})`;
+  if (b.field_mapping) jsonPatch.field_mapping = b.field_mapping;
+  if (b.filter_rules) jsonPatch.filter_rules = b.filter_rules;
+  if (b.pricing_rules) jsonPatch.pricing_rules = b.pricing_rules;
+  if (b.order_template) jsonPatch.order_template = b.order_template;
+  if (b.response_mapping) jsonPatch.response_mapping = b.response_mapping;
   if (b.out_of_stock_action !== undefined) patch.outOfStockAction = String(b.out_of_stock_action);
   if (b.auto_republish_on_restock !== undefined) {
     patch.autoRepublishOnRestock = b.auto_republish_on_restock ? 1 : 0;
@@ -173,22 +167,22 @@ export async function updateUpstreamSource(env: Env, id: number, b: Record<strin
 
   if (b.clear_api_key) patch.apiKeyEnc = '';
   else if (typeof b.api_key === 'string' && b.api_key.trim()) {
-    patch.apiKeyEnc = await encryptOptionalSecret(env, b.api_key);
+    patch.apiKeyEnc = (await encryptOptionalSecret(env, b.api_key)) ?? '';
   }
   if (b.clear_api_secret) patch.apiSecretEnc = '';
   else if (typeof b.api_secret === 'string' && b.api_secret.trim()) {
-    patch.apiSecretEnc = await encryptOptionalSecret(env, b.api_secret);
+    patch.apiSecretEnc = (await encryptOptionalSecret(env, b.api_secret)) ?? '';
   }
   if (b.clear_webhook_secret) patch.webhookSecretEnc = '';
   else if (typeof b.webhook_secret === 'string' && b.webhook_secret.trim()) {
-    patch.webhookSecretEnc = await encryptOptionalSecret(env, b.webhook_secret);
+    patch.webhookSecretEnc = (await encryptOptionalSecret(env, b.webhook_secret)) ?? '';
   }
   if (b.clear_proxy_relay_token) patch.proxyRelayTokenEnc = '';
   else if (typeof b.proxy_relay_token === 'string' && b.proxy_relay_token.trim()) {
-    patch.proxyRelayTokenEnc = await encryptOptionalSecret(env, b.proxy_relay_token);
+    patch.proxyRelayTokenEnc = (await encryptOptionalSecret(env, b.proxy_relay_token)) ?? '';
   }
 
-  await updateUpstreamSourceRepo(createDb(env.DB), id, patch);
+  await updateUpstreamSourceRepo(createDb(env.DB), id, patch, jsonPatch);
   return { ok: true };
 }
 
@@ -269,28 +263,46 @@ export async function mutateUpstreamItem(
     const source = await findUpstreamSourceById(db, item.sourceId);
     if (!source) throw Errors.notFound('关联上游源不存在');
 
+    // 未绑定本地商品前，先用 CAS 原子占位防并发采集创建重复商品
+    let lockedForCreate = false;
+    if (!item.localProductId) {
+      lockedForCreate = await claimUpstreamItemForCollectCasRepo(db, item.id);
+      if (!lockedForCreate) {
+        throw Errors.conflict('该上游商品正在采集中或已完成采集，请勿重复操作');
+      }
+    }
+
     const alerts: string[] = [];
-    const applied = await applyUpstreamItemToLocalProduct(
-      env,
-      source,
-      {
-        id: item.id,
-        upstream_item_id: item.upstreamItemId,
-        raw_title: item.rawTitle,
-        raw_price: item.rawPrice,
-        raw_stock: item.rawStock,
-        raw_status: item.rawStatus,
-        raw_specs_json: item.rawSpecsJson,
-        raw_description: item.rawDescription,
-        local_product_id: item.localProductId,
-        target_category_id: nextCatId,
-        lock_local_price: nextLockPrice,
-        lock_local_content: nextLockContent,
-      },
-      alerts,
-      { manualCollect: true, fulfillmentMode: body.fulfillment_mode }
-    );
-    return { ok: true, status: 'collected', local_product_id: applied.productId, alerts };
+    try {
+      const applied = await applyUpstreamItemToLocalProduct(
+        env,
+        source,
+        {
+          id: item.id,
+          upstream_item_id: item.upstreamItemId,
+          raw_title: item.rawTitle,
+          raw_price: item.rawPrice,
+          raw_stock: item.rawStock,
+          raw_status: item.rawStatus,
+          raw_specs_json: item.rawSpecsJson,
+          raw_description: item.rawDescription,
+          local_product_id: item.localProductId,
+          target_category_id: nextCatId,
+          lock_local_price: nextLockPrice,
+          lock_local_content: nextLockContent,
+        },
+        alerts,
+        { manualCollect: true, fulfillmentMode: body.fulfillment_mode }
+      );
+      return { ok: true, status: 'collected', local_product_id: applied.productId, alerts };
+    } catch (err) {
+      if (lockedForCreate) {
+        await updateUpstreamItemRepo(db, item.id, { collectStatus: item.collectStatus }).catch(
+          () => undefined
+        );
+      }
+      throw err;
+    }
   }
 
   return { ok: true };

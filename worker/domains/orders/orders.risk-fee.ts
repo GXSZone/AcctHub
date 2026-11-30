@@ -1,7 +1,7 @@
 import { roundCurrency } from '@shared/domain/money';
 import { computePaymentFee, parsePaymentFeeRatePct } from '@shared/domain/payment-plugin-settings';
-import { and, eq } from 'drizzle-orm';
-import { type ProductRow, paymentPlugins, tenantPaymentPlugins } from '../../db/schema/index';
+import type { SQL } from 'drizzle-orm';
+import type { ProductRow } from '../../db/schema/index';
 import type { AuthUser } from '../../db/types';
 import type { Env } from '../../env';
 import type { AppDatabase } from '../../infra/db';
@@ -10,6 +10,7 @@ import { isAsyncPaymentProvider } from '../payment/payment.gateway';
 import { updateOrderFulfillmentResult } from '../payment/payment.order.repo';
 import type { PaymentFulfillLease } from '../payment/payment.repo';
 import { evaluatePreFulfillmentRisk } from '../risk/risk.service';
+import { finalizeProcessingOrderCas, findPaymentPluginConfigJsonRepo } from './orders.repo';
 
 /** 提取买家真实 IP（兼容 Cloudflare 边缘与反向代理头部） */
 export function extractClientIp(req: Request): string {
@@ -59,27 +60,7 @@ export async function resolveChannelPaymentFee(
   if (base <= 0 || !isAsyncPaymentProvider(paymentMethod)) {
     return { feeRatePct: 0, feeAmount: 0, gatewayPayAmount: base };
   }
-  let configJson: string | null = null;
-  if (paymentOwnerAgentId > 0) {
-    const rows = await db
-      .select({ configJson: tenantPaymentPlugins.configJson })
-      .from(tenantPaymentPlugins)
-      .where(
-        and(
-          eq(tenantPaymentPlugins.ownerAgentId, paymentOwnerAgentId),
-          eq(tenantPaymentPlugins.pluginId, paymentMethod)
-        )
-      )
-      .limit(1);
-    configJson = rows[0]?.configJson ?? null;
-  } else {
-    const rows = await db
-      .select({ configJson: paymentPlugins.configJson })
-      .from(paymentPlugins)
-      .where(eq(paymentPlugins.id, paymentMethod))
-      .limit(1);
-    configJson = rows[0]?.configJson ?? null;
-  }
+  const configJson = await findPaymentPluginConfigJsonRepo(db, paymentMethod, paymentOwnerAgentId);
 
   const feeRatePct = parsePaymentFeeRatePct(configJson);
   const feeAmount = computePaymentFee(base, feeRatePct);
@@ -89,8 +70,6 @@ export async function resolveChannelPaymentFee(
     gatewayPayAmount: roundCurrency(base + feeAmount),
   };
 }
-
-import { finalizeProcessingOrderCas } from './orders.repo';
 
 /** 即时支付订单履约前 5 维风控闸：Bug/0元购回滚拒单，高频/大额/暂停发卡转 risk_review 并返回待审态 */
 export async function evaluateAndHoldInstantOrderRisk(
@@ -105,7 +84,8 @@ export async function evaluateAndHoldInstantOrderRisk(
     quantity: number;
     unitCost: number | null;
     usesUpstream: boolean;
-    guard?: import('drizzle-orm').SQL;
+    isFlashSaleActive?: boolean;
+    guard?: SQL;
     rollbackOnBlock: () => Promise<void>;
   }
 ): Promise<{ held: false } | { held: true; reason: string }> {
@@ -124,12 +104,22 @@ export async function evaluateAndHoldInstantOrderRisk(
     await params.rollbackOnBlock();
     throw Errors.forbidden(verdict.reason);
   }
-  await finalizeProcessingOrderCas(
+  const casOptions =
+    params.guard || params.isFlashSaleActive
+      ? {
+          ...(params.guard ? { guard: params.guard, clearStock: true } : {}),
+          ...(params.isFlashSaleActive ? { riskFlashSaleQty: params.quantity } : {}),
+        }
+      : undefined;
+  const casRes = await finalizeProcessingOrderCas(
     db,
     params.orderNo,
     { status: 'risk_review', riskFlag: verdict.code, riskNote: verdict.reason, deliveredPayload: '' },
-    params.guard ? { guard: params.guard, clearStock: true } : undefined
+    casOptions
   );
+  if (!casRes.updated && casRes.current?.status !== 'risk_review') {
+    throw Errors.conflict('订单状态已变更，请重新查询订单');
+  }
   return { held: true, reason: verdict.reason };
 }
 

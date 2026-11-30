@@ -283,4 +283,53 @@ describe('B4 垂直领域集成测试：Account / Wallet / CDK / Tickets / TOTP 
     expect(summary.headers.get('Cache-Control')).toBe('no-store');
     expect(summary.data.totp_count).toBe(1);
   });
+
+  it('4. 沙盒直充原子写账、批量 TOTP 导入与关闭不存在工单返回 404', async () => {
+    // 1) 沙盒直充同步写入钱包余额与流水
+    const sandboxRec = await ctx.jsonRequest<{ ok: boolean; ref_no: string; added: number; balance: number }>(
+      '/api/account/recharge',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ amount: 66.5, payment_method: 'epay' }),
+      }
+    );
+    expect(sandboxRec.status).toBe(200);
+    expect(sandboxRec.data).toMatchObject({ ok: true, added: 66.5, balance: 116.5 });
+
+    const txRes = await ctx.jsonRequest<{
+      balance: number;
+      transactions: Array<{ ref_no: string; type: string; amount: number }>;
+    }>('/api/account/transactions?type=recharge', { headers: { Authorization: `Bearer ${tokenA}` } });
+    expect(
+      txRes.data.transactions.some(
+        (t) => t.ref_no === sandboxRec.data.ref_no && t.type === 'recharge' && t.amount === 66.5
+      )
+    ).toBe(true);
+
+    // 2) 批量 TOTP 导入（过滤无效项、批量插入有效项）
+    const batchTotp = await ctx.jsonRequest<{ ok: boolean; imported: number }>(
+      '/api/account/totp-vault/batch',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({
+          items: [
+            { issuer: 'GitHub', account_name: 'a@gh.com', secret: 'JBSWY3DPEHPK3PXP' },
+            { issuer: '无效', account_name: 'bad', secret: '123' },
+            { issuer: 'Cloudflare', account_name: 'a@cf.com', secret: 'NB2HI4DTHIXS653XO4' },
+          ],
+        }),
+      }
+    );
+    expect(batchTotp.status).toBe(200);
+    expect(batchTotp.data.imported).toBe(2);
+
+    // 3) 关闭不存在的工单返回 404
+    const closeMissing = await ctx.jsonRequest('/api/account/tickets/999999/close', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(closeMissing.status).toBe(404);
+  });
 });

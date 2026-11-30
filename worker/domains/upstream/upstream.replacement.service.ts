@@ -1,6 +1,4 @@
-import { eq } from 'drizzle-orm';
-import { paymentIntents, upstreamOrders } from '../../db/schema/index';
-import type { OrderRow } from '../../db/schema/orders';
+import type { OrderRow, UpstreamOrderDbRow } from '../../db/schema/index';
 import type { Env } from '../../env';
 import {
   readDeliveryPayload,
@@ -17,13 +15,16 @@ import { hasCompleteUpstreamUnits, placeUpstreamOrder } from './upstream.order.a
 import { updateUpstreamOrderRepo } from './upstream.orders.repo';
 import { findSupportTicketByIdRepo, resolveOrderBrandNameRepo } from './upstream.recovery.repo';
 import {
+  claimReplacementOrderRepo,
   completeReplacementRepo,
+  findReplacementByTicketIdRepo,
+  hasPaidOrderPaymentIntentRepo,
   orphanReplacementRepo,
   rememberReplacementMailStatusRepo,
   retryReplacementMailRepo,
 } from './upstream.replacement.repo';
 
-type Purchase = typeof upstreamOrders.$inferSelect;
+type Purchase = UpstreamOrderDbRow;
 type SupportTicket = NonNullable<Awaited<ReturnType<typeof findSupportTicketByIdRepo>>>;
 
 function isOriginalDelivery(order: OrderRow | null, ticket: SupportTicket): order is OrderRow {
@@ -42,17 +43,11 @@ function isOriginalDelivery(order: OrderRow | null, ticket: SupportTicket): orde
 async function hasConfirmedPayment(db: ReturnType<typeof createDb>, order: OrderRow): Promise<boolean> {
   // 余额结账只有扣款完成后才能写入 delivered，在线支付另有付款流水。
   if (order.paymentMethod === 'balance') return true;
-  const [payment] = await db.select().from(paymentIntents).where(eq(paymentIntents.bizRef, order.orderNo));
-  return payment?.bizType === 'order' && payment.status === 'paid';
+  return hasPaidOrderPaymentIntentRepo(db, order.orderNo);
 }
 
 async function getReplacement(env: Env, ticketId: number) {
-  const [row] = await createDb(env.DB)
-    .select()
-    .from(upstreamOrders)
-    .where(eq(upstreamOrders.replacementTicketId, ticketId))
-    .limit(1);
-  return row;
+  return findReplacementByTicketIdRepo(createDb(env.DB), ticketId);
 }
 
 export async function getCompletedReplacementMailStatus(env: Env, ticketId: number) {
@@ -192,28 +187,24 @@ export async function procureAfterSaleReplacementForTicket(
   if (!candidate) throw new Error('原规格暂时没有可换新的货源');
   const operationNo = `${order.orderNo}-RP-${ticket.id}`;
   const assetCost = Number((candidate.cached_cost * quantity).toFixed(2));
-  const [row] = await db
-    .insert(upstreamOrders)
-    .values({
-      localOrderNo: operationNo,
-      idempotencyOutTradeNo: operationNo,
-      sourceId: candidate.source_id,
-      sourceName: candidate.source.name,
-      bindingId: candidate.binding_id,
-      productId: order.productId,
-      specId: order.specId,
-      upstreamItemId: candidate.upstream_item_id,
-      upstreamSpecId: candidate.upstream_spec_id,
-      quantity,
-      upstreamCost: assetCost,
-      purpose: 'after_sale_replace',
-      status: 'pending',
-      replacementTicketId: ticket.id,
-      replacementOrderNo: order.orderNo,
-      replacementNote: params.note?.trim().slice(0, 3000) || null,
-    })
-    .onConflictDoNothing()
-    .returning();
+  const row = await claimReplacementOrderRepo(db, {
+    localOrderNo: operationNo,
+    idempotencyOutTradeNo: operationNo,
+    sourceId: candidate.source_id,
+    sourceName: candidate.source.name,
+    bindingId: candidate.binding_id,
+    productId: order.productId,
+    specId: order.specId,
+    upstreamItemId: candidate.upstream_item_id,
+    upstreamSpecId: candidate.upstream_spec_id,
+    quantity,
+    upstreamCost: assetCost,
+    purpose: 'after_sale_replace',
+    status: 'pending',
+    replacementTicketId: ticket.id,
+    replacementOrderNo: order.orderNo,
+    replacementNote: params.note?.trim().slice(0, 3000) || null,
+  });
   if (!row) {
     const accepted = await getReplacement(env, ticket.id);
     if (!accepted) throw new Error('换新采购锁定失败，请核对原工单');

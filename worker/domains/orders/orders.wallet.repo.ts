@@ -3,6 +3,7 @@ import {
   coupons,
   orders,
   productCards,
+  products,
   promoTransactions,
   upstreamOrders,
   walletEvents,
@@ -21,6 +22,10 @@ import {
 export const orderDebitKey = (orderNo: string) => walletEventKey('balance-order-debit', orderNo);
 const orderAbortKey = (orderNo: string) => walletEventKey('order-abort-request', orderNo);
 export const balanceOrderCouponKey = (orderNo: string) => walletEventKey('balance-order-coupon', orderNo);
+export const directOrderCouponKey = (orderNo: string) => walletEventKey('direct-order-coupon', orderNo);
+const balanceOrderFlashSaleKey = (orderNo: string) => walletEventKey('balance-order-flash-sale', orderNo);
+export const balanceOrderRiskFlashSaleKey = (orderNo: string) =>
+  walletEventKey('balance-order-risk-flash-sale', orderNo);
 export const balanceOrderExpired = sql`${walletEvents.createdAt} <= datetime('now', '-10 minutes')`;
 
 const processingOrder = (orderNo: string) =>
@@ -139,14 +144,21 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
   if (!requested) return false;
   const active = processingOrder(orderNo);
   const order = await db
-    .select({ userId: orders.userId, promoUsedAmount: orders.promoUsedAmount })
+    .select({
+      userId: orders.userId,
+      productId: orders.productId,
+      promoUsedAmount: orders.promoUsedAmount,
+    })
     .from(orders)
     .where(active)
     .get();
   if (!order?.userId) return false;
   const userId = order.userId;
   const debit = await readWalletEvent(db, orderDebitKey(orderNo));
-  const coupon = await readWalletEvent(db, balanceOrderCouponKey(orderNo));
+  const balCoupon = await readWalletEvent(db, balanceOrderCouponKey(orderNo));
+  const dirCoupon = balCoupon ? undefined : await readWalletEvent(db, directOrderCouponKey(orderNo));
+  const coupon = balCoupon ?? dirCoupon;
+  const flashSale = await readWalletEvent(db, balanceOrderFlashSaleKey(orderNo));
   const cash = -(debit?.amount ?? 0);
   const promo = await db
     .select({
@@ -199,6 +211,20 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
             },
           ]
         : []),
+      ...(flashSale && flashSale.amount > 0
+        ? [
+            {
+              statement: db
+                .update(products)
+                .set({ flashSaleSold: sql`max(0, ${products.flashSaleSold} - ${flashSale.amount})` })
+                .where(and(eq(products.id, order.productId), owned)),
+              optional: true as const,
+            },
+            db
+              .delete(walletEvents)
+              .where(and(eq(walletEvents.eventKey, balanceOrderFlashSaleKey(orderNo)), owned)),
+          ]
+        : []),
       db.update(orders).set({ status: 'refunded' }).where(and(active, owned)),
       {
         statement: db
@@ -208,13 +234,25 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
         optional: true,
       },
       db.delete(walletEvents).where(and(eq(walletEvents.eventKey, orderAbortKey(orderNo)), owned)),
-      ...(coupon
+      {
+        statement: db
+          .delete(walletEvents)
+          .where(and(eq(walletEvents.eventKey, balanceOrderRiskFlashSaleKey(orderNo)), owned)),
+        optional: true,
+      },
+      ...(balCoupon
         ? [
             db
               .delete(walletEvents)
               .where(and(eq(walletEvents.eventKey, balanceOrderCouponKey(orderNo)), owned)),
           ]
-        : []),
+        : dirCoupon
+          ? [
+              db
+                .delete(walletEvents)
+                .where(and(eq(walletEvents.eventKey, directOrderCouponKey(orderNo)), owned)),
+            ]
+          : []),
     ]
   );
   return result.amount !== null;

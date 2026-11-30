@@ -7,6 +7,9 @@ import type { WalletTxType } from './wallet.repo';
 
 type Statement = BatchItem<'sqlite'>;
 
+/** 不透明事务守卫条件别名，避免上层 Service 直接依赖 drizzle-orm SQL 类型。 */
+export type WalletGuard = SQL;
+
 /** 资金事件唯一键以业务事实和用途组合，同一笔业务的不同用途使用不同键。 */
 export function walletEventKey(kind: string, ...parts: (string | number)[]): string {
   return JSON.stringify([kind, ...parts]);

@@ -10,6 +10,18 @@ import {
   walletEventKey,
   walletPosting,
 } from '../account/wallet-event.repo';
+import {
+  buildReceivableOffsetSteps,
+  buildReceivableOffsetWhenGuards,
+  buildReceivableSnapshotSignature,
+  hasReceivableSnapshotChanged,
+  listOpenCommissionReceivablesByAgentIds,
+  type OpenCommissionReceivable,
+  type PlannedReceivableOffset,
+  planReceivableOffsets,
+  RECEIVABLE_OFFSET_MAX_ATTEMPTS,
+  type ReceivableSnapshotSignature,
+} from '../refund/recovery-offset.repo';
 import type { AgentUpgradePlan } from './upgrade-plan.service';
 
 /** 代理升级付款、累计金额与收款记录属于同一个资金事件。在线支付以原支付单号为键。 */
@@ -57,77 +69,124 @@ export async function postAgentUpgradePayment(
   const activeParent = parent
     ? and(eq(agents.id, parent.id), eq(agents.userId, parent.userId), eq(agents.status, 'active'))
     : undefined;
-  return commitWalletEvent(
-    db,
-    {
-      eventKey: walletEventKey('agent-upgrade-payment', refNo),
-      amount,
-      when: and(
-        guard,
-        accountCanPost(db, userId, fromBalance ? -amount : amount),
-        exists(db.select({ id: users.id }).from(users).where(payer)),
-        sameAgent ? exists(db.select({ id: agents.id }).from(agents).where(sameAgent)) : notExists(myAgent),
-        activeParent ? exists(db.select({ id: agents.id }).from(agents).where(activeParent)) : undefined,
-        settlement ? accountCanPost(db, settlement.parent.userId, settlement.parentIncome) : undefined
-      ),
-    },
-    (owned) => [
-      ...(fromBalance
-        ? walletPosting(db, owned, {
-            userId,
-            amount: -amount,
-            type: 'agent_upgrade',
-            refNo,
-            note: `余额开通或升级代理等级「${tierName}」`,
-          })
-        : []),
-      db
-        .update(users)
-        .set({
-          totalRecharged: plan.nextTotalRecharged,
-          ...(newAgent && user.role === 'user' ? { role: 'agent' } : {}),
-        })
-        .where(and(payer, owned)),
-      db.insert(rechargeRecords).select(sql`
-      select null, ${userId}, ${amount}, ${paymentMethod}, ${tierName}, datetime('now') where ${owned}
-    `),
-      ...(newAgent && tier
-        ? [
-            db.insert(agents).select(sql`
-        select ${insertColumns(agents, { ...newAgent, tierId: tier.id })} where ${owned}
-      `),
-            ...(tier.discount_rate <= 0.94
-              ? [starterDownlineTier(db, owned, userId, tier.discount_rate)]
-              : []),
-          ]
-        : []),
-      ...(agent && changeTier && tier
-        ? [db.update(agents).set({ tierId: tier.id }).where(and(sameAgent, owned))]
-        : []),
-      ...(settlement && settlement.parentIncome > 0
-        ? [
-            ...walletPosting(db, owned, {
-              userId: settlement.parent.userId,
-              amount: settlement.parentIncome,
-              type: 'commission',
+
+  let prevSnapshot: ReceivableSnapshotSignature | null = null;
+  let prevPlannedItems: PlannedReceivableOffset[] = [];
+
+  for (let attempt = 0; attempt < RECEIVABLE_OFFSET_MAX_ATTEMPTS; attempt++) {
+    const receivablesMap =
+      settlement && settlement.parentIncome > 0
+        ? await listOpenCommissionReceivablesByAgentIds(db, [settlement.parent.id])
+        : new Map<number, OpenCommissionReceivable[]>();
+    if (
+      prevSnapshot &&
+      settlement &&
+      !hasReceivableSnapshotChanged(prevSnapshot, receivablesMap, [
+        { agentId: settlement.parent.id, items: prevPlannedItems },
+      ])
+    ) {
+      break;
+    }
+    const currentSnapshot = buildReceivableSnapshotSignature(receivablesMap);
+    const parentOffsets =
+      settlement && settlement.parentIncome > 0
+        ? planReceivableOffsets(receivablesMap.get(settlement.parent.id) ?? [], settlement.parentIncome).items
+        : [];
+    const offsetGuards =
+      settlement && parentOffsets.length > 0
+        ? buildReceivableOffsetWhenGuards(db, settlement.parent.id, parentOffsets)
+        : [];
+
+    const result = await commitWalletEvent(
+      db,
+      {
+        eventKey: walletEventKey('agent-upgrade-payment', refNo),
+        amount,
+        when: and(
+          guard,
+          accountCanPost(db, userId, fromBalance ? -amount : amount),
+          exists(db.select({ id: users.id }).from(users).where(payer)),
+          sameAgent ? exists(db.select({ id: agents.id }).from(agents).where(sameAgent)) : notExists(myAgent),
+          activeParent ? exists(db.select({ id: agents.id }).from(agents).where(activeParent)) : undefined,
+          settlement ? accountCanPost(db, settlement.parent.userId, settlement.parentIncome) : undefined,
+          ...offsetGuards
+        ),
+      },
+      (owned) => [
+        ...(fromBalance
+          ? walletPosting(db, owned, {
+              userId,
+              amount: -amount,
+              type: 'agent_upgrade',
               refNo,
-              note: `直属下级分站开通或升级「${tierName}」开户费入账`,
-            }),
-            db
-              .update(agents)
-              .set({
-                totalCommission: sql`round(${agents.totalCommission} + ${settlement.parentIncome}, 2)`,
-              })
-              .where(and(activeParent, owned)),
-            db.insert(commissionLedger).select(sql`
-        select null, ${refNo}, ${settlement.parent.id}, (${myAgent}), 1, 'tier_upgrade_fee', ${settlement.parentIncome},
-        ${`直属下级开通或升级「${tierName}」，平台抽成 ${settlement.platformFeePct}%`}, datetime('now') where ${owned}
+              note: `余额开通或升级代理等级「${tierName}」`,
+            })
+          : []),
+        db
+          .update(users)
+          .set({
+            totalRecharged: plan.nextTotalRecharged,
+            ...(newAgent && user.role === 'user' ? { role: 'agent' } : {}),
+          })
+          .where(and(payer, owned)),
+        db.insert(rechargeRecords).select(sql`
+        select null, ${userId}, ${amount}, ${paymentMethod}, ${tierName}, datetime('now') where ${owned}
       `),
-          ]
-        : []),
-      ...(input.finish ? [input.finish(owned)] : []),
-    ]
-  );
+        ...(newAgent && tier
+          ? [
+              db.insert(agents).select(sql`
+          select ${insertColumns(agents, { ...newAgent, tierId: tier.id })} where ${owned}
+        `),
+              ...(tier.discount_rate <= 0.94
+                ? [starterDownlineTier(db, owned, userId, tier.discount_rate)]
+                : []),
+            ]
+          : []),
+        ...(agent && changeTier && tier
+          ? [db.update(agents).set({ tierId: tier.id }).where(and(sameAgent, owned))]
+          : []),
+        ...(settlement && settlement.parentIncome > 0
+          ? [
+              ...walletPosting(db, owned, {
+                userId: settlement.parent.userId,
+                amount: settlement.parentIncome,
+                type: 'commission',
+                refNo,
+                note: `直属下级分站开通或升级「${tierName}」开户费入账`,
+              }),
+              db
+                .update(agents)
+                .set({
+                  totalCommission: sql`round(${agents.totalCommission} + ${settlement.parentIncome}, 2)`,
+                })
+                .where(and(activeParent, owned)),
+              db.insert(commissionLedger).select(sql`
+          select null, ${refNo}, ${settlement.parent.id}, (${myAgent}), 1, 'tier_upgrade_fee', ${settlement.parentIncome},
+          ${`直属下级开通或升级「${tierName}」，平台抽成 ${settlement.platformFeePct}%`}, datetime('now') where ${owned}
+        `),
+              ...(parentOffsets.length > 0
+                ? buildReceivableOffsetSteps(db, owned, {
+                    agentId: settlement.parent.id,
+                    userId: settlement.parent.userId,
+                    sourceRefNo: refNo,
+                    offsets: parentOffsets,
+                    walletMode: 'commission_earn',
+                  })
+                : []),
+            ]
+          : []),
+        ...(input.finish ? [input.finish(owned)] : []),
+      ]
+    );
+
+    if (result.applied || result.amount !== null || offsetGuards.length === 0) {
+      return result;
+    }
+    prevSnapshot = currentSnapshot;
+    prevPlannedItems = parentOffsets;
+  }
+
+  return { applied: false, amount: null };
 }
 
 function starterDownlineTier(db: AppDatabase, owned: SQL, userId: number, currentDiscount: number) {

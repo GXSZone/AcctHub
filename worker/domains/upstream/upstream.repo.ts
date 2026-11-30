@@ -1,5 +1,6 @@
-import { and, asc, desc, eq, inArray, isNotNull, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
 import {
+  agentTiers,
   orders,
   products,
   productUpstreamBindings,
@@ -148,13 +149,40 @@ export async function createUpstreamSourceRepo(db: AppDatabase, values: typeof u
   return existing;
 }
 
+export interface UpstreamSourceJsonPatch {
+  field_mapping?: unknown;
+  filter_rules?: unknown;
+  pricing_rules?: unknown;
+  order_template?: unknown;
+  response_mapping?: unknown;
+}
+
 export async function updateUpstreamSourceRepo(
   db: AppDatabase,
   id: number,
-  patch: { [K in keyof typeof upstreamSources.$inferInsert]?: (typeof upstreamSources.$inferInsert)[K] | SQL }
+  patch: {
+    [K in keyof typeof upstreamSources.$inferInsert]?: (typeof upstreamSources.$inferInsert)[K] | SQL;
+  },
+  jsonPatch?: UpstreamSourceJsonPatch
 ): Promise<void> {
-  if (Object.keys(patch).length === 0) return;
-  await db.update(upstreamSources).set(patch).where(eq(upstreamSources.id, id));
+  const nextPatch = { ...patch };
+  if (jsonPatch?.field_mapping) {
+    nextPatch.fieldMappingJson = sql`json_patch(${upstreamSources.fieldMappingJson}, ${JSON.stringify(jsonPatch.field_mapping)})`;
+  }
+  if (jsonPatch?.filter_rules) {
+    nextPatch.filterRulesJson = sql`json_patch(${upstreamSources.filterRulesJson}, ${JSON.stringify(jsonPatch.filter_rules)})`;
+  }
+  if (jsonPatch?.pricing_rules) {
+    nextPatch.pricingRulesJson = sql`json_patch(${upstreamSources.pricingRulesJson}, ${JSON.stringify(jsonPatch.pricing_rules)})`;
+  }
+  if (jsonPatch?.order_template) {
+    nextPatch.orderTemplateJson = sql`json_patch(${upstreamSources.orderTemplateJson}, ${JSON.stringify(jsonPatch.order_template)})`;
+  }
+  if (jsonPatch?.response_mapping) {
+    nextPatch.responseMappingJson = sql`json_patch(${upstreamSources.responseMappingJson}, ${JSON.stringify(jsonPatch.response_mapping)})`;
+  }
+  if (Object.keys(nextPatch).length === 0) return;
+  await db.update(upstreamSources).set(nextPatch).where(eq(upstreamSources.id, id));
 }
 
 /** 级联删除上游源：先终止孤儿待查采购单防阻塞 Cron 队头，再解除关联并清理缓存与路由绑定 */
@@ -329,4 +357,53 @@ export async function listCollectedUpstreamItemsRepo(db: AppDatabase, sourceId: 
         isNotNull(upstreamItems.localProductId)
       )
     );
+}
+
+/** CAS 原子占位待采集上游商品，防止并发点击采集创建重复本地商品 */
+export async function claimUpstreamItemForCollectCasRepo(db: AppDatabase, itemId: number): Promise<boolean> {
+  const claimed = await db
+    .update(upstreamItems)
+    .set({ collectStatus: 'collecting' })
+    .where(
+      and(
+        eq(upstreamItems.id, itemId),
+        isNull(upstreamItems.localProductId),
+        inArray(upstreamItems.collectStatus, ['pending', 'ignored'])
+      )
+    )
+    .returning({ id: upstreamItems.id });
+  return claimed.length === 1;
+}
+
+/** 原子条件扣减沙盒上游预存余额，防止高并发下超扣 */
+export async function debitSandboxSourceBalanceAtomicRepo(
+  db: AppDatabase,
+  sourceId: number,
+  totalCost: number
+): Promise<boolean> {
+  const deducted = await db
+    .update(upstreamSources)
+    .set({
+      cachedBalance: sql`round(COALESCE(${upstreamSources.cachedBalance}, 0) - ${totalCost}, 2)`,
+      balanceUpdatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        eq(upstreamSources.id, sourceId),
+        sql`COALESCE(${upstreamSources.cachedBalance}, 0) >= ${totalCost}`
+      )
+    )
+    .returning({ id: upstreamSources.id });
+  return deducted.length === 1;
+}
+
+/** 查询平台最低代理拿货折率（用于上游采集价格防亏底线校验） */
+export async function findLowestPlatformAgentTierRepo(db: AppDatabase) {
+  const rows = await db
+    .select({ name: agentTiers.name, discountRate: agentTiers.discountRate })
+    .from(agentTiers)
+    .where(eq(agentTiers.ownerAgentId, 0))
+    .orderBy(asc(agentTiers.discountRate), desc(agentTiers.levelRank))
+    .limit(1);
+  return rows[0] ?? null;
 }

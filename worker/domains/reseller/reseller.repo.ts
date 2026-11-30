@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, or, sql } from 'drizzle-orm';
 import { agents, agentTiers, orders, productCards, products, users } from '../../db/schema/index';
 import { sha256Hex } from '../../infra/crypto';
 import type { AppDatabase } from '../../infra/db';
@@ -19,17 +19,16 @@ export interface ActiveResellerAgent {
   tierDiscountRate: number;
 }
 
-/** 按 API Key 的 SHA-256 哈希查询活跃 B2B 代理，并应用上级拿货折扣底线 */
+/** 按 API Key 的 SHA-256 哈希单次查询活跃 B2B 代理，并应用上级拿货折扣底线 */
 export async function findActiveResellerByApiKey(
   db: AppDatabase,
   apiKey: string
 ): Promise<ActiveResellerAgent | null> {
   const keyHash = await sha256Hex(apiKey);
-  const rows = await db
+  const [row] = await db
     .select({
       id: agents.id,
       userId: agents.userId,
-      parentAgentId: agents.parentAgentId,
       slug: agents.slug,
       brandName: agents.brandName,
       apiIpWhitelist: agents.apiIpWhitelist,
@@ -41,6 +40,12 @@ export async function findActiveResellerByApiKey(
       tierCode: agentTiers.code,
       levelRank: agentTiers.levelRank,
       rawDiscountRate: agentTiers.discountRate,
+      parentDiscountRate: sql<number | null>`(
+        SELECT pt.discount_rate FROM agents pa
+        LEFT JOIN agent_tiers pt ON pt.id = pa.tier_id
+        WHERE pa.id = ${agents.parentAgentId}
+        LIMIT 1
+      )`,
     })
     .from(agents)
     .innerJoin(users, eq(users.id, agents.userId))
@@ -48,20 +53,9 @@ export async function findActiveResellerByApiKey(
     .where(and(eq(agents.apiKeyHash, keyHash), eq(agents.status, 'active'), eq(users.status, 'active')))
     .limit(1);
 
-  const row = rows[0];
   if (!row) return null;
 
-  let parentRate = 0;
-  if (row.parentAgentId) {
-    const parentRows = await db
-      .select({ discountRate: agentTiers.discountRate })
-      .from(agents)
-      .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
-      .where(eq(agents.id, row.parentAgentId))
-      .limit(1);
-    parentRate = Number(parentRows[0]?.discountRate ?? 0);
-  }
-
+  const parentRate = Number(row.parentDiscountRate ?? 0);
   const selfRate = Number(row.rawDiscountRate ?? 0.9);
   const tierDiscountRate = parentRate > 0 ? Math.max(selfRate, parentRate) : selfRate;
 
@@ -82,7 +76,7 @@ export async function findActiveResellerByApiKey(
   };
 }
 
-/** 批量加载在售商品及本地可用卡密按 (product_id, spec_id) 分组库存 */
+/** 批量加载主站开放批采的在售商品及主站可用卡密库存（严格排除分站私有商品、隐藏、口令、套餐与 api_key 商品） */
 export async function loadResellerCatalogRaw(db: AppDatabase) {
   const [productRows, cardAggRows] = await Promise.all([
     db
@@ -99,7 +93,16 @@ export async function loadResellerCatalogRaw(db: AppDatabase) {
         specsJson: products.specsJson,
       })
       .from(products)
-      .where(eq(products.isActive, 1))
+      .where(
+        and(
+          eq(products.isActive, 1),
+          eq(products.ownerAgentId, 0),
+          ne(products.deliveryType, 'api_key'),
+          eq(products.isHidden, 0),
+          eq(products.accessPassword, ''),
+          or(eq(products.bundleItemsJson, '[]'), eq(products.bundleItemsJson, ''))
+        )
+      )
       .orderBy(asc(products.id)),
     db
       .select({
@@ -108,7 +111,7 @@ export async function loadResellerCatalogRaw(db: AppDatabase) {
         c: sql<number>`count(*)`,
       })
       .from(productCards)
-      .where(eq(productCards.status, 'available'))
+      .where(and(eq(productCards.status, 'available'), eq(productCards.ownerAgentId, 0)))
       .groupBy(productCards.productId, productCards.specId),
   ]);
 

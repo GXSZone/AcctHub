@@ -171,6 +171,7 @@ export async function applyUpstreamItemToLocalProduct(
   let nextBasePrice = existing.basePrice;
   let circuitReason = '';
 
+  const existingSpecs = safeParseJson<ProductSpec[]>(existing.specsJson || '[]', []);
   const prevCost = Number(existing.upstreamCost ?? existing.costPrice ?? 0);
   if (
     prevCost > 0 &&
@@ -179,9 +180,21 @@ export async function applyUpstreamItemToLocalProduct(
   ) {
     circuitReason = `涨价熔断：上游成本从 ¥${prevCost} 暴涨至 ¥${upRow.raw_price}（超 ${spikeThreshold}%）`;
     alerts.push(`涨价熔断预警：「${upRow.raw_title}」${circuitReason}，已熔断该路由`);
+  } else if (rawSpecs.length > 0 && spikeThreshold > 0) {
+    // 多规格场景逐一校验每个规格成本涨幅，防止单一规格暴涨绕过主价熔断
+    for (const rs of rawSpecs) {
+      const specId = `up_${rs.id.replace(/[^a-zA-Z0-9_-]/g, '') || 'std'}`;
+      const specCost = Number(rs.price || upRow.raw_price);
+      const prevSpec = existingSpecs.find((es) => es.id === specId);
+      const prevSpecCost = Number(prevSpec?.cost_price ?? 0);
+      if (prevSpecCost > 0 && ((specCost - prevSpecCost) / prevSpecCost) * 100 > spikeThreshold) {
+        circuitReason = `涨价熔断：规格「${prevSpec?.name || rs.name || specId}」成本从 ¥${prevSpecCost} 暴涨至 ¥${specCost}（超 ${spikeThreshold}%）`;
+        alerts.push(`涨价熔断预警：「${upRow.raw_title}」${circuitReason}，已熔断该路由`);
+        break;
+      }
+    }
   }
 
-  const existingSpecs = safeParseJson<ProductSpec[]>(existing.specsJson || '[]', []);
   let updatedSpecs: ProductSpec[] = [...existingSpecs];
 
   if (!circuitReason) {
@@ -230,6 +243,7 @@ export async function applyUpstreamItemToLocalProduct(
         const matchedLocal = updatedSpecs.find((s) => s.id === specId);
         if (matchedLocal && Number((matchedLocal.price * minDiscount).toFixed(2)) + 0.001 < specCost) {
           specCircuit = `防亏熔断：规格「${matchedLocal.name}」代理底价低于新成本 ¥${specCost}`;
+          alerts.push(`防亏熔断预警：「${upRow.raw_title}」${specCircuit}，已自动暂停该规格路由`);
         }
       }
       await upsertProductUpstreamBindingRepo(db, {
@@ -275,14 +289,21 @@ export async function applyUpstreamItemToLocalProduct(
     nextActive = 1;
   }
 
+  const nextCostPrice = circuitReason
+    ? (existing.costPrice ?? existing.upstreamCost ?? upRow.raw_price)
+    : upRow.raw_price;
+  const nextUpstreamCost = circuitReason
+    ? (existing.upstreamCost ?? existing.costPrice ?? upRow.raw_price)
+    : upRow.raw_price;
+
   await updateLocalProductFromUpstreamRepo(db, existing.id, {
     categoryId: targetCatId,
     basePrice: nextBasePrice,
-    costPrice: upRow.raw_price,
+    costPrice: nextCostPrice,
     specsJson: JSON.stringify(updatedSpecs),
     manualStock: isOutOfStock ? 0 : upRow.raw_stock,
     isActive: nextActive,
-    upstreamCost: upRow.raw_price,
+    upstreamCost: nextUpstreamCost,
     ...(upRow.lock_local_content === 0 ? { title: upRow.raw_title } : {}),
   });
 

@@ -1,8 +1,27 @@
 import type { AsyncPaymentProvider, PaymentBizType } from '@shared/constants/enums';
 import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
-import { type PaymentIntentDbRow, paymentIntents } from '../../db/schema/index';
+import {
+  type PaymentIntentDbRow,
+  paymentIntents,
+  paymentPlugins,
+  siteSettings,
+  tenantPaymentPlugins,
+} from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
-import { livePaymentIntentCondition } from './payment.provenance';
+import { parsePaymentPluginConfig } from '../../infra/payment-credential-storage';
+import { SIMULATED_TRADE_PREFIXES } from './payment.provenance';
+
+/** 在领取租约和扫描候选时排除历史模拟单，避免它们占满每批补偿名额。 */
+export function livePaymentIntentCondition() {
+  const { payloadJson, providerTradeNo } = paymentIntents;
+  return and(
+    sql`CASE WHEN json_valid(${payloadJson}) THEN json_type(${payloadJson}) = 'object'
+        AND COALESCE(json_type(${payloadJson}, '$.sandbox_simulated'), 'false') = 'false' ELSE 0 END`,
+    ...SIMULATED_TRADE_PREFIXES.map(
+      (prefix) => sql`substr(${providerTradeNo}, 1, ${prefix.length}) <> ${prefix}`
+    )
+  );
+}
 
 export {
   claimCouponUsageByCodeAtomic,
@@ -312,4 +331,63 @@ export async function listRecoverablePaidIntentsRepo(
     .orderBy(asc(paymentIntents.id))
     .limit(limit);
   return rows.map(mapPaymentIntentRow);
+}
+
+/** 批量读取实时汇率缓存键值 */
+export async function loadFxSettingsRepo(db: AppDatabase, keys: string[]) {
+  return db
+    .select({ key: siteSettings.key, value: siteSettings.value })
+    .from(siteSettings)
+    .where(inArray(siteSettings.key, keys));
+}
+
+/** 原子批处理写入实时汇率与更新时间戳（避免并发读到半截更新的旧时间戳配新汇率） */
+export async function saveFxSettingsBatchRepo(
+  db: AppDatabase,
+  entries: Array<[string, string]>
+): Promise<void> {
+  if (entries.length === 0) return;
+  const stmts = entries.map(([key, value]) =>
+    db
+      .insert(siteSettings)
+      .values({ key, value })
+      .onConflictDoUpdate({
+        target: siteSettings.key,
+        set: { value, updatedAt: sql`datetime('now')` },
+      })
+  );
+  const [first, ...rest] = stmts;
+  await db.batch([first, ...rest]);
+}
+
+/** 读取主站或分站已存储的支付插件开关与配置 */
+export async function loadStoredPaymentPluginConfigRepo(
+  db: AppDatabase,
+  pluginId: string,
+  ownerAgentId = 0
+): Promise<{ enabled: boolean; config: Record<string, unknown> }> {
+  if (ownerAgentId > 0) {
+    const tRows = await db
+      .select({ enabled: tenantPaymentPlugins.enabled, configJson: tenantPaymentPlugins.configJson })
+      .from(tenantPaymentPlugins)
+      .where(
+        and(eq(tenantPaymentPlugins.ownerAgentId, ownerAgentId), eq(tenantPaymentPlugins.pluginId, pluginId))
+      )
+      .limit(1);
+    const tRow = tRows[0];
+    return {
+      enabled: tRow?.enabled === 1,
+      config: tRow ? parsePaymentPluginConfig(tRow.configJson) : {},
+    };
+  }
+  const rows = await db
+    .select({ enabled: paymentPlugins.enabled, configJson: paymentPlugins.configJson })
+    .from(paymentPlugins)
+    .where(eq(paymentPlugins.id, pluginId))
+    .limit(1);
+  const row = rows[0];
+  return {
+    enabled: row?.enabled === 1,
+    config: row ? parsePaymentPluginConfig(row.configJson) : {},
+  };
 }

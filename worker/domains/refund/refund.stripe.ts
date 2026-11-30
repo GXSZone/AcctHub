@@ -1,5 +1,6 @@
 import type { OrderRefund } from '../../db/schema/index';
 import { type Env, isSandboxEnabled } from '../../env';
+import { isRedirectStatus } from '../../infra/http';
 import {
   isStripeLiveSecret,
   loadPaymentPluginConfig,
@@ -30,9 +31,10 @@ async function stripeRequest<T>(key: string, path: string, init?: RequestInit): 
       ...init,
       headers,
       signal: AbortSignal.timeout(8000),
-      redirect: 'error',
+      // Workers 运行时拒绝 redirect: 'error'，改用 manual 并显式拦截 3xx 重定向
+      redirect: 'manual',
     });
-    return response.ok ? ((await response.json()) as T) : null;
+    return response.ok && !isRedirectStatus(response.status) ? ((await response.json()) as T) : null;
   } catch {
     return null;
   }

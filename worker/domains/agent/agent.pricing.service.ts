@@ -1,7 +1,10 @@
-import type {
-  AgentBatchPricingInput,
-  AgentProductOverrideInput,
-  AgentSinglePricingInput,
+import {
+  type AgentBatchPricingInput,
+  type AgentProductOverrideInput,
+  type AgentSinglePricingInput,
+  applyPriceRounding,
+  roundCurrency,
+  subMoney,
 } from '@shared/index';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
@@ -16,6 +19,8 @@ import {
 } from '../storefront/storefront.repo';
 import type { ActiveAgentContext } from './agent.guard';
 import {
+  batchDeleteAgentProductPricesRepo,
+  batchUpsertAgentProductPricesRepo,
   deleteAgentProductPriceRepo,
   resetAgentProductContentOverrideRepo,
   upsertAgentProductOverrideRepo,
@@ -74,8 +79,8 @@ export async function getAgentPricingMatrix(env: Env, ctx: ActiveAgentContext) {
       original_risk_notice: p.riskNotice,
       specs: specList.map((s) => {
         const refPrice = Number(s.price);
-        const costPrice = Number((refPrice * discountRate).toFixed(2));
-        const defaultSell = Number((refPrice * (1 + markupPercent / 100)).toFixed(2));
+        const costPrice = roundCurrency(refPrice * discountRate);
+        const defaultSell = roundCurrency(refPrice * (1 + markupPercent / 100));
         const customPrice = customMap.get(`${p.id}:${s.id}`) ?? null;
         const effectiveSell = customPrice ?? defaultSell;
         return {
@@ -86,7 +91,7 @@ export async function getAgentPricingMatrix(env: Env, ctx: ActiveAgentContext) {
           default_sell_price: defaultSell,
           custom_price: customPrice,
           effective_sell_price: effectiveSell,
-          estimated_profit: Number((effectiveSell - costPrice).toFixed(2)),
+          estimated_profit: subMoney(effectiveSell, costPrice),
         };
       }),
     };
@@ -117,7 +122,7 @@ export async function setAgentSinglePrice(env: Env, ctx: ActiveAgentContext, bod
   }
 
   const prod = await findProductById(db, body.product_id);
-  if (!prod) throw Errors.notFound('商品不存在');
+  if (prod?.ownerAgentId !== 0) throw Errors.notFound('商品不存在');
 
   const specs = safeJsonParse<ProductSpec[]>(prod.specsJson || '[]', []);
   const spec = specs.find((s) => s.id === body.spec_id);
@@ -129,8 +134,8 @@ export async function setAgentSinglePrice(env: Env, ctx: ActiveAgentContext, bod
   }
 
   const refPrice = spec ? Number(spec.price) : Number(specs[0]?.price ?? prod.basePrice);
-  const minCost = Number((refPrice * discountRate).toFixed(2));
-  const targetPrice = Number(rawCustomPrice.toFixed(2));
+  const minCost = roundCurrency(refPrice * discountRate);
+  const targetPrice = roundCurrency(rawCustomPrice);
 
   if (targetPrice < minCost) {
     throw Errors.validation(`自定义卖价（¥${targetPrice}）不可低于您当前等级的拿货底价（¥${minCost}）`);
@@ -140,7 +145,7 @@ export async function setAgentSinglePrice(env: Env, ctx: ActiveAgentContext, bod
   return { ok: true, custom_price: targetPrice, min_cost: minCost };
 }
 
-/** 批量改价或重置全部自定义定价（始终不低于拿货底价） */
+/** 批量改价或重置全部自定义定价（始终不低于拿货底价，使用 db.batch 消除 N+1 往返） */
 export async function batchUpdateAgentPricing(
   env: Env,
   ctx: ActiveAgentContext,
@@ -161,11 +166,7 @@ export async function batchUpdateAgentPricing(
       await deleteAgentProductPriceRepo(db, agentId);
       return { ok: true, updated_count: -1, cleared: true };
     }
-    let clearedCount = 0;
-    for (const t of body.targets || []) {
-      await deleteAgentProductPriceRepo(db, agentId, t.product_id, t.spec_id);
-      clearedCount++;
-    }
+    const clearedCount = await batchDeleteAgentProductPricesRepo(db, agentId, body.targets || []);
     return { ok: true, updated_count: clearedCount, cleared: true };
   }
 
@@ -176,7 +177,7 @@ export async function batchUpdateAgentPricing(
   const rounding = body.rounding || 'none';
   const productsRaw = await listActiveProductsRepo(db);
 
-  let updatedCount = 0;
+  const upserts: Array<{ productId: number; specId: string; customPrice: number }> = [];
   for (const p of productsRaw) {
     const specs = safeJsonParse<ProductSpec[]>(p.specsJson || '[]', []);
     const specList =
@@ -185,26 +186,21 @@ export async function batchUpdateAgentPricing(
     for (const s of specList) {
       if (targetSet && !targetSet.has(`${p.id}:${s.id}`)) continue;
       const refPrice = Number(s.price);
-      const costPrice = Number((refPrice * discountRate).toFixed(2));
+      const costPrice = roundCurrency(refPrice * discountRate);
       let rawSell = costPrice;
 
       if (mode === 'markup_cost_pct') rawSell = costPrice * (1 + val / 100);
       else if (mode === 'markup_main_pct') rawSell = refPrice * (1 + val / 100);
       else if (mode === 'markup_cost_fixed') rawSell = costPrice + val;
 
-      if (rounding === 'integer') rawSell = Math.ceil(rawSell);
-      else if (rounding === 'point9') {
-        rawSell = Math.floor(rawSell) + 0.9;
-        if (rawSell < costPrice) rawSell = Math.ceil(costPrice) + 0.9;
-      }
-
-      const finalPrice = Number(Math.max(costPrice, rawSell).toFixed(2));
-      await upsertAgentProductPriceRepo(db, agentId, p.id, s.id, finalPrice);
-      updatedCount++;
+      const roundedSell = applyPriceRounding(rawSell, rounding);
+      const finalPrice = roundCurrency(Math.max(costPrice, roundedSell));
+      upserts.push({ productId: p.id, specId: s.id, customPrice: finalPrice });
     }
   }
 
-  return { ok: true, updated_count: updatedCount };
+  await batchUpsertAgentProductPricesRepo(db, agentId, upserts);
+  return { ok: true, updated_count: upserts.length };
 }
 
 /** 更新单商品在当前分站的上下架状态与独立文案覆写 */
@@ -216,7 +212,7 @@ export async function upsertAgentProductOverride(
 ) {
   const db = createDb(env.DB);
   const prod = await findProductById(db, productId);
-  if (!prod) throw Errors.notFound('商品不存在');
+  if (prod?.ownerAgentId !== 0) throw Errors.notFound('商品不存在');
 
   const existingList = await loadAgentProductOverrides(db, ctx.agent.id, productId);
   const existing = existingList[0];

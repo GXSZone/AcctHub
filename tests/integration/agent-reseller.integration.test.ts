@@ -3,17 +3,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   agents,
   agentTiers,
+  agentWithdrawals,
   categories,
   categoryGroups,
   commissionLedger,
+  helpArticles,
   orders,
   productCards,
   products,
+  refundCommissionRecoveries,
   supportTickets,
   users,
   walletTransactions,
 } from '../../worker/db/schema/index';
 import { settleRecursiveOrderProfits } from '../../worker/domains/agent/settlement.service';
+import { approveWithdrawalPaidWithReceivableOffsetRepo } from '../../worker/domains/agent/withdrawal-posting.repo';
 import { sha256Hex } from '../../worker/infra/crypto';
 import { resetRateLimitBucketsForTest } from '../../worker/infra/security';
 import { createTestApp, type TestAppContext } from './helpers/test-app';
@@ -562,5 +566,127 @@ describe('B5 垂直领域集成测试：Agent / Reseller B2B API / Settlement（
     expect(outOfStock.status).toBe(409);
     const childAfterRefund = (await ctx.db.select().from(users).where(eq(users.id, u2.userId)))[0];
     expect(childAfterRefund.balance).toBe(1000);
+  });
+
+  it('5. B2B 安全边界（customer_ref 校验/私有商品隔离）、helpArticle 空更新防崩与提现打款核销欠款', async () => {
+    const u1 = await registerUser('sec-ag1@example.com', 500);
+    const openRes = await ctx.jsonRequest<{ agent: { id: number; slug: string; api_key: string } }>(
+      '/api/agent/recharge',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${u1.token}` },
+        body: JSON.stringify({ target_tier_id: l1TierId, payment_method: 'balance' }),
+      }
+    );
+    expect(openRes.status).toBe(200);
+    const ag1Id = openRes.data.agent.id;
+    const ag1Origin = `http://${openRes.data.agent.slug}.localhost`;
+
+    // 创建属于他店的私有商品（ownerAgentId = 999）与隐藏商品
+    const [privProd] = await ctx.db
+      .insert(products)
+      .values({
+        categoryId: 1,
+        ownerAgentId: 999,
+        productSource: 'tenant_private',
+        slug: 'other-tenant-priv',
+        title: '他店私有商品',
+        basePrice: 50,
+        stockMode: 'manual_stock',
+        manualStock: 10,
+        isActive: 1,
+      })
+      .returning();
+
+    // 1) B2B 目录不可见私有商品，下单私有商品返回 404
+    const apiHeaders = { Authorization: `Bearer ${openRes.data.agent.api_key}` };
+    const b2bList = await ctx.jsonRequest<{ products: Array<{ id: number }> }>('/api/v1/reseller/products', {
+      headers: apiHeaders,
+    });
+    expect(b2bList.data.products.some((p) => p.id === privProd.id)).toBe(false);
+    const buyPriv = await ctx.jsonRequest('/api/v1/reseller/order', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ product_id: privProd.id, quantity: 1 }),
+    });
+    expect(buyPriv.status).toBe(404);
+
+    // 2) 分站改价与覆写禁止操作他店私有商品
+    const pricePriv = await ctx.jsonRequest(`${ag1Origin}/api/agent/pricing`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u1.token}` },
+      body: JSON.stringify({ product_id: privProd.id, spec_id: 'default', custom_price: 99 }),
+    });
+    expect(pricePriv.status).toBe(404);
+    const overridePriv = await ctx.jsonRequest(`${ag1Origin}/api/agent/products/${privProd.id}/override`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u1.token}` },
+      body: JSON.stringify({ is_listed: false }),
+    });
+    expect(overridePriv.status).toBe(404);
+
+    // 3) B2B customer_ref 校验：拦截 XSS/控制字符/非字符串，放行合法参考号
+    const badRef1 = await ctx.jsonRequest('/api/v1/reseller/order', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ product_id: productId, spec_id: 'month', customer_ref: '<script>1</script>' }),
+    });
+    expect(badRef1.status).toBe(400);
+    const badRef2 = await ctx.jsonRequest('/api/v1/reseller/order', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ product_id: productId, spec_id: 'month', customer_ref: { bad: 1 } }),
+    });
+    expect(badRef2.status).toBe(400);
+    const okRef = await ctx.jsonRequest<{ order_no: string }>('/api/v1/reseller/order', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ product_id: productId, spec_id: 'month', customer_ref: 'cust_10086' }),
+    });
+    expect(okRef.status).toBe(200);
+
+    // 4) help 空 {} 更新返回 200 不触发 500 SQL 语法错
+    const [art] = await ctx.db
+      .insert(helpArticles)
+      .values({ ownerAgentId: ag1Id, title: '帮助1', content: '正文1' })
+      .returning();
+    const emptyPatch = await ctx.jsonRequest(`${ag1Origin}/api/agent/help/${art.id}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${u1.token}` },
+      body: JSON.stringify({}),
+    });
+    expect(emptyPatch.status).toBe(200);
+
+    // 5) 提现审批打款（approveWithdrawalPaidWithReceivableOffsetRepo）原子抵扣冻结后新增欠款
+    await ctx.db.insert(refundCommissionRecoveries).values({
+      orderNo: 'ORD-PAID-OFF',
+      beneficiaryAgentId: ag1Id,
+      userId: u1.userId,
+      assessedAmount: 20,
+      recoveredAmount: 5,
+      receivableAmount: 15,
+    });
+    const [wdRow] = await ctx.db
+      .insert(agentWithdrawals)
+      .values({
+        agentId: ag1Id,
+        userId: u1.userId,
+        amount: 50,
+        feeRate: 0,
+        feeAmount: 0,
+        netAmount: 50,
+        channel: 'alipay',
+        accountInfo: 'sec@alipay.com',
+        status: 'pending',
+      })
+      .returning();
+    const paidRes = await approveWithdrawalPaidWithReceivableOffsetRepo(ctx.db, wdRow, '确认打款');
+    expect(paidRes).toEqual({ applied: true, offsetAmount: 15, netAmount: 35 });
+    const [recAfterPaid] = await ctx.db
+      .select()
+      .from(refundCommissionRecoveries)
+      .where(eq(refundCommissionRecoveries.orderNo, 'ORD-PAID-OFF'));
+    expect(recAfterPaid.recoveredAmount).toBe(20);
+    expect(recAfterPaid.receivableAmount).toBe(0);
   });
 });

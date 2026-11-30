@@ -196,12 +196,12 @@ export async function rotateAgentApiKey(env: Env, ctx: ActiveAgentContext) {
 export async function updateAgentApiWhitelist(env: Env, ctx: ActiveAgentContext, rawWhitelist: string) {
   const lines = rawWhitelist
     .split(/[\r\n,;]+/)
-    .map((s) => s.trim())
+    .map((s) => s.trim().toLowerCase())
     .filter(Boolean)
     .slice(0, 50);
 
   for (const ip of lines) {
-    if (!/^[0-9a-fA-F.:]+$/.test(ip)) {
+    if (!/^[0-9a-f.:]+$/.test(ip)) {
       throw Errors.validation(`IP 格式无效：${ip}（请填写 IPv4 或 IPv6 地址，每行一个）`);
     }
   }

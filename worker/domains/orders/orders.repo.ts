@@ -10,10 +10,14 @@ import {
   paymentPlugins,
   productCards,
   products,
+  tenantPaymentPlugins,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
-import { clearBalanceOrderStock } from './orders.balance-recovery.repo';
+import {
+  buildMarkImmediateRiskFlashSaleStatement,
+  clearBalanceOrderStock,
+} from './orders.balance-recovery.repo';
 import { orderAbortRequested, orderHasWalletActivity } from './orders.wallet.repo';
 
 export interface OrderWithProductWarranty {
@@ -53,6 +57,33 @@ export async function isPaymentPluginEnabled(db: AppDatabase, pluginId: string):
     .where(eq(paymentPlugins.id, pluginId))
     .limit(1);
   return Number(rows[0]?.enabled ?? 0) === 1;
+}
+
+/** 读取主站或分站自有支付通道的配置 JSON（用于计算通道买家附加手续费） */
+export async function findPaymentPluginConfigJsonRepo(
+  db: AppDatabase,
+  paymentMethod: string,
+  paymentOwnerAgentId: number
+): Promise<string | null> {
+  if (paymentOwnerAgentId > 0) {
+    const rows = await db
+      .select({ configJson: tenantPaymentPlugins.configJson })
+      .from(tenantPaymentPlugins)
+      .where(
+        and(
+          eq(tenantPaymentPlugins.ownerAgentId, paymentOwnerAgentId),
+          eq(tenantPaymentPlugins.pluginId, paymentMethod)
+        )
+      )
+      .limit(1);
+    return rows[0]?.configJson ?? null;
+  }
+  const rows = await db
+    .select({ configJson: paymentPlugins.configJson })
+    .from(paymentPlugins)
+    .where(eq(paymentPlugins.id, paymentMethod))
+    .limit(1);
+  return rows[0]?.configJson ?? null;
 }
 
 export async function findActiveProductForOrder(
@@ -210,7 +241,7 @@ export async function finalizeProcessingOrderCas(
   db: AppDatabase,
   orderNo: string,
   patch: Partial<typeof orders.$inferInsert>,
-  options?: { guard: SQL; clearStock?: boolean }
+  options?: { guard?: SQL; clearStock?: boolean; riskFlashSaleQty?: number }
 ): Promise<{ updated: boolean; current: OrderRow | null }> {
   const finalize = db
     .update(orders)
@@ -230,9 +261,13 @@ export async function finalizeProcessingOrderCas(
       ? [countUpstreamSaleAfterDelivery(db, orderNo)]
       : [];
   const clear = options?.clearStock ? [clearBalanceOrderStock(db, orderNo)] : [];
+  const riskFlashMarkers =
+    patch.status === 'risk_review' && (options?.riskFlashSaleQty ?? 0) > 0
+      ? [buildMarkImmediateRiskFlashSaleStatement(db, orderNo, options?.riskFlashSaleQty)]
+      : [];
   const rows =
-    sales.length || rewards.length || clear.length
-      ? (await db.batch([finalize, ...sales, ...rewards, ...clear]))[0]
+    sales.length || rewards.length || clear.length || riskFlashMarkers.length
+      ? (await db.batch([finalize, ...sales, ...rewards, ...clear, ...riskFlashMarkers]))[0]
       : await finalize;
   if (rows[0]) return { updated: true, current: rows[0] };
   const existing = await db.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1);

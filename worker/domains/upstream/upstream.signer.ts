@@ -1,6 +1,4 @@
 import { roundUpCurrency } from '@shared/domain/money';
-import { asc, desc, eq } from 'drizzle-orm';
-import { agentTiers } from '../../db/schema/index';
 import type { Env } from '../../env';
 import {
   decryptSecret,
@@ -11,6 +9,8 @@ import {
   md5Hex,
 } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
+import { assertSafeOutboundUrl, isRedirectStatus } from '../../infra/http';
+import { findLowestPlatformAgentTierRepo } from './upstream.repo';
 import type { DecryptedSourceSecrets, PricingRulesConfig, UpstreamSourceRow } from './upstream.types';
 
 export function buildSortedSignString(
@@ -64,12 +64,8 @@ export async function encryptOptionalSecret(env: Env, plaintext?: string | null)
   return encryptSecret(env, trimmed);
 }
 
-export async function sanitizeUpstreamSourceForAdmin(
-  env: Env,
-  raw: Record<string, unknown>
-): Promise<Record<string, unknown>> {
-  const row = raw as unknown as UpstreamSourceRow;
-  const sec = await decryptSourceSecrets(env, row);
+export async function sanitizeUpstreamSourceForAdmin<T extends UpstreamSourceRow>(env: Env, raw: T) {
+  const sec = await decryptSourceSecrets(env, raw);
   const {
     api_key: _dropLegacy,
     api_key_enc: _dropKey,
@@ -93,11 +89,11 @@ export async function sanitizeUpstreamSourceForAdmin(
     has_webhook_secret: Boolean(sec.webhookSecret),
     webhook_secret_masked: maskSecret(sec.webhookSecret),
     has_proxy_relay_token: Boolean(sec.proxyRelayToken),
-    field_mapping: safeParseJson(String(raw.field_mapping_json || '{}'), {}),
-    filter_rules: safeParseJson(String(raw.filter_rules_json || '{}'), {}),
-    pricing_rules: safeParseJson(String(raw.pricing_rules_json || '{}'), {}),
-    order_template: safeParseJson(String(raw.order_template_json || '{}'), {}),
-    response_mapping: safeParseJson(String(raw.response_mapping_json || '{}'), {}),
+    field_mapping: safeParseJson<Record<string, unknown>>(String(raw.field_mapping_json || '{}'), {}),
+    filter_rules: safeParseJson<Record<string, unknown>>(String(raw.filter_rules_json || '{}'), {}),
+    pricing_rules: safeParseJson<Record<string, unknown>>(String(raw.pricing_rules_json || '{}'), {}),
+    order_template: safeParseJson<Record<string, unknown>>(String(raw.order_template_json || '{}'), {}),
+    response_mapping: safeParseJson<Record<string, unknown>>(String(raw.response_mapping_json || '{}'), {}),
   };
 }
 
@@ -153,14 +149,7 @@ export function calculateLocalSellPrice(
 export async function getLowestPlatformAgentDiscount(
   env: Env
 ): Promise<{ name: string; discount_rate: number }> {
-  const db = createDb(env.DB);
-  const rows = await db
-    .select({ name: agentTiers.name, discountRate: agentTiers.discountRate })
-    .from(agentTiers)
-    .where(eq(agentTiers.ownerAgentId, 0))
-    .orderBy(asc(agentTiers.discountRate), desc(agentTiers.levelRank))
-    .limit(1);
-  const row = rows[0];
+  const row = await findLowestPlatformAgentTierRepo(createDb(env.DB));
   if (!row || Number(row.discountRate) <= 0) {
     return { name: 'V4 战略合伙人', discount_rate: 0.72 };
   }
@@ -232,9 +221,13 @@ export async function upstreamFetch(
     ...(opts.headers || {}),
   };
   const timeoutMs = opts.timeoutMs ?? 12_000;
+  // 发起出站请求前校验目标地址与中继地址，严防内网 SSRF 及非 HTTP(S) 中继地址静默回退直连
+  assertSafeOutboundUrl(targetUrl, false);
+  const relayUrl = source.proxy_relay_url?.trim() || '';
 
   let resp: Response;
-  if (source.proxy_relay_url && /^https?:\/\//i.test(source.proxy_relay_url.trim())) {
+  if (relayUrl) {
+    assertSafeOutboundUrl(relayUrl, false);
     const relayHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -242,9 +235,9 @@ export async function upstreamFetch(
     if (sec.proxyRelayToken) {
       relayHeaders['X-Relay-Token'] = sec.proxyRelayToken;
     }
-    resp = await fetch(source.proxy_relay_url.trim(), {
+    resp = await fetch(relayUrl, {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual',
       headers: relayHeaders,
       signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
@@ -257,11 +250,20 @@ export async function upstreamFetch(
   } else {
     resp = await fetch(targetUrl, {
       method,
-      redirect: 'error',
+      redirect: 'manual',
       headers,
       body: method === 'POST' ? opts.body : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
+  }
+
+  if (isRedirectStatus(resp.status)) {
+    return {
+      status: resp.status,
+      ok: false,
+      json: { error: `安全拦截：上游接口拒绝 HTTP ${resp.status} 重定向` },
+      rawText: '',
+    };
   }
 
   const rawText = await resp.text();

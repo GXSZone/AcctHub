@@ -1,18 +1,17 @@
 import type { PublicGroupBuySessionDto } from '@shared/contracts/commerce.contract';
-import { normalizeBundleItems } from '@shared/domain/commerce-modes';
+import { normalizeBundleItems, parseUtcDateTimeMs } from '@shared/domain/commerce-modes';
 import { roundCurrency } from '@shared/domain/money';
-import { eq } from 'drizzle-orm';
-import { type GroupBuySessionRow, orders, type ProductRow, products } from '../../db/schema/index';
+import type { SQL } from 'drizzle-orm';
+import type { GroupBuySessionRow, ProductRow } from '../../db/schema/index';
 import type { AuthUser, ProductSpec } from '../../db/types';
 import type { Env, TenantContext } from '../../env';
-import { sealDeliveryPayload } from '../../infra/credential-storage';
+import { readDeliveryPayload, sealDeliveryPayload } from '../../infra/credential-storage';
 import { generateRandomCode } from '../../infra/crypto';
 import { type AppDatabase, createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { drainMailOutbox, enqueueMail, resendQueuedOrderEmail } from '../../infra/mail.outbox';
 import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
-import { creditUserBalance, hasWalletTxByRefRepo, recordWalletTx } from '../account/wallet.repo';
 import { settleOrderProfitDispatch } from '../agent/settlement.service';
 import { checkSpecAvailability, executeUnifiedFulfillment } from '../fulfillment/fulfillment.service';
 import { findOrderByNo, findProductById, resolveSiteBrandName } from '../payment/payment.order.repo';
@@ -22,13 +21,18 @@ import {
   createGroupBuySessionRepo,
   findGroupBuyMemberByUserRepo,
   findGroupBuySessionByCodeRepo,
+  findProductTitleByIdRepo,
+  type GroupBuyCouponRollback,
   joinGroupBuySessionAtomicRepo,
   listExpiredOpenGroupBuysRepo,
   listGroupBuyMembersRepo,
   listOpenGroupBuySessionsForProductRepo,
   lockExpiredGroupBuyCasRepo,
   markGroupBuyCompletedCasRepo,
+  markOrderGroupingRepo,
+  refundGroupBuyMemberAtomicallyRepo,
   updateGroupBuyMemberStatusRepo,
+  updateGroupBuyOrderFulfilledRepo,
 } from './group-buy.repo';
 
 function maskLeaderName(name: string): string {
@@ -99,11 +103,15 @@ export async function validateGroupBuyCheckout(
     specId: string;
     qty: number;
     user: AuthUser | null;
+    settlementMode?: 'platform_collect' | 'tenant_direct_collect';
     mode: 'start' | 'join';
     code?: string;
   }
 ): Promise<{ groupPrice: number; targetSession: GroupBuySessionRow | null }> {
   const { siteAgentId, product, specId, qty, user, mode, code } = params;
+  if (product.ownerAgentId === 0 && params.settlementMode === 'tenant_direct_collect') {
+    throw Errors.forbidden('主站代销商品不支持通过分站自有收款通道参与拼团');
+  }
   if (!user) {
     throw Errors.unauthorized('参与或发起拼团合租请先登录账号，以便超时未成团时自动全额退回钱包余额');
   }
@@ -131,7 +139,8 @@ export async function validateGroupBuyCheckout(
     if (session.status !== 'open' || session.currentSize >= session.requiredSize) {
       throw Errors.conflict('该拼团已满员或已结束，请选择其他团或新开一团');
     }
-    if (Date.parse(session.expiresAt) <= Date.now()) {
+    const expiresAtMs = parseUtcDateTimeMs(session.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
       throw Errors.conflict('该拼团已过截止时间，请重新开团');
     }
     const alreadyIn = await findGroupBuyMemberByUserRepo(db, session.id, user.id);
@@ -167,6 +176,13 @@ async function fulfillCompletedGroupBuySession(
     if (m.status !== 'paid') continue;
     const order = await findOrderByNo(db, m.orderNo);
     if (order?.status !== 'grouping') continue;
+    if (order.settlementMode === 'tenant_direct_collect' && product.ownerAgentId === 0) {
+      await updateGroupBuyOrderFulfilledRepo(db, order.orderNo, {
+        status: 'fulfillment_failed',
+        upstreamError: '主站商品严禁通过分站直收渠道拼团发卡',
+      });
+      continue;
+    }
 
     let deliveredLines: string[] = [];
     let finalStatus: 'delivered' | 'paid' | 'upstream_pending' | 'fulfillment_failed' = 'delivered';
@@ -236,16 +252,26 @@ async function fulfillCompletedGroupBuySession(
     }
 
     let commissionAmount = 0;
-    if (finalStatus === 'delivered' || finalStatus === 'paid') {
-      commissionAmount = await settleOrderProfitDispatch({
-        env,
-        orderNo: order.orderNo,
-        productOwnerAgentId: product.ownerAgentId,
-        buyerWholesaleAgentId: 0,
-        sellingAgentId: Number(order.agentId || 0),
-        baseMainTotal: roundCurrency(Number(session.groupPrice) * order.quantity),
-        totalAmount: order.totalAmount,
-      }).catch(() => 0);
+    if (
+      order.settlementMode !== 'tenant_direct_collect' &&
+      (finalStatus === 'delivered' || finalStatus === 'paid')
+    ) {
+      try {
+        commissionAmount = await settleOrderProfitDispatch({
+          env,
+          orderNo: order.orderNo,
+          productOwnerAgentId: product.ownerAgentId,
+          buyerWholesaleAgentId: 0,
+          sellingAgentId: Number(order.agentId || 0),
+          baseMainTotal: roundCurrency(Number(session.groupPrice) * order.quantity),
+          totalAmount: order.totalAmount,
+          unitMainPrice: Number(session.groupPrice),
+          quantity: order.quantity,
+        });
+      } catch (err) {
+        // 同步成团时卡密/库存已扣减，记录结构化告警后继续交付订单，避免卡密已扣却卡死在 grouping 状态
+        console.error('[group-buy] 同步成团分润结算失败', { orderNo: order.orderNo, err });
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -253,23 +279,22 @@ async function fulfillCompletedGroupBuySession(
       deliveredLines.length > 0
         ? await sealDeliveryPayload(env, order.orderNo, deliveredLines.join('\n'))
         : '';
-    await db
-      .update(orders)
-      .set({
-        status: finalStatus,
-        deliveredPayload: sealed,
-        deliveredAt: finalStatus === 'delivered' ? nowIso : order.deliveredAt,
-        commissionAmount,
-        fulfillmentSource,
-        upstreamSourceId,
-        upstreamOrderNo,
-        upstreamCostTotal,
-        upstreamStatus,
-        upstreamError,
-      })
-      .where(eq(orders.orderNo, order.orderNo));
+    await updateGroupBuyOrderFulfilledRepo(db, order.orderNo, {
+      status: finalStatus,
+      deliveredPayload: sealed,
+      deliveredAt: finalStatus === 'delivered' ? nowIso : order.deliveredAt,
+      commissionAmount,
+      fulfillmentSource,
+      upstreamSourceId,
+      upstreamOrderNo,
+      upstreamCostTotal,
+      upstreamStatus,
+      upstreamError,
+    });
 
-    await updateGroupBuyMemberStatusRepo(db, m.id, 'fulfilled');
+    if (finalStatus !== 'fulfillment_failed') {
+      await updateGroupBuyMemberStatusRepo(db, m.id, 'fulfilled');
+    }
     if (finalStatus === 'delivered' || finalStatus === 'paid') {
       await settleAffiliateRewardForOrder(env, order.orderNo).catch(() => undefined);
     }
@@ -284,7 +309,7 @@ async function fulfillCompletedGroupBuySession(
   }
 }
 
-/** 拼团单支付完成后：开团或入团；若满员则原子成团并立即为全体团员发卡 */
+/** 拼团单支付完成后：开团或入团；若满员则原子成团并立即为全体团员发卡，若参团冲突则原子全额退还实付、推广金并回滚优惠券 */
 export async function commitPaidGroupBuyOrder(
   env: Env,
   db: AppDatabase,
@@ -300,16 +325,49 @@ export async function commitPaidGroupBuyOrder(
     mode: 'start' | 'join';
     groupBuyCode?: string;
     originUrl: string;
+    couponRollback?: GroupBuyCouponRollback;
+    guard?: SQL;
   }
-): Promise<{
-  session: PublicGroupBuySessionDto;
-  completed: boolean;
-  finalOrderStatus: string;
-  deliveredPayload: string;
-}> {
+): Promise<
+  | {
+      refundedOnJoinConflict: false;
+      session: PublicGroupBuySessionDto;
+      completed: boolean;
+      finalOrderStatus: string;
+      deliveredPayload: string;
+    }
+  | {
+      refundedOnJoinConflict: true;
+      conflictMessage: string;
+      session: null;
+      completed: false;
+      finalOrderStatus: 'refunded';
+      deliveredPayload: '';
+    }
+> {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   let sessionRow: GroupBuySessionRow;
+
+  const refundJoinConflict = async (note: string, conflictMessage: string) => {
+    await refundGroupBuyMemberAtomicallyRepo(db, {
+      orderNo: params.orderNo,
+      userId: params.user.id,
+      cashAmount: params.paidAmount,
+      promoAmount: params.promoUsedAmount,
+      couponRollback: params.couponRollback,
+      guard: params.guard,
+      note,
+    });
+    return {
+      refundedOnJoinConflict: true as const,
+      conflictMessage,
+      session: null,
+      completed: false as const,
+      finalOrderStatus: 'refunded' as const,
+      deliveredPayload: '' as const,
+    };
+  };
 
   if (params.mode === 'start') {
     const requiredSize = Math.max(2, Math.min(20, Math.floor(Number(params.product.groupBuySize || 2))));
@@ -339,12 +397,32 @@ export async function commitPaidGroupBuyOrder(
       nowIso,
     });
     if (!joined.joined || !joined.session) {
-      throw Errors.conflict('发起拼团失败，请稍后重试');
+      return refundJoinConflict(
+        '发起拼团并发冲突，自动全额退回钱包余额与推广金',
+        '发起拼团失败，您的实付款与推广金已自动全额退回站内余额'
+      );
     }
     sessionRow = joined.session;
   } else {
     const existing = await findGroupBuySessionByCodeRepo(db, params.groupBuyCode || '');
-    if (!existing) throw Errors.notFound('目标拼团场次不存在');
+    if (
+      !existing ||
+      existing.siteAgentId !== params.siteAgentId ||
+      existing.productId !== params.product.id ||
+      existing.specId !== params.specId
+    ) {
+      return refundJoinConflict(
+        '参团时目标拼团已失效或不匹配，自动全额退回钱包余额与推广金',
+        '目标拼团场次不存在或已失效，您的实付款与推广金已自动全额退回站内余额'
+      );
+    }
+    const alreadyIn = await findGroupBuyMemberByUserRepo(db, existing.id, params.user.id);
+    if (alreadyIn) {
+      return refundJoinConflict(
+        '重复参团自动全额退回钱包余额与推广金',
+        '您已参与该拼团，本次重复支付的实付款与推广金已自动全额退回站内余额'
+      );
+    }
     const joined = await joinGroupBuySessionAtomicRepo(db, {
       sessionId: existing.id,
       userId: params.user.id,
@@ -355,37 +433,16 @@ export async function commitPaidGroupBuyOrder(
       nowIso,
     });
     if (!joined.joined || !joined.session) {
-      // 并发满员或刚刚过期：自动将本次实付退回用户钱包余额（保证财务守恒）
-      if (params.paidAmount > 0) {
-        const alreadyRefunded = await hasWalletTxByRefRepo(
-          db,
-          params.user.id,
-          'order_refund',
-          params.orderNo
-        );
-        if (!alreadyRefunded) {
-          const balAfter = await creditUserBalance(db, params.user.id, params.paidAmount);
-          await recordWalletTx(env, {
-            userId: params.user.id,
-            type: 'order_refund',
-            amount: params.paidAmount,
-            balanceAfter: balAfter,
-            refNo: params.orderNo,
-            note: '参团时目标拼团已满员/过期，自动全额退回钱包余额',
-          });
-        }
-      }
-      await db.update(orders).set({ status: 'refunded' }).where(eq(orders.orderNo, params.orderNo));
-      throw Errors.conflict('目标拼团刚刚已满员或过期，您的实付款已自动全额退回站内余额');
+      return refundJoinConflict(
+        '参团时目标拼团已满员/过期，自动全额退回钱包余额与推广金',
+        '目标拼团刚刚已满员或过期，您的实付款与推广金已自动全额退回站内余额'
+      );
     }
     sessionRow = joined.session;
   }
 
   // 先将当前订单推进至 grouping 并绑定 sessionId
-  await db
-    .update(orders)
-    .set({ status: 'grouping', groupBuySessionId: sessionRow.id })
-    .where(eq(orders.orderNo, params.orderNo));
+  await markOrderGroupingRepo(db, params.orderNo, sessionRow.id);
 
   let completed = false;
   if (sessionRow.currentSize >= sessionRow.requiredSize) {
@@ -400,11 +457,11 @@ export async function commitPaidGroupBuyOrder(
   const latestOrder = await findOrderByNo(db, params.orderNo);
   let deliveredPayload = '';
   if (latestOrder?.status === 'delivered' && latestOrder.deliveredPayload) {
-    const { readDeliveryPayload } = await import('../../infra/credential-storage');
     deliveredPayload = await readDeliveryPayload(env, latestOrder.orderNo, latestOrder.deliveredPayload);
   }
 
   return {
+    refundedOnJoinConflict: false,
     session: mapPublicSession(sessionRow),
     completed,
     finalOrderStatus: latestOrder?.status || 'grouping',
@@ -413,8 +470,8 @@ export async function commitPaidGroupBuyOrder(
 }
 
 /**
- * 定时巡检超时未成团的拼团场次：
- * CAS 锁定 expired_refunded -> 为全体已付款团员原子全额退回站内余额并记不可变钱包账本 -> 发送退款通知邮件
+ * 定时巡检超时未成团的拼团场次（支持 expired_refunded 中途异常恢复续退）：
+ * CAS 锁定 expired_refunded -> 为全体已付款团员原子全额退回站内余额、推广金并记不可变账本 -> 发送退款通知邮件
  */
 export async function runScheduledGroupBuyMaintenance(env: Env): Promise<{
   expiredSessions: number;
@@ -427,44 +484,39 @@ export async function runScheduledGroupBuyMaintenance(env: Env): Promise<{
   let refundedMembers = 0;
 
   for (const session of expired) {
-    const locked = await lockExpiredGroupBuyCasRepo(db, session.id);
-    if (!locked) continue;
-    expiredSessions += 1;
+    if (session.status === 'open') {
+      const locked = await lockExpiredGroupBuyCasRepo(db, session.id);
+      if (!locked) continue;
+      expiredSessions += 1;
+    }
 
     const members = await listGroupBuyMembersRepo(db, session.id);
-    const brandName = await resolveSiteBrandName(db, session.siteAgentId).catch(() => 'AcctHub');
-    const [prod] = await db
-      .select({ title: products.title })
-      .from(products)
-      .where(eq(products.id, session.productId))
-      .limit(1);
+    const [brandName, prodTitle] = await Promise.all([
+      resolveSiteBrandName(db, session.siteAgentId).catch(() => 'AcctHub'),
+      findProductTitleByIdRepo(db, session.productId),
+    ]);
 
     for (const m of members) {
       if (m.status !== 'paid') continue;
-      if (m.paidAmount > 0) {
-        const alreadyRefunded = await hasWalletTxByRefRepo(db, m.userId, 'order_refund', m.orderNo);
-        if (!alreadyRefunded) {
-          const balAfter = await creditUserBalance(db, m.userId, m.paidAmount);
-          await recordWalletTx(env, {
-            userId: m.userId,
-            type: 'order_refund',
-            amount: m.paidAmount,
-            balanceAfter: balAfter,
-            refNo: m.orderNo,
-            note: `拼团 ${session.code} 超时未成团，自动全额退回站内余额`,
-          });
-        }
-      }
-      await db.update(orders).set({ status: 'refunded' }).where(eq(orders.orderNo, m.orderNo));
-      await updateGroupBuyMemberStatusRepo(db, m.id, 'refunded');
+      const refundRes = await refundGroupBuyMemberAtomicallyRepo(db, {
+        orderNo: m.orderNo,
+        userId: m.userId,
+        cashAmount: m.paidAmount,
+        promoAmount: m.promoUsedAmount,
+        memberId: m.id,
+        couponRollback: { kind: 'auto' },
+        note: `拼团 ${session.code} 超时未成团，自动全额退回站内余额`,
+      });
+      if (!refundRes.applied) continue;
       refundedMembers += 1;
 
+      const totalRefunded = roundCurrency(m.paidAmount + m.promoUsedAmount);
       if (m.email && !m.email.endsWith('@oauth.local')) {
         await enqueueMail(env, session.siteAgentId, `gb_refund:${m.orderNo}`, {
           to: m.email,
-          subject: `【${brandName}】拼团 ${session.code} 超时未成团，¥${m.paidAmount.toFixed(2)} 已自动退回钱包余额`,
-          text: `您好！您参与的「${prod?.title || '拼团商品'}」（团号：${session.code}，订单号：${m.orderNo}）在截止时间内未满 ${session.requiredSize} 人成团，系统已将实付金额 ¥${m.paidAmount.toFixed(2)} 全额退回您的站内钱包余额，可随时重新开团或购买其他商品。`,
-          html: `<p>您好！您参与的 <strong>${prod?.title || '拼团商品'}</strong>（团号：<code>${session.code}</code>）超时未成团，实付款 <strong>¥${m.paidAmount.toFixed(2)}</strong> 已自动全额退回您的站内钱包余额。</p>`,
+          subject: `【${brandName}】拼团 ${session.code} 超时未成团，¥${totalRefunded.toFixed(2)} 已自动原路退回账户`,
+          text: `您好！您参与的「${prodTitle || '拼团商品'}」（团号：${session.code}，订单号：${m.orderNo}）在截止时间内未满 ${session.requiredSize} 人成团，系统已将实付金额 ¥${m.paidAmount.toFixed(2)} 与推广消费金 ¥${m.promoUsedAmount.toFixed(2)} 全额退回您的站内账户，可随时重新开团或购买其他商品。`,
+          html: `<p>您好！您参与的 <strong>${prodTitle || '拼团商品'}</strong>（团号：<code>${session.code}</code>）超时未成团，实付款 <strong>¥${m.paidAmount.toFixed(2)}</strong> 与推广消费金 <strong>¥${m.promoUsedAmount.toFixed(2)}</strong> 已自动全额退回您的站内账户。</p>`,
           scene: 'group_buy_refund',
           orderNo: m.orderNo,
         }).catch(() => undefined);

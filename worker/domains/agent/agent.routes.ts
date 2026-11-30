@@ -89,6 +89,43 @@ const downlineIdParamSchema = z.object({
   downlineId: z.coerce.number().int().positive('无效的下级 ID'),
 });
 const orderNoParamSchema = z.object({ orderNo: z.string().trim().min(1, '订单号不能为空') });
+const historyIdParamSchema = z.object({
+  historyId: z.string().trim().min(1, '历史记录 ID 不能为空').max(120, '历史记录 ID 过长'),
+});
+const noticeSettingsUpdateSchema = z
+  .object({
+    announcement_banner: z.string().max(1000).optional(),
+    ticker_enabled: z.union([z.string(), z.boolean()]).optional(),
+    ticker_mode: z.enum(['vertical', 'marquee']).optional(),
+    ticker_include_notices: z.union([z.string(), z.boolean()]).optional(),
+    popup_enabled: z.union([z.string(), z.boolean()]).optional(),
+    popup_title: z.string().max(120).optional(),
+    popup_content: z.string().max(8000).optional(),
+    popup_frequency: z.enum(['once_per_day', 'every_visit', 'once_per_version']).optional(),
+    popup_version: z.string().max(64).optional(),
+    downline_popup_enabled: z.union([z.string(), z.boolean()]).optional(),
+    downline_popup_title: z.string().max(120).optional(),
+    downline_popup_content: z.string().max(8000).optional(),
+    downline_popup_frequency: z.enum(['once_per_day', 'every_visit', 'once_per_version']).optional(),
+    downline_popup_version: z.string().max(64).optional(),
+  })
+  .passthrough();
+const agentMailConfigUpdateSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    auto_send_order: z.boolean().optional(),
+    auto_send_restock: z.boolean().optional(),
+    provider: z.enum(['resend', 'brevo', 'mailgun', 'custom_webhook']).optional(),
+    from_name: z.string().max(120).optional(),
+    from_email: z.string().max(160).optional(),
+    reply_to: z.string().max(160).optional(),
+    api_key: z.string().max(512).optional(),
+    clear_api_key: z.boolean().optional(),
+    api_endpoint: z.string().max(512).optional(),
+    mailgun_domain: z.string().max(160).optional(),
+    footer_note: z.string().max(500).optional(),
+  })
+  .passthrough();
 const downlineTierCreateSchema = agentTierUpsertSchema.extend({
   min_recharge: z.coerce.number().min(0).optional(),
   discount_rate: z.coerce.number().optional(),
@@ -142,13 +179,18 @@ agentRoutes.get('/notices', async (c) => {
 
 agentRoutes.put('/notices/settings', async (c) => {
   const ctx = await requireActiveAgent(c.req.raw, c.env, c.get('tenant'));
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, string>;
-  return c.json(await updateAgentNoticeSettings(c.env, ctx, body));
+  const raw = await parseJsonBody(c, noticeSettingsUpdateSchema);
+  const normalized: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (val !== undefined) normalized[key] = String(val);
+  }
+  return c.json(await updateAgentNoticeSettings(c.env, ctx, normalized));
 });
 
 agentRoutes.delete('/notices/popup-history/:historyId', async (c) => {
   const ctx = await requireActiveAgent(c.req.raw, c.env, c.get('tenant'));
-  return c.json(await deleteAgentDownlinePopupHistory(c.env, ctx, c.req.param('historyId')));
+  const { historyId } = parseRouteParams(c, historyIdParamSchema);
+  return c.json(await deleteAgentDownlinePopupHistory(c.env, ctx, historyId));
 });
 
 agentRoutes.post('/announcements', async (c) => {
@@ -178,7 +220,7 @@ agentRoutes.get('/mail-config', async (c) => {
 
 agentRoutes.put('/mail-config', async (c) => {
   const ctx = await requireActiveAgent(c.req.raw, c.env, c.get('tenant'));
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const body = await parseJsonBody(c, agentMailConfigUpdateSchema);
   return c.json(await saveAgentMailConfig(c.env, ctx, body));
 });
 
@@ -191,7 +233,7 @@ agentRoutes.post('/mail-test', async (c) => {
 agentRoutes.post('/orders/:orderNo/resend-email', async (c) => {
   const ctx = await requireActiveAgent(c.req.raw, c.env, c.get('tenant'));
   const { orderNo } = parseRouteParams(c, orderNoParamSchema);
-  return c.json(await resendAgentOrderEmail(c.env, ctx, orderNo, new URL(c.req.url).origin));
+  return c.json(await resendAgentOrderEmail(c.env, ctx, orderNo));
 });
 
 // 独立域名多域绑定、授权状态校验与 API Key 轮换

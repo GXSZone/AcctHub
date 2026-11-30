@@ -173,7 +173,7 @@ export async function pollSingleUpstreamOrder(
       sourceId: source.id,
       cards: qRes.cards,
       upstreamOrderNo: qRes.upstreamOrderNo,
-      actualCost: Number(upOrder.upstreamCost || 0),
+      actualCost: qRes.actualCost > 0 ? qRes.actualCost : Number(upOrder.upstreamCost || 0),
       originUrl,
     });
     return {

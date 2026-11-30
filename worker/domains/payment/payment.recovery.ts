@@ -17,7 +17,11 @@ import {
   type PaymentIntentRow,
   renewPaymentFulfillLease,
 } from './payment.repo';
-import { completePaymentPosting, paymentPostingState, postPaidWalletRecharge } from './payment-posting.repo';
+import {
+  completePaymentPosting,
+  paymentPostingExistsGuard,
+  postPaidWalletRecharge,
+} from './payment-posting.repo';
 
 /** 统一分发已锁定 payment_intent 的后续业务入账/升级/交付（严格幂等可重入） */
 export async function executeFulfillForPaidIntent(
@@ -77,14 +81,14 @@ export async function executeFulfillForPaidIntent(
       desiredBrandName,
     });
     await renewLease();
-    const state = paymentPostingState(intent, lease);
+    const { state, guard } = paymentPostingExistsGuard(db, intent, lease);
     const posted = await postAgentUpgradePayment(db, {
       refNo: intent.intent_no,
       plan,
       amount,
       tierName: plan.tier?.name || '认证代理',
       paymentMethod: intent.provider,
-      guard: exists(db.select({ id: paymentIntents.id }).from(paymentIntents).where(state)),
+      guard,
       finish: (owned) => completePaymentPosting(db, state, owned),
     });
     if (posted.amount === null) throw Errors.conflict('代理升级入账条件未满足');
@@ -152,6 +156,3 @@ export async function finalizeFulfilledPayment(db: ReturnType<typeof createDb>, 
   if (await markIntentFulfillDoneRepo(db, intent.intent_no, intent.fulfill_lease_token)) return true;
   return (await findPaymentIntentByNo(db, intent.intent_no))?.fulfill_status === 'done';
 }
-
-import { exists } from 'drizzle-orm';
-import { paymentIntents } from '../../db/schema/index';
