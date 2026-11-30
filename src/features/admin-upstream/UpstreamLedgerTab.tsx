@@ -2,14 +2,15 @@
  * 上游直采毛利 KPI、异常待履约队列与全量幂等对账台账视图
  */
 
-import {
-  type UpstreamExceptionOrderRecord,
-  type UpstreamOrderLedgerRecord,
-  type UpstreamSourceRecord,
-  upstreamApi,
+import { useState } from 'react';
+import type {
+  UpstreamExceptionOrderRecord,
+  UpstreamOrderLedgerRecord,
+  UpstreamSourceRecord,
 } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
+import { usePollUpstreamOrderMutation } from '../../queries/upstream.queries';
 import { UpstreamExceptionQueue } from './UpstreamExceptionQueue';
 
 interface UpstreamLedgerTabProps {
@@ -38,6 +39,8 @@ export function UpstreamLedgerTab({
   showToast,
 }: UpstreamLedgerTabProps) {
   const au = useAdminUpstreamI18n();
+  const pollOrderMutation = usePollUpstreamOrderMutation();
+  const [pollingLedgerId, setPollingLedgerId] = useState<number | null>(null);
 
   return (
     <div className="space-y-5">
@@ -167,16 +170,20 @@ export function UpstreamLedgerTab({
                     {(u.status === 'pending' || u.status === 'timeout_unknown') && (
                       <button
                         type="button"
+                        disabled={pollingLedgerId === u.id}
                         onClick={async () => {
+                          if (pollingLedgerId !== null) return;
+                          setPollingLedgerId(u.id);
                           try {
-                            const res = await upstreamApi.pollOrder(u.id);
+                            const res = await pollOrderMutation.mutateAsync(u.id);
                             showToast(fmt(au.ledgerPollToast, { status: res.status }));
-                            await onRefresh();
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : au.ledgerPollFailed);
+                          } finally {
+                            setPollingLedgerId(null);
                           }
                         }}
-                        className="px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer disabled:opacity-50"
                         style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
                       >
                         {au.ledgerPollBtn}

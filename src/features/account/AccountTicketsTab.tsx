@@ -2,9 +2,9 @@
  * 会员中心售后与质保工单 Tab（含新建工单、实时订单保质核验、对话详情与结单）
  */
 
+import { TICKET_CATEGORIES } from '@shared/constants/enums';
 import { Loader2, Plus, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { accountApi } from '../../api/account.api';
 import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
@@ -12,6 +12,7 @@ import {
   useAccountOrdersQuery,
   useAccountTicketDetailQuery,
   useAccountTicketsQuery,
+  useCreateTicketMutation,
 } from '../../queries/account.queries';
 
 import { AccountTicketDetail } from './AccountTicketDetail';
@@ -39,16 +40,25 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
   const autoSubjectRef = useRef('');
   const ticketsQuery = useAccountTicketsQuery(true);
   const ordersQuery = useAccountOrdersQuery(true);
+  const createTicketMutation = useCreateTicketMutation();
   const tickets = ticketsQuery.data?.tickets ?? [];
   const orders = ordersQuery.data?.pages.flatMap((page) => page.orders) ?? [];
 
   const [newTicketOpen, setNewTicketOpen] = useState(false);
   const [tkOrderNo, setTkOrderNo] = useState('');
   const [manualOrderMode, setManualOrderMode] = useState(false);
-  const [tkCategory, setTkCategory] = useState('after_sale');
+  const [tkCategory, setTkCategory] = useState<string>('after_sale');
   const [tkSubject, setTkSubject] = useState('');
   const [tkContent, setTkContent] = useState('');
-  const [tkSubmitting, setTkSubmitting] = useState(false);
+  const tkSubmitting = createTicketMutation.isPending;
+
+  const categoryLabels: Record<(typeof TICKET_CATEGORIES)[number], string> = {
+    after_sale: acc.tkCatAfterSale,
+    order_issue: acc.tkCatOrderIssue,
+    account_issue: acc.tkCatAccountIssue,
+    recharge: acc.tkCatRecharge,
+    other: acc.tkCatOther,
+  };
 
   const [activeTicketId, setActiveTicketId] = useState<number | null>(null);
   const activeTicketQuery = useAccountTicketDetailQuery(activeTicketId);
@@ -123,10 +133,9 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
               onError(acc.tkNeedOrderErr);
               return;
             }
-            setTkSubmitting(true);
             onError('');
             try {
-              const res = await accountApi.createTicket({
+              const res = await createTicketMutation.mutateAsync({
                 order_no: tkOrderNo.trim(),
                 category: tkCategory,
                 subject: tkSubject,
@@ -138,20 +147,20 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
               autoSubjectRef.current = '';
               setManualOrderMode(false);
               setNewTicketOpen(false);
-              await ticketsQuery.refetch();
               onToast(fmt(acc.tkSubmittedToast, { ticketNo: res.ticket_no }));
             } catch (err) {
               onError(err instanceof Error ? err.message : acc.tkSubmitFailErr);
-            } finally {
-              setTkSubmitting(false);
             }
           }}
           className="paper-card rounded-2xl p-6 space-y-4"
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <div className="block text-xs font-semibold mb-1">{acc.tkCatLabel}</div>
+              <label htmlFor="tk-category" className="block text-xs font-semibold mb-1">
+                {acc.tkCatLabel}
+              </label>
               <select
+                id="tk-category"
                 value={tkCategory}
                 onChange={(e) => {
                   setTkCategory(e.target.value);
@@ -159,15 +168,16 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
                 }}
                 className="acct-input text-xs"
               >
-                <option value="after_sale">{acc.tkCatAfterSale}</option>
-                <option value="login_help">{acc.tkCatLoginHelp}</option>
-                <option value="billing">{acc.tkCatBilling}</option>
-                <option value="other">{acc.tkCatOther}</option>
+                {TICKET_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {categoryLabels[cat]}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-xs font-semibold">
+                <label htmlFor="tk-order-input" className="text-xs font-semibold">
                   {acc.tkOrderNoLabel}
                   {tkCategory === 'after_sale' ? (
                     <span style={{ color: 'var(--danger)' }}>{acc.tkOrderRequiredHint}</span>
@@ -176,7 +186,7 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
                       {acc.tkOrderOptionalHint}
                     </span>
                   )}
-                </span>
+                </label>
                 <button
                   type="button"
                   onClick={() => setManualOrderMode((m) => !m)}
@@ -189,6 +199,7 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
 
               {!manualOrderMode ? (
                 <select
+                  id="tk-order-input"
                   required={tkCategory === 'after_sale'}
                   value={orders.some((o) => o.order_no === tkOrderNo) ? tkOrderNo : ''}
                   onChange={(e) => {
@@ -225,6 +236,7 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
                 </select>
               ) : (
                 <input
+                  id="tk-order-input"
                   type="text"
                   required={tkCategory === 'after_sale'}
                   value={tkOrderNo}
@@ -248,8 +260,11 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
           )}
 
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.tkSubjectLabel}</div>
+            <label htmlFor="tk-subject" className="block text-xs font-semibold mb-1">
+              {acc.tkSubjectLabel}
+            </label>
             <input
+              id="tk-subject"
               type="text"
               required
               value={tkSubject}
@@ -259,8 +274,11 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
             />
           </div>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.tkContentLabel}</div>
+            <label htmlFor="tk-content" className="block text-xs font-semibold mb-1">
+              {acc.tkContentLabel}
+            </label>
             <textarea
+              id="tk-content"
               rows={4}
               required
               value={tkContent}
@@ -295,6 +313,7 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
             await ticketsQuery.refetch();
           }}
           onToast={onToast}
+          onError={onError}
         />
       ) : (
         <div className="paper-card rounded-2xl p-5">

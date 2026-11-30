@@ -2,17 +2,23 @@
  * 订单完整详情抽屉弹窗：查看明文卡密、买家自定义表单、买家 IP（一键拉黑）、风控放行与人工发货/掉单补单
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { Ban, CheckCircle2, Loader2, Send, ShieldAlert, X } from 'lucide-react';
-import { useState } from 'react';
-import { adminRiskApi } from '../../api/admin-risk.api';
+import { useEffect, useState } from 'react';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import {
+  useAddIpBlacklistMutation,
+  useAdminOrderDetailQuery,
+  useApproveRiskOrderMutation,
+  useManualConfirmOrderMutation,
+} from '../../queries/admin-ops.queries';
 
 interface AdminOrderDetailDrawerProps {
   orderNo: string | null;
   onClose: () => void;
-  onChanged: () => Promise<void>;
+  onChanged?: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -23,15 +29,23 @@ export function AdminOrderDetailDrawer({
   showToast,
 }: AdminOrderDetailDrawerProps) {
   const rf = useRiskControlI18n();
+  const aa = useAdminAgentsI18n();
+  const m = useCommonModalsI18n();
   const [manualPayload, setManualPayload] = useState('');
   const [manualNote, setManualNote] = useState('');
-  const [busy, setBusy] = useState(false);
 
-  const detailQuery = useQuery({
-    queryKey: ['admin', 'order-detail', orderNo],
-    queryFn: () => adminRiskApi.getOrderDetail(orderNo as string),
-    enabled: Boolean(orderNo),
-  });
+  const detailQuery = useAdminOrderDetailQuery(orderNo);
+  const banIpMutation = useAddIpBlacklistMutation();
+  const approveMutation = useApproveRiskOrderMutation();
+  const manualConfirmMutation = useManualConfirmOrderMutation();
+  const busy = banIpMutation.isPending || approveMutation.isPending || manualConfirmMutation.isPending;
+
+  useEffect(() => {
+    if (orderNo !== null) {
+      setManualPayload('');
+      setManualNote('');
+    }
+  }, [orderNo]);
 
   if (!orderNo) return null;
 
@@ -42,44 +56,40 @@ export function AdminOrderDetailDrawer({
     ['pending_payment', 'expired', 'paid', 'fulfillment_failed', 'risk_review'].includes(order.status);
 
   const handleBanIp = async (ip: string) => {
-    setBusy(true);
+    if (busy) return;
     try {
-      await adminRiskApi.addIpBlacklist(ip, `Order ${orderNo}`);
+      await banIpMutation.mutateAsync({ ipPattern: ip, reason: `Order ${orderNo}` });
       showToast(rf.riskIpAddedToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setBusy(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
   const handleApproveRisk = async () => {
-    setBusy(true);
+    if (busy) return;
     try {
-      const res = await adminRiskApi.approveRiskOrder(orderNo, manualNote.trim());
+      const res = await approveMutation.mutateAsync({ orderNo, note: manualNote.trim() });
       showToast(fmt(rf.ordApproveRiskToast, { status: res.status }));
-      await detailQuery.refetch();
-      await onChanged();
+      await onChanged?.();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setBusy(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
   const handleManualConfirm = async () => {
-    setBusy(true);
+    if (busy) return;
     try {
-      const res = await adminRiskApi.manualConfirmOrder(orderNo, manualPayload, manualNote.trim());
+      const res = await manualConfirmMutation.mutateAsync({
+        orderNo,
+        manualPayload,
+        note: manualNote.trim(),
+      });
       setManualPayload('');
       setManualNote('');
       showToast(fmt(rf.ordManualConfirmToast, { status: res.status }));
-      await detailQuery.refetch();
-      await onChanged();
+      await onChanged?.();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setBusy(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -99,6 +109,7 @@ export function AdminOrderDetailDrawer({
           <button
             type="button"
             onClick={onClose}
+            aria-label={m.closeBtnAria}
             className="p-1.5 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
           >

@@ -17,13 +17,14 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { HeaderLinksEditor } from '../../components/HeaderLinksEditor';
 import { SupportConfigEditor } from '../../components/SupportConfigEditor';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useUpdateAdminSettingsMutation } from '../../queries/admin.queries';
 import { AdminNotifyCard, type NotifyConfigState } from '../admin-ops';
 import { Admin2FaPanel } from './Admin2FaPanel';
 import { AdminPaymentsTab } from './AdminPaymentsTab';
@@ -56,12 +57,31 @@ interface AdminSettingsTabProps {
   notifyConfig?: NotifyConfigState;
   paymentPlugins: AdminOverview['payment_plugins'];
   fxSnapshot?: AdminOverview['fx_snapshot'];
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
 
 const MAIN_ACCENT_PRESETS = ['#D97757', '#2D6A57', '#3B6FD8', '#7C5CFA', '#B85D3B', '#1F6F78'];
+
+const SETTINGS_TAB_WHITELIST_KEYS = [
+  'brand_name',
+  'brand_logo_url',
+  'brand_tagline',
+  'hero_title',
+  'hero_subtitle',
+  'theme_accent',
+  'default_view_mode',
+  'show_smart_bar',
+  'legal_terms',
+  'legal_privacy',
+  'legal_refund',
+  'header_links_json',
+  'support_label',
+  'support_url',
+  'support_note',
+  'support_media_json',
+  'support_links_json',
+] as const;
 
 export function AdminSettingsTab({
   initialSubTab = 'brand',
@@ -70,14 +90,16 @@ export function AdminSettingsTab({
   notifyConfig,
   paymentPlugins,
   fxSnapshot,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: AdminSettingsTabProps) {
   const ac = useAdminCoreI18n();
+  const aa = useAdminAgentsI18n();
   const oa = useOAuthI18n();
   const pc = useExtensionsI18n();
   const rf = useRiskControlI18n();
+  const updateSettingsMutation = useUpdateAdminSettingsMutation();
+  const savingSettings = updateSettingsMutation.isPending;
   const [subTab, setSubTab] = useState<SettingsSubTab>(initialSubTab);
   const prevInitialSubTabRef = useRef(initialSubTab);
   useEffect(() => {
@@ -105,10 +127,20 @@ export function AdminSettingsTab({
   ];
 
   const handleSaveSettings = async () => {
-    await adminApi.updateSettings(settingsDraft);
-    await onReload();
-    onStorefrontUpdated();
-    showToast(ac.setSavedToast);
+    if (savingSettings) return;
+    // 仅提交基础品牌与导航客服白名单键，防止与公告中心/返佣设置互相覆盖
+    const payload: Record<string, string> = {};
+    for (const key of SETTINGS_TAB_WHITELIST_KEYS) {
+      const val = settingsDraft[key];
+      if (typeof val === 'string') payload[key] = val;
+    }
+    try {
+      await updateSettingsMutation.mutateAsync(payload);
+      onStorefrontUpdated();
+      showToast(ac.setSavedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   return (
@@ -275,11 +307,12 @@ export function AdminSettingsTab({
 
           <button
             type="button"
+            disabled={savingSettings}
             onClick={() => void handleSaveSettings()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
-            <Save className="w-4 h-4" />
+            {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             {ac.setSaveBtn}
           </button>
         </div>
@@ -320,11 +353,12 @@ export function AdminSettingsTab({
 
           <button
             type="button"
+            disabled={savingSettings}
             onClick={() => void handleSaveSettings()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
-            <Save className="w-4 h-4" />
+            {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             {ac.setSaveBtn}
           </button>
         </div>
@@ -334,7 +368,6 @@ export function AdminSettingsTab({
         <AdminPaymentsTab
           plugins={paymentPlugins}
           fxSnapshot={fxSnapshot}
-          onReload={onReload}
           onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />
@@ -364,9 +397,7 @@ export function AdminSettingsTab({
 
       {subTab === 'webhooks' && <AdminWebhooksPanel showToast={showToast} />}
 
-      {subTab === 'notify' && (
-        <AdminNotifyCard notifyConfig={notifyConfig} onReload={onReload} showToast={showToast} />
-      )}
+      {subTab === 'notify' && <AdminNotifyCard notifyConfig={notifyConfig} showToast={showToast} />}
 
       {subTab === 'risk' && <AdminRiskControlTab showToast={showToast} />}
 

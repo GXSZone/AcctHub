@@ -25,9 +25,6 @@ export const docsJa: DocsDict = {
   authCardDescPart2: '、会員操作はログイン JWT、公開書き込みエンドポイントは ',
   authCardDescPart3: ' に対応。',
   tenantCardTitle: 'エッジ・マルチテナント',
-  tenantCardDescPart1: 'クエリ ',
-  tenantCardDescPart2: ' またはヘッダー ',
-  tenantCardDescPart3: ' 指定で代理店ごとの販売上乗せ価格を返却。',
   sandboxTitlePrefix: 'API サンドボックスデバッグ設定（',
   sandboxModeAuthed: '認定代理店・管理者 · 実リクエスト対応（3秒クールダウン）',
   sandboxModeGuest: 'ゲストモード · ローカル静的モックのみ（バックエンド非課金）',
@@ -36,8 +33,6 @@ export const docsJa: DocsDict = {
     'CC 攻撃保護が有効です：ゲスト時はブラウザ内の静的モックを返却し D1 へ問い合わせません。認定代理店アカウントでログインするとご自身の API キーで実通信テストが可能です。',
   apiKeyLabel: '連携用 API キー（ログイン時に自動入力・公開キーの事前設定なし）',
   apiKeyPlaceholder: '認定代理店でログインするか ah_agent_... キーを入力',
-  tenantSlugLabel: '任意ストア Slug（スニペット生成用）',
-  tenantSlugPlaceholder: '空欄でメインストア基準（例：my-shop）',
   errGuestMockNote:
     '現在はゲスト静的モックモードのため実サーバーへ送信されていません。認定代理店アカウントでログインすると実リクエストが可能です。',
   errWriteProtectedNote:
@@ -80,7 +75,7 @@ export const docsJa: DocsDict = {
 
   epResellerBalTitle: '代理店残高と報酬ステータス照会',
   epResellerBalSum:
-    'B2B API キー認証で現在の仕入れ残高・デフォルト報酬率・累計収益を返却します。自動発注前の残高確認に推奨されます。',
+    'B2B API キー認証で現在の仕入れ残高・ランク名と仕入割引率（tier_discount_rate）・累計チャージ額・累計収益を返却します。自動発注前の残高確認に推奨されます。',
   epResellerBalP1: '固定形式：Bearer ah_agent_...',
   epResellerProdTitle: '全商品の最新価格表・卸在庫を取得',
   epResellerProdSum:
@@ -90,6 +85,7 @@ export const docsJa: DocsDict = {
   epResellerOrderSum:
     'delivered は納品済みです。upstream_pending は引き落とし済みで cards が空のため、元の注文を照会してください。',
   epResellerOrderP6: '同じ発注に使う冪等キー。最大 64 文字',
+  epResellerOrderOutTrade: '外部システム向けの冪等注文番号互換エイリアス（idempotency_key と同等）',
   epResellerOrderStatusTitle: '仕入れ注文の状態を照会',
   epResellerOrderStatusSum:
     '同じ代理店キーで元の注文番号か冪等キーを指定します。照会では新規注文は作成されません。',
@@ -105,9 +101,10 @@ export const docsJa: DocsDict = {
 
   epSfBootTitle: 'ストア初期設定・マルチテナントコンテキスト取得',
   epSfBootSum:
-    '接続ホスト名 `Host` または `?tenant=<slug>` / `X-Tenant-Slug` を自動判別し、ブランド設定・カテゴリツリー・在庫件数・お知らせ・有効決済手段を返却します。',
-  epSfBootP1: '代理店サブストア Slug（例：studio）指定で独自ブランド・上乗せ価格を適用',
-  epSfBootP2: '?tenant クエリと同等（SPA リクエスト向け）',
+    '接続ホスト名 `Host` のみに基づいてストアコンテキストを自動判別し、ブランド設定・カテゴリツリー・在庫件数・お知らせ・有効決済手段を返却します（?tenant= は解析しません）。',
+  epSfBootP1:
+    'リクエストの Host ヘッダー（例：studio.example.com）。これにより店舗と価格設定がルーティングされます',
+  epSfBootP2: 'ドキュメント参照用（実際のテナントは Host のみで決定）',
   epSfProdTitle: '商品カタログ・リアルタイム在庫一覧',
   epSfProdSum:
     'カテゴリ Slug（`featured` / `all` / 任意カテゴリ）、キーワード、タグによる絞り込みに対応し、販売価格はテナント設定を自動反映します。',
@@ -118,6 +115,8 @@ export const docsJa: DocsDict = {
   epSfDetailSum:
     'Markdown 詳細、注意事項、仕様別在庫（`spec_stock`）、共有シート占有状況、カスタム入力項目、FAQ を返却します。',
   epSfDetailP1: '商品 ID（例：1）または Slug',
+  epSfDetailP2:
+    'パスコード保護商品のアクセスコード（任意・access_code クエリまたは X-Product-Access-Code ヘッダー）',
   epSfConciergeTitle: 'Claude 自然言語プラン提案マッチ',
   epSfConciergeSum:
     '自然言語の要望を解析して在庫から最適なプラン構成をスコアリングし、推奨理由とともに返却します。',
@@ -132,6 +131,8 @@ export const docsJa: DocsDict = {
   epOrdCreateP4: '納品・照会用メールアドレス',
   epOrdCreateP5: 'balance | 有効化された決済プラグイン ID',
   epOrdCreateP6: 'カスタム入力フィールド値（対象メールアドレス等）',
+  epOrdCreateOpt:
+    '任意パラメータ：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
   epOrdLookupTitle: '注文照会・納品認証情報取得',
   epOrdLookupSum:
     'ゲストは照会番号で注文を確認できます。ログイン後 `q` を省略すると、このサイトの自分の注文を 1 ページ最大 50 件ずつ取得できます。',
@@ -146,14 +147,14 @@ export const docsJa: DocsDict = {
   epAuthLoginP1: '登録メールアドレス',
   epAuthLoginP2: 'パスワード',
   epAuthLoginP3: 'Cloudflare Turnstile 検証トークン（本番環境で有効時に必須）',
+  epAuthLoginTotp: '2FA 有効アカウントの 6 桁ワンタイムコード（任意）',
   epAgentApplyTitle: '有効な代理店ストアの更新',
   epAgentApplySum:
-    'ログインした会員は POST /api/agent/recharge で代理店ランクを有効にし、GET /api/agent/me で状態を確認できます。有効な代理店は PUT /api/agent/brand で店舗の識別子、ブランド、ドメイン、上乗せ率を更新します。POST /api/agent/apply も同じ更新を行います。POST /api/agent/rotate-key にも有効な代理店資格が必要です。',
+    'ログイン会員は POST /api/agent/recharge で代理店ランクを有効化（開設時に desired_slug 指定可）し、GET /api/agent/me で状態確認できます。有効代理店は PUT /api/agent/brand でブランド名・タグライン・サポート・上乗せ率・テーマを更新します。slug は開設後永久固定となり、別値を渡すと 403 が返ります。',
   epAgentApplyP1: '有効な代理店の JWT：Bearer <jwt>',
-  epAgentApplyP2: '3〜24文字の小文字英数字・ハイフン',
+  epAgentApplyP2: 'ストア接頭辞（開設後は固定で変更不可。省略または既存値のみ可）',
   epAgentApplyP3: '独自ストアブランド名',
   epAgentApplyP4: '標準価格への上乗せ率（0–200%）',
-  epAgentApplyP5: 'Cloudflare for SaaS 独自ドメイン',
 
   epAdminOverviewTitle: '管理コンソール全体データ & CMS API 群',
   epAdminOverviewSum:
@@ -171,4 +172,14 @@ export const docsJa: DocsDict = {
   demoConciergePrompt: '開発で Claude と Cursor、休日に 4K Netflix を使いたい',
   demoConciergeReason: 'ご要望に合致する最適プランを4件厳選しました...',
   demoAgentBrand: 'Aurora AI ショップ',
+  epOrdCreateQueryPwd: '任意の注文照会パスワード（最大 64 文字）',
+  epOrdCreateCoupon: '任意のクーポンコード',
+  epOrdCreateUsePromo: '紹介クレジットを 1:1 で充当するかどうか',
+  epOrdCreateAccessCode: 'パスコード保護商品のアクセスコード',
+  epOrdCreateCardId: 'カード指定購入時のカード ID',
+  epOrdCreateGbMode: 'グループ購入モード：start（開始）または join（参加）',
+  epOrdCreateGbCode: 'グループ購入コード（join 時に指定）',
+  epOrdCreateIdemKey: 'クライアント冪等キー（ord_<uuid> 推奨、最大 64 文字）',
+  epOrdCreateSecret: 'idempotency_key と対になる 64 桁 16 進シークレット',
+  epOrdCreateTurnstile: 'Cloudflare Turnstile 検証トークン（ゲスト購入有効時に必須）',
 };

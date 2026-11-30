@@ -169,4 +169,6 @@ export const storefrontZhTW: StorefrontDict = {
   guestLoginRequiredToast: '目前站點尚未開啟自動寄信，請先登入後再下單',
   couponAppliedToast: '已套用優惠券「{name}」，現折 ¥{amount}',
   restockDoneToast: '已登記缺貨提醒，補貨後將通知 {email}',
+  restockEmailInvalid: '請輸入格式正確的電子信箱位址。',
+  copyFailToast: '複製失敗，請手動複製',
 };

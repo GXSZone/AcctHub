@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Save,
 } from 'lucide-react';
+import { memo } from 'react';
 import type { AgentPricingProductRow } from '../../../api/agent.api';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
@@ -37,7 +38,7 @@ interface AgentPricingProductCardProps {
   onToggleListing: () => void;
 }
 
-export function AgentPricingProductCard({
+function AgentPricingProductCardInner({
   product: p,
   isExpanded,
   selectedKeys,
@@ -362,3 +363,20 @@ export function AgentPricingProductCard({
     </div>
   );
 }
+
+export const AgentPricingProductCard = memo(AgentPricingProductCardInner, (prev, next) => {
+  if (prev.product !== next.product || prev.isExpanded !== next.isExpanded) return false;
+  const pid = next.product.product_id;
+  if ((prev.savingProductId === pid) !== (next.savingProductId === pid)) return false;
+  if ((prev.togglingProductId === pid) !== (next.togglingProductId === pid)) return false;
+  const prefix = `${pid}:`;
+  const prevSavingMine = prev.savingKey?.startsWith(prefix) ? prev.savingKey : null;
+  const nextSavingMine = next.savingKey?.startsWith(prefix) ? next.savingKey : null;
+  if (prevSavingMine !== nextSavingMine) return false;
+  for (const s of next.product.specs) {
+    const key = `${pid}:${s.spec_id}`;
+    if (prev.drafts[key] !== next.drafts[key]) return false;
+    if (prev.selectedKeys.has(key) !== next.selectedKeys.has(key)) return false;
+  }
+  return true;
+});

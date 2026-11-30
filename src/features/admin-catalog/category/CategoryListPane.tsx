@@ -15,11 +15,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
-import { adminApi } from '../../../api/admin.api';
 import { BrandBadge } from '../../../components/BrandIcon';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { fmt } from '../../../i18n';
+import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
+import { useDeleteAdminCategoryMutation } from '../../../queries/admin.queries';
 import type { AdminCategoryItem, AdminGroupItem } from './AdminCategoryManager';
 
 interface CategoryListPaneProps {
@@ -36,7 +37,6 @@ interface CategoryListPaneProps {
   onEditCategory: (c: AdminCategoryItem) => void;
   onCommitOrder: (nextOrdered: AdminCategoryItem[]) => Promise<void>;
   onJumpToCategoryProducts: (categoryId: number) => void;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -62,13 +62,15 @@ export function CategoryListPane({
   onEditCategory,
   onCommitOrder,
   onJumpToCategoryProducts,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: CategoryListPaneProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
+  const deleteCategoryMutation = useDeleteAdminCategoryMutation();
   const [dragCatId, setDragCatId] = useState<number | null>(null);
   const [dragOverCatId, setDragOverCatId] = useState<number | null>(null);
+  const [deletingCatId, setDeletingCatId] = useState<number | null>(null);
 
   return (
     <div className="lg:col-span-7 xl:col-span-8 paper-card rounded-2xl overflow-hidden">
@@ -249,6 +251,7 @@ export function CategoryListPane({
                             backgroundColor: 'var(--bg-surface)',
                           }}
                           title={act.catMoveUpTitle}
+                          aria-label={act.catMoveUpTitle}
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -262,6 +265,7 @@ export function CategoryListPane({
                             backgroundColor: 'var(--bg-surface)',
                           }}
                           title={act.catMoveDownTitle}
+                          aria-label={act.catMoveDownTitle}
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -279,7 +283,9 @@ export function CategoryListPane({
                     </button>
                     <button
                       type="button"
+                      disabled={deletingCatId === c.id}
                       onClick={async () => {
+                        if (deletingCatId !== null) return;
                         const extra =
                           counts.total > 0 ? fmt(act.catDeleteExtraWithProds, { count: counts.total }) : '';
                         const ok = await openConfirm({
@@ -289,14 +295,21 @@ export function CategoryListPane({
                           tone: 'danger',
                         });
                         if (!ok) return;
-                        await adminApi.deleteCategory(c.id);
-                        await onReload();
-                        onStorefrontUpdated();
-                        showToast(fmt(act.catDeletedToast, { name: c.name }));
+                        setDeletingCatId(c.id);
+                        try {
+                          await deleteCategoryMutation.mutateAsync(c.id);
+                          onStorefrontUpdated();
+                          showToast(fmt(act.catDeletedToast, { name: c.name }));
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setDeletingCatId(null);
+                        }
                       }}
-                      className="p-1.5 rounded-lg cursor-pointer"
+                      className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                       style={{ color: 'var(--danger)' }}
                       title={act.catDeleteTitleAttr}
+                      aria-label={act.catDeleteTitleAttr}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

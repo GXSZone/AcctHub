@@ -6,7 +6,6 @@ import { ASYNC_PAYMENT_PROVIDERS } from '@shared/constants/enums';
 import { discountDisplay } from '@shared/domain/money';
 import { AlertTriangle, CheckCircle2, CreditCard, Loader2, Lock, ShieldCheck, Wallet, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { agentApi } from '../../api/agent.api';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
@@ -27,6 +26,7 @@ interface AgentTierPayModalProps {
   neutralBaseDomain?: string;
   paymentMethods: PaymentMethod[];
   submitting: boolean;
+  onCheckSlug?: (slug: string) => Promise<{ available: boolean; reason?: string; suggestions?: string[] }>;
   onClose: () => void;
   onConfirmPay: (payload: TierPayConfirmPayload) => void;
 }
@@ -46,6 +46,7 @@ export function AgentTierPayModal({
   neutralBaseDomain = '',
   paymentMethods,
   submitting,
+  onCheckSlug,
   onClose,
   onConfirmPay,
 }: AgentTierPayModalProps) {
@@ -82,6 +83,19 @@ export function AgentTierPayModal({
   }, [ag.payModalBalanceHint, ag.payModalBalanceName, paymentMethods, userBalance]);
 
   const [selected, setSelected] = useState('');
+  const tierId = tier?.id ?? null;
+
+  useEffect(() => {
+    if (!open || tierId === null) {
+      setDesiredBrand('');
+      setDesiredSlug('');
+      setSlugCheck({ state: 'idle', reason: '', suggestions: [] });
+      return;
+    }
+    setDesiredBrand('');
+    setDesiredSlug('');
+    setSlugCheck({ state: 'idle', reason: '', suggestions: [] });
+  }, [open, tierId]);
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +106,9 @@ export function AgentTierPayModal({
       return options[0]?.id || '';
     });
   }, [open, options]);
+
+  const onCheckSlugRef = useRef(onCheckSlug);
+  onCheckSlugRef.current = onCheckSlug;
 
   // 首次开通时对用户输入的二级域名前缀做防抖实时查重
   useEffect(() => {
@@ -105,11 +122,13 @@ export function AgentTierPayModal({
       setSlugCheck({ state: 'conflict', reason: ag.bdSlugMinErr, suggestions: [] });
       return;
     }
+    const checkSlug = onCheckSlugRef.current;
+    if (!checkSlug) return;
     setSlugCheck({ state: 'checking', reason: '', suggestions: [] });
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await agentApi.checkSlug(cleaned);
+        const res = await checkSlug(cleaned);
         if (cancelled) return;
         if (res.available) {
           setSlugCheck({ state: 'available', reason: '', suggestions: [] });

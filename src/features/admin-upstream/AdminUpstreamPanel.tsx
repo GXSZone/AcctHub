@@ -14,15 +14,16 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { type UpstreamItemRecord, type UpstreamSourceRecord, upstreamApi } from '../../api/upstream.api';
+import type { UpstreamItemRecord, UpstreamSourceRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
 import {
+  useSyncUpstreamSourceMutation,
   useUpstreamBindingsQuery,
   useUpstreamItemsQuery,
   useUpstreamLedgerQuery,
   useUpstreamSourcesQuery,
-} from '../../queries/admin.queries';
+} from '../../queries/upstream.queries';
 import { UpstreamBindingsTable } from './UpstreamBindingsTable';
 import { type AdminProductBrief, UpstreamBindSkuCard } from './UpstreamBindSkuCard';
 import { UpstreamItemsTable } from './UpstreamItemsTable';
@@ -60,6 +61,7 @@ export function AdminUpstreamPanel({
   const bindingsQuery = useUpstreamBindingsQuery(undefined, true);
   const itemsQuery = useUpstreamItemsQuery(selectedSourceId);
   const ledgerQuery = useUpstreamLedgerQuery(true);
+  const syncSourceMutation = useSyncUpstreamSourceMutation();
 
   const sources = sourcesQuery.data?.sources ?? [];
   const logs = sourcesQuery.data?.logs ?? [];
@@ -77,30 +79,16 @@ export function AdminUpstreamPanel({
     }
   }, [sources, selectedSourceId]);
 
-  const reloadSourcesAndBindings = async () => {
-    await Promise.all([sourcesQuery.refetch(), bindingsQuery.refetch()]);
-  };
-
-  const reloadAll = async () => {
-    await Promise.all([
-      sourcesQuery.refetch(),
-      bindingsQuery.refetch(),
-      ledgerQuery.refetch(),
-      selectedSourceId ? itemsQuery.refetch() : Promise.resolve(),
-    ]);
-  };
-
   const handleSyncSource = async (src: UpstreamSourceRecord) => {
     setSyncingId(src.id);
     try {
-      const res = await upstreamApi.syncSource(src.id);
+      const res = await syncSourceMutation.mutateAsync(src.id);
       showToast(
         res.alerts?.length
           ? `${res.message}${fmt(au.syncAlertsSuffix, { count: res.alerts.length })}`
           : res.message
       );
       setSelectedSourceId(src.id);
-      await reloadAll();
       onStorefrontUpdated();
     } catch (err) {
       showToast(err instanceof Error ? err.message : au.syncFailedFallback);
@@ -234,7 +222,6 @@ export function AdminUpstreamPanel({
             setEditingSourceId(src.id);
           }}
           onSyncSource={handleSyncSource}
-          onReloadSources={reloadSourcesAndBindings}
           showToast={showToast}
         />
       )}
@@ -243,7 +230,6 @@ export function AdminUpstreamPanel({
         <div className="space-y-6">
           <UpstreamBindingsTable
             bindings={bindings}
-            onReloadAll={reloadAll}
             onStorefrontUpdated={onStorefrontUpdated}
             showToast={showToast}
           />
@@ -259,7 +245,6 @@ export function AdminUpstreamPanel({
             onSyncSource={handleSyncSource}
             onInspectItem={setInspectItem}
             onOpenBindModal={setBindModalItem}
-            onReloadAfterItemUpdate={reloadAll}
             onStorefrontUpdated={onStorefrontUpdated}
             showToast={showToast}
           />
@@ -268,7 +253,6 @@ export function AdminUpstreamPanel({
             item={bindModalItem}
             products={products}
             onClose={() => setBindModalItem(null)}
-            onBound={reloadSourcesAndBindings}
             onStorefrontUpdated={onStorefrontUpdated}
             showToast={showToast}
           />
@@ -290,7 +274,9 @@ export function AdminUpstreamPanel({
           upOrders={ledgerQuery.data?.upstream_orders ?? []}
           sources={sources}
           ledgerLoading={ledgerQuery.isFetching}
-          onRefresh={reloadAll}
+          onRefresh={async () => {
+            await ledgerQuery.refetch();
+          }}
           showToast={showToast}
         />
       )}
@@ -302,10 +288,7 @@ export function AdminUpstreamPanel({
         editingSourceMeta={editingSourceMeta}
         categories={categories}
         onClose={() => setEditingSourceId(null)}
-        onSaved={async (targetId) => {
-          setSelectedSourceId(targetId);
-          await reloadAll();
-        }}
+        onSaved={(targetId) => setSelectedSourceId(targetId)}
         onStorefrontUpdated={onStorefrontUpdated}
         showToast={showToast}
       />

@@ -4,9 +4,10 @@
 
 import { CheckCircle2, Loader2, Sparkles, Wand2, X } from 'lucide-react';
 import { useState } from 'react';
-import { type AiOptimizeSuggestion, aiApi } from '../../../api/ai.api';
+import type { AiOptimizeSuggestion } from '../../../api/ai.api';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
+import { useOptimizeProductAiMutation } from '../../../queries/admin.queries';
 import type { EditableProduct } from './product-editor.types';
 
 interface ProductAiAssistantPanelProps {
@@ -25,10 +26,10 @@ export function ProductAiAssistantPanel({
   onApply,
 }: ProductAiAssistantPanelProps) {
   const ape = useAdminProductEditorI18n();
+  const optimizeMutation = useOptimizeProductAiMutation();
   const [aiScope, setAiScope] = useState<'all' | 'titles' | 'detail' | 'faq'>('all');
   const [aiTone, setAiTone] = useState<'editorial' | 'conversion' | 'technical'>('editorial');
   const [aiInstruction, setAiInstruction] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
   const [aiSuggestion, setAiSuggestion] = useState<{
     model: string;
@@ -36,9 +37,10 @@ export function ProductAiAssistantPanel({
     data: AiOptimizeSuggestion;
   } | null>(null);
   const [aiSelectedFields, setAiSelectedFields] = useState<Record<string, boolean>>({});
+  const aiLoading = optimizeMutation.isPending;
 
   const runAiOptimize = async () => {
-    setAiLoading(true);
+    if (aiLoading) return;
     setAiError('');
     try {
       const catName = categories.find((c) => c.id === draft.category_id)?.name;
@@ -46,7 +48,7 @@ export function ProductAiAssistantPanel({
         .split(/[,，]/)
         .map((x) => x.trim())
         .filter(Boolean);
-      const res = await aiApi.optimizeProduct({
+      const res = await optimizeMutation.mutateAsync({
         scope: aiScope,
         tone: aiTone,
         instruction: aiInstruction.trim() || undefined,
@@ -78,8 +80,6 @@ export function ProductAiAssistantPanel({
       setAiSuggestion({ model: res.model, duration_ms: res.duration_ms, data: s });
     } catch (err) {
       setAiError(err instanceof Error ? err.message : ape.peAiFailErr);
-    } finally {
-      setAiLoading(false);
     }
   };
 

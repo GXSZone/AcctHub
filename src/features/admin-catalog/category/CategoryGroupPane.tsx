@@ -4,10 +4,11 @@
 
 import { ArrowDown, ArrowUp, FolderTree, GripVertical, Layers, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { adminApi } from '../../../api/admin.api';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { fmt } from '../../../i18n';
+import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
+import { useDeleteAdminGroupMutation } from '../../../queries/admin.queries';
 import type { AdminGroupItem } from './AdminCategoryManager';
 
 interface CategoryGroupPaneProps {
@@ -21,7 +22,6 @@ interface CategoryGroupPaneProps {
   onCreateGroup: () => void;
   onEditGroup: (g: AdminGroupItem) => void;
   onCommitOrder: (nextOrdered: AdminGroupItem[]) => Promise<void>;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -44,13 +44,15 @@ export function CategoryGroupPane({
   onCreateGroup,
   onEditGroup,
   onCommitOrder,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: CategoryGroupPaneProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
+  const deleteGroupMutation = useDeleteAdminGroupMutation();
   const [dragGroupId, setDragGroupId] = useState<number | null>(null);
   const [dragOverGroupId, setDragOverGroupId] = useState<number | null>(null);
+  const [deletingGroupId, setDeletingGroupId] = useState<number | null>(null);
 
   return (
     <div className="lg:col-span-5 xl:col-span-4 paper-card rounded-2xl overflow-hidden">
@@ -191,6 +193,7 @@ export function CategoryGroupPane({
                   onClick={() => void onCommitOrder(reorderList(sortedGroups, idx, idx - 1))}
                   className="p-1 rounded-md cursor-pointer disabled:opacity-25 hover:bg-black/5"
                   title={act.grpMoveUpTitle}
+                  aria-label={act.grpMoveUpTitle}
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
                 </button>
@@ -200,6 +203,7 @@ export function CategoryGroupPane({
                   onClick={() => void onCommitOrder(reorderList(sortedGroups, idx, idx + 1))}
                   className="p-1 rounded-md cursor-pointer disabled:opacity-25 hover:bg-black/5"
                   title={act.grpMoveDownTitle}
+                  aria-label={act.grpMoveDownTitle}
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                 </button>
@@ -209,12 +213,15 @@ export function CategoryGroupPane({
                   className="p-1 rounded-md cursor-pointer hover:bg-black/5"
                   style={{ color: 'var(--accent)' }}
                   title={act.grpEditTitle}
+                  aria-label={act.grpEditTitle}
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
+                  disabled={deletingGroupId === g.id}
                   onClick={async () => {
+                    if (deletingGroupId !== null) return;
                     const ok = await openConfirm({
                       title: act.grpDeleteTitle,
                       description: fmt(act.grpDeleteDesc, { name: g.name, count: st.cats }),
@@ -222,14 +229,21 @@ export function CategoryGroupPane({
                       tone: 'danger',
                     });
                     if (!ok) return;
-                    await adminApi.deleteGroup(g.id);
-                    await onReload();
-                    onStorefrontUpdated();
-                    showToast(fmt(act.grpDeletedToast, { name: g.name }));
+                    setDeletingGroupId(g.id);
+                    try {
+                      await deleteGroupMutation.mutateAsync(g.id);
+                      onStorefrontUpdated();
+                      showToast(fmt(act.grpDeletedToast, { name: g.name }));
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                    } finally {
+                      setDeletingGroupId(null);
+                    }
                   }}
-                  className="p-1 rounded-md cursor-pointer hover:bg-black/5"
+                  className="p-1 rounded-md cursor-pointer hover:bg-black/5 disabled:opacity-50"
                   style={{ color: 'var(--danger)' }}
                   title={act.grpDeleteTitleAttr}
+                  aria-label={act.grpDeleteTitleAttr}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

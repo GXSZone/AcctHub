@@ -4,13 +4,15 @@
 
 import { GitBranch, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import {
-  type UpstreamBindingRecord,
-  type UpstreamSourceRecord,
-  upstreamApi,
-} from '../../../api/upstream.api';
+import type { UpstreamBindingRecord, UpstreamSourceRecord } from '../../../api/upstream.api';
 import { fmt } from '../../../i18n';
+import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
+import { toast } from '../../../lib/toast';
+import {
+  useDeleteUpstreamBindingMutation,
+  useSaveUpstreamBindingMutation,
+} from '../../../queries/upstream.queries';
 import type { ProductSpec } from '../../../types';
 
 interface ProductSkuBindingsBoxProps {
@@ -18,7 +20,6 @@ interface ProductSkuBindingsBoxProps {
   specs: ProductSpec[];
   skuBindings: UpstreamBindingRecord[];
   upSources: UpstreamSourceRecord[];
-  onReloadBindings: (pid: number) => Promise<void>;
 }
 
 export function ProductSkuBindingsBox({
@@ -26,17 +27,20 @@ export function ProductSkuBindingsBox({
   specs,
   skuBindings,
   upSources,
-  onReloadBindings,
 }: ProductSkuBindingsBoxProps) {
   const ape = useAdminProductEditorI18n();
+  const aa = useAdminAgentsI18n();
+  const saveBindingMutation = useSaveUpstreamBindingMutation();
+  const deleteBindingMutation = useDeleteUpstreamBindingMutation();
   const [newBindSpecId, setNewBindSpecId] = useState(specs[0]?.id || 'default');
   const [newBindSourceId, setNewBindSourceId] = useState(upSources[0]?.id || 0);
   const [newBindItemId, setNewBindItemId] = useState('');
   const [newBindUpSpecId, setNewBindUpSpecId] = useState('');
   const [newBindMode, setNewBindMode] = useState<'local_first' | 'upstream_only'>('local_first');
   const [newBindStrategy, setNewBindStrategy] = useState<'priority' | 'lowest_cost'>('priority');
-  const [newBindPriority, setNewBindPriority] = useState(10);
-  const [bindBusy, setBindBusy] = useState(false);
+  const [newBindPriority, setNewBindPriority] = useState('10');
+  const [deletingBindingId, setDeletingBindingId] = useState<number | null>(null);
+  const bindBusy = saveBindingMutation.isPending;
 
   const effectiveSourceId = newBindSourceId || upSources[0]?.id || 0;
 
@@ -98,13 +102,22 @@ export function ProductSkuBindingsBox({
               </div>
               <button
                 type="button"
+                disabled={deletingBindingId === b.id || bindBusy}
                 onClick={async () => {
-                  await upstreamApi.deleteBinding(b.id, productId);
-                  await onReloadBindings(productId);
+                  if (deletingBindingId !== null) return;
+                  setDeletingBindingId(b.id);
+                  try {
+                    await deleteBindingMutation.mutateAsync({ bindingId: b.id, productId });
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+                  } finally {
+                    setDeletingBindingId(null);
+                  }
                 }}
-                className="p-1.5 rounded-lg cursor-pointer"
+                className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                 style={{ color: 'var(--danger)' }}
                 title={ape.peBindRemoveTitle}
+                aria-label={ape.peBindRemoveTitle}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -176,7 +189,13 @@ export function ProductSkuBindingsBox({
             type="number"
             min={1}
             value={newBindPriority}
-            onChange={(e) => setNewBindPriority(Number(e.target.value) || 10)}
+            onChange={(e) => setNewBindPriority(e.target.value)}
+            onBlur={() => {
+              const parsed = Number(newBindPriority);
+              if (newBindPriority.trim() === '' || !Number.isFinite(parsed) || parsed < 1) {
+                setNewBindPriority('10');
+              }
+            }}
             placeholder={ape.peBindPriorityPh}
             className="acct-input py-1.5 font-mono-num text-[11px]"
           />
@@ -184,10 +203,12 @@ export function ProductSkuBindingsBox({
             type="button"
             disabled={bindBusy || !newBindItemId.trim() || !effectiveSourceId}
             onClick={async () => {
-              if (!newBindItemId.trim() || !effectiveSourceId) return;
-              setBindBusy(true);
+              if (!newBindItemId.trim() || !effectiveSourceId || bindBusy) return;
+              const parsedPriority = Number(newBindPriority);
+              const safePriority =
+                Number.isFinite(parsedPriority) && parsedPriority >= 1 ? Math.floor(parsedPriority) : 10;
               try {
-                await upstreamApi.saveBinding({
+                await saveBindingMutation.mutateAsync({
                   product_id: productId,
                   spec_id: newBindSpecId || 'default',
                   source_id: effectiveSourceId,
@@ -195,13 +216,12 @@ export function ProductSkuBindingsBox({
                   upstream_spec_id: newBindUpSpecId.trim(),
                   fulfillment_mode: newBindMode,
                   routing_strategy: newBindStrategy,
-                  priority: newBindPriority,
+                  priority: safePriority,
                 });
                 setNewBindItemId('');
                 setNewBindUpSpecId('');
-                await onReloadBindings(productId);
-              } finally {
-                setBindBusy(false);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
               }
             }}
             className="px-3 py-1.5 rounded-xl font-semibold cursor-pointer disabled:opacity-50"

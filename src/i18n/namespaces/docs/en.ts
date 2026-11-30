@@ -25,9 +25,6 @@ export const docsEn: DocsDict = {
   authCardDescPart2: '; members use JWT; public write routes support ',
   authCardDescPart3: ' verification.',
   tenantCardTitle: 'Edge Multi-Tenancy',
-  tenantCardDescPart1: 'Pass ',
-  tenantCardDescPart2: ' or header ',
-  tenantCardDescPart3: ' to apply reseller store markups automatically.',
   sandboxTitlePrefix: 'Interactive API Sandbox (',
   sandboxModeAuthed: 'Verified Partner/Admin · Live debug with 3s cooldown',
   sandboxModeGuest: 'Guest Mode · Local static mock only, zero backend quota',
@@ -36,8 +33,6 @@ export const docsEn: DocsDict = {
     'Anti-CC protection active: guests receive static mock responses without querying D1. Sign in as a verified partner or admin to test against live endpoints with your API key.',
   apiKeyLabel: 'Partner API Key (auto-filled when signed in; never hardcoded)',
   apiKeyPlaceholder: 'Sign in as partner or paste your ah_agent_... key',
-  tenantSlugLabel: 'Store Slug (optional, for snippet generation)',
-  tenantSlugPlaceholder: 'Leave empty for main store, or enter e.g. my-shop',
   errGuestMockNote:
     'Guest static mock mode: no real backend request was sent. Sign in with a verified partner account to run live requests (3s cooldown).',
   errWriteProtectedNote:
@@ -80,7 +75,7 @@ export const docsEn: DocsDict = {
 
   epResellerBalTitle: 'Query Reseller Balance & Commission',
   epResellerBalSum:
-    'Authenticated with B2B API Key. Returns real-time spendable balance, tier commission rate, and cumulative earnings prior to automated pulls.',
+    'Authenticated with B2B API Key. Returns real-time spendable balance, tier name & discount rate (tier_discount_rate), total recharged, and cumulative earnings prior to automated pulls.',
   epResellerBalP1: 'Format: Bearer ah_agent_...',
   epResellerProdTitle: 'Fetch Live Wholesale Catalog & Stock',
   epResellerProdSum:
@@ -90,6 +85,7 @@ export const docsEn: DocsDict = {
   epResellerOrderSum:
     'A delivered order includes credentials. An upstream_pending order has been charged and returns an empty cards array. Query the original order to check delivery.',
   epResellerOrderP6: 'Stable idempotency key for this purchase, up to 64 characters',
+  epResellerOrderOutTrade: 'Alias for idempotency_key from external order systems',
   epResellerOrderStatusTitle: 'Look Up a Wholesale Order',
   epResellerOrderStatusSum:
     'Use the same reseller key and supply the original order number or idempotency key. The lookup never creates an order.',
@@ -105,9 +101,9 @@ export const docsEn: DocsDict = {
 
   epSfBootTitle: 'Storefront Bootstrap & Tenant Context',
   epSfBootSum:
-    'Resolves incoming `Host`, `?tenant=<slug>`, or `X-Tenant-Slug`, returning brand config, grouped categories tree, item counts, notices, and active payment channels.',
-  epSfBootP1: 'Optional partner store slug (e.g. studio) for custom store markup',
-  epSfBootP2: 'Equivalent to ?tenant query parameter for SPA requests',
+    'Resolves incoming request `Host` strictly to route main or partner storefronts, returning brand config, grouped categories tree, item counts, notices, and active payment channels (?tenant= query params are not parsed).',
+  epSfBootP1: 'Request Host header (e.g. studio.example.com) used to resolve the active storefront',
+  epSfBootP2: 'Documentation reference only; tenant resolution relies solely on Host',
   epSfProdTitle: 'Query Product Catalog & Live Stock',
   epSfProdSum:
     'Supports filtering by category slug (`featured` / `all` / custom slug), keyword query, and tag filter with automatic storefront markup.',
@@ -118,6 +114,8 @@ export const docsEn: DocsDict = {
   epSfDetailSum:
     'Returns rich Markdown content, risk guidelines, multi-SKU pricing, per-spec live inventory (`spec_stock`), shared seat matrix, custom fields, and FAQ.',
   epSfDetailP1: 'Numeric product ID (e.g. 1) or slug',
+  epSfDetailP2:
+    'Optional access code for password-protected products (via access_code query or X-Product-Access-Code header)',
   epSfConciergeTitle: 'Smart Intent Catalog Match',
   epSfConciergeSum:
     'Scores active catalog items against natural language prompts and returns the best bundle recommendations with reasoning.',
@@ -132,6 +130,8 @@ export const docsEn: DocsDict = {
   epOrdCreateP4: 'Delivery & lookup email',
   epOrdCreateP5: 'balance | enabled payment plugin ID',
   epOrdCreateP6: 'Custom checkout field values (e.g. target account email)',
+  epOrdCreateOpt:
+    'Optional checkout fields: query_password, coupon_code, use_promo_balance, access_code, selected_card_id, group_buy_mode, group_buy_code, idempotency_key, checkout_secret, turnstile_token',
   epOrdLookupTitle: 'Order Lookup & Credential Retrieval',
   epOrdLookupSum:
     'Guests use their public lookup number. Signed-in users can omit `q` to page through their own orders on this site, up to 50 per page.',
@@ -146,14 +146,14 @@ export const docsEn: DocsDict = {
   epAuthLoginP1: 'Registered email',
   epAuthLoginP2: 'Account password',
   epAuthLoginP3: 'Cloudflare Turnstile verification token (required in production when enabled)',
+  epAuthLoginTotp: 'Optional 6-digit TOTP code when 2FA is enabled',
   epAgentApplyTitle: 'Update an Active Partner Store',
   epAgentApplySum:
-    'Signed-in members activate a partner tier through POST /api/agent/recharge and can check their status with GET /api/agent/me. An active partner uses PUT /api/agent/brand to update the store slug, brand, domain, and markup. POST /api/agent/apply performs the same update. POST /api/agent/rotate-key also requires an active partner.',
+    'Signed-in members activate a partner tier via POST /api/agent/recharge (optionally setting desired_slug) and inspect status with GET /api/agent/me. Active partners use PUT /api/agent/brand to update brand name, tagline, support settings, markup, and theme; slug is permanently locked after activation (passing a different slug returns 403).',
   epAgentApplyP1: 'Active partner JWT: Bearer <jwt>',
-  epAgentApplyP2: '3–24 lowercase alphanumeric or hyphen characters',
+  epAgentApplyP2: 'Subdomain slug (locked after activation; omit or pass unchanged value)',
   epAgentApplyP3: 'Storefront brand name',
   epAgentApplyP4: 'Markup percentage (0–200)',
-  epAgentApplyP5: 'Cloudflare for SaaS custom domain',
 
   epAdminOverviewTitle: 'Admin Console Overview & CMS Endpoints',
   epAdminOverviewSum:
@@ -171,4 +171,14 @@ export const docsEn: DocsDict = {
   demoConciergePrompt: 'Need Claude + Cursor for coding and 4K Netflix',
   demoConciergeReason: 'Selected 4 matching plans based on your prompt...',
   demoAgentBrand: 'Aurora AI Store',
+  epOrdCreateQueryPwd: 'Optional order lookup password (max 64 chars)',
+  epOrdCreateCoupon: 'Optional coupon code',
+  epOrdCreateUsePromo: 'Whether to apply promo credit 1:1 toward subtotal',
+  epOrdCreateAccessCode: 'Access password for passcode-locked products',
+  epOrdCreateCardId: 'Specific card ID when card selection is enabled',
+  epOrdCreateGbMode: 'Group-buy mode: start or join',
+  epOrdCreateGbCode: 'Group-buy session code (required when group_buy_mode is join)',
+  epOrdCreateIdemKey: 'Client idempotency key (e.g. ord_<uuid>, max 64 chars)',
+  epOrdCreateSecret: '64-hex recovery secret paired with idempotency_key',
+  epOrdCreateTurnstile: 'Cloudflare Turnstile verification token (required for guests when enabled)',
 };

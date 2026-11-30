@@ -189,16 +189,18 @@ it.each([
   [false, '平台将人工审核并激活', '自动签发 HTTPS 证书'],
 ] as const)('[B54] 域名卡片按 SaaS 配置显示接入流程 (%s)', (enabled, expected, hidden) => {
   const html = renderToStaticMarkup(
-    <AgentDomainCard
-      agent={{ slug: 'fixture' } as AgentInfo}
-      domainConfig={{
-        neutral_base_domain: 'example.test',
-        saas_cname_target: 'cname.example.test',
-        cf_saas_enabled: enabled,
-      }}
-      onToast={vi.fn()}
-      onError={vi.fn()}
-    />
+    <QueryClientProvider client={new QueryClient()}>
+      <AgentDomainCard
+        agent={{ slug: 'fixture' } as AgentInfo}
+        domainConfig={{
+          neutral_base_domain: 'example.test',
+          saas_cname_target: 'cname.example.test',
+          cf_saas_enabled: enabled,
+        }}
+        onToast={vi.fn()}
+        onError={vi.fn()}
+      />
+    </QueryClientProvider>
   );
   expect(html).toContain(expected);
   expect(html).not.toContain(hidden);

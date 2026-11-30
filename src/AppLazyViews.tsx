@@ -12,9 +12,8 @@ export const AuthModal = lazy(() => import('./components/AuthModal').then((m) =>
 export const AnnouncementDrawer = lazy(() =>
   import('./components/AnnouncementDrawer').then((m) => ({ default: m.AnnouncementDrawer }))
 );
-export const WelcomePopupModal = lazy(() =>
-  import('./components/WelcomePopupModal').then((m) => ({ default: m.WelcomePopupModal }))
-);
+// WelcomePopupModal 体积轻量且被 DownlineGlobalPopupHost 等宿主静态引用，统一静态重导出以消除混导 Chunk 警告
+export { WelcomePopupModal } from './components/WelcomePopupModal';
 export const FloatingSupport = lazy(() =>
   import('./components/FloatingSupport').then((m) => ({ default: m.FloatingSupport }))
 );

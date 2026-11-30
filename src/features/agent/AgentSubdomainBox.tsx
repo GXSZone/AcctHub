@@ -3,7 +3,7 @@
  */
 
 import { Check, Copy, Lock } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 
 export function AgentSubdomainBox({
@@ -17,6 +17,15 @@ export function AgentSubdomainBox({
 }) {
   const ag = useAgentI18n();
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const isLocalHost =
     typeof window !== 'undefined' &&
@@ -34,7 +43,10 @@ export function AgentSubdomainBox({
     try {
       await navigator.clipboard.writeText(freeUrlPreview);
       setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 1600);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1600);
     } catch {
       onToast(freeUrlPreview);
     }

@@ -339,4 +339,7 @@ export const agentJa: AgentDict = {
   distSubTabDownlines: '直属パートナー',
   mktSubTabCoupons: '専用クーポン',
   mktSubTabAffiliate: '紹介報酬設定',
+  ovWalletReceivableBadge: '相殺待ち未払 ¥{amount}（出金上限 ¥{net}）',
+  ovWdReceivableNotice: '返金による手数料未払分 ¥{receivable} が優先相殺されます。出金可能上限：¥{max}。',
+  ovWdOffsetSuccessToast: '¥{offset} を相殺し、¥{amount} の出金申請を送信しました（審査待ち）。',
 };

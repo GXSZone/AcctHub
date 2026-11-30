@@ -5,10 +5,14 @@
 import { Loader2, ShieldAlert, Sparkles } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { type AiConfigResponse, type AiProviderType, aiApi } from '../../api/ai.api';
+import type { AiConfigResponse, AiProviderType } from '../../api/ai.api';
 import { fmt } from '../../i18n';
 import { useAdminAiI18n } from '../../i18n/namespaces/admin-ai';
-import { useAdminAiConfigQuery } from '../../queries/admin.queries';
+import {
+  useAdminAiConfigQuery,
+  useTestAiConnectionMutation,
+  useUpdateAiConfigMutation,
+} from '../../queries/admin.queries';
 import { AdminAiConfigForm, buildAiProviderCards } from './AdminAiConfigForm';
 import { type AdminAiProductSample, AdminAiSandbox } from './AdminAiSandbox';
 
@@ -21,6 +25,8 @@ interface AdminAiPanelProps {
 export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminAiPanelProps) {
   const aai = useAdminAiI18n();
   const aiConfigQuery = useAdminAiConfigQuery(true);
+  const updateConfigMutation = useUpdateAiConfigMutation();
+  const testConnectionMutation = useTestAiConnectionMutation();
   const [config, setConfig] = useState<AiConfigResponse | null>(null);
   const [provider, setProvider] = useState<AiProviderType>('openai_compatible');
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
@@ -29,14 +35,15 @@ export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminA
   const [temperature, setTemperature] = useState(0.6);
   const [systemPrompt, setSystemPrompt] = useState('');
 
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     duration_ms?: number;
     model?: string;
     reply: string;
   } | null>(null);
+
+  const saving = updateConfigMutation.isPending;
+  const testing = testConnectionMutation.isPending;
 
   useEffect(() => {
     const cfg = aiConfigQuery.data?.config;
@@ -52,9 +59,9 @@ export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminA
 
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    setSaving(true);
+    if (saving) return;
     try {
-      const res = await aiApi.updateConfig({
+      const res = await updateConfigMutation.mutateAsync({
         provider,
         base_url: baseUrl,
         api_key: apiKeyInput.trim() || undefined,
@@ -67,30 +74,26 @@ export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminA
       showToast(aai.aiSavedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : aai.aiSaveFailErr);
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleClearKey = async () => {
-    setSaving(true);
+    if (saving) return;
     try {
-      const res = await aiApi.updateConfig({ clear_api_key: true });
+      const res = await updateConfigMutation.mutateAsync({ clear_api_key: true });
       setConfig(res.config);
       setApiKeyInput('');
       showToast(aai.aiKeyClearedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : aai.aiClearFailErr);
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleTest = async () => {
-    setTesting(true);
+    if (testing || saving) return;
     setTestResult(null);
     try {
-      await aiApi.updateConfig({
+      const saved = await updateConfigMutation.mutateAsync({
         provider,
         base_url: baseUrl,
         api_key: apiKeyInput.trim() || undefined,
@@ -98,17 +101,14 @@ export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminA
         temperature,
         system_prompt: systemPrompt,
       });
+      setConfig(saved.config);
       setApiKeyInput('');
-      const refreshed = await aiConfigQuery.refetch();
-      if (refreshed.data?.config) setConfig(refreshed.data.config);
 
-      const res = await aiApi.testConnection();
+      const res = await testConnectionMutation.mutateAsync();
       setTestResult({ ok: true, duration_ms: res.duration_ms, model: res.model, reply: res.reply });
       showToast(fmt(aai.aiTestOkToast, { ms: res.duration_ms }));
     } catch (err) {
       setTestResult({ ok: false, reply: err instanceof Error ? err.message : aai.aiTestFailErr });
-    } finally {
-      setTesting(false);
     }
   };
 

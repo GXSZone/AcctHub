@@ -2,18 +2,16 @@
  * 独立发卡邮箱配置面板（主站与代理分站通用，基于 TanStack Query v5 管理服务端状态）
  */
 
-import { useMutation } from '@tanstack/react-query';
 import { Loader2, Mail, RefreshCw, Save, Send, ShieldCheck, Trash2 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { agentApi } from '../../api/agent.api';
 import { fmt } from '../../i18n';
 import { useMailI18n } from '../../i18n/namespaces/mail';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { toast } from '../../lib/toast';
 import { useAdminMailConfigQuery } from '../../queries/admin.queries';
 import { useAgentMailConfigQuery } from '../../queries/agent.queries';
+import { useSendTestMailMutation, useUpdateMailConfigMutation } from '../../queries/extensions.queries';
 import type { MailProvider } from '../../types';
 import { MailDeliveryLogsTable } from './MailDeliveryLogsTable';
 
@@ -80,38 +78,12 @@ export function MailConfigPanel({ mode, defaultBrandName = '', showToast }: Mail
     setBodyTpl(config.order_email_body_tpl || '');
   }, [config, defaultBrandName]);
 
-  const saveMutation = useMutation({
-    mutationFn: (payload: Record<string, unknown>) =>
-      isAgent ? agentApi.updateMailConfig(payload) : adminApi.updateMailConfig(payload),
-    onSuccess: async (_res, vars) => {
-      toast.clearErrors();
-      setApiKeyInput('');
-      await activeQuery.refetch();
-      showToast(vars.clear_api_key ? mt.keyClearedToast : isAgent ? mt.savedAgentToast : mt.savedAdminToast);
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : mt.saveFailErr),
-  });
+  const saveMutation = useUpdateMailConfigMutation(mode);
+  const testMutation = useSendTestMailMutation(mode);
 
-  const testMutation = useMutation({
-    mutationFn: (email: string) => (isAgent ? agentApi.sendTestMail(email) : adminApi.sendTestMail(email)),
-    onSuccess: async (res, email) => {
-      toast.clearErrors();
-      showToast(
-        fmt(mt.testSentToast, {
-          provider: res.provider?.toUpperCase() || provider,
-          email,
-        })
-      );
-      await activeQuery.refetch();
-    },
-    onError: async (err) => {
-      toast.error(err instanceof Error ? err.message : mt.testFailErr);
-      await activeQuery.refetch();
-    },
-  });
-
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveMutation.isPending) return;
     const payload: Record<string, unknown> = {
       enabled,
       auto_send_order: autoSendOrder,
@@ -127,16 +99,47 @@ export function MailConfigPanel({ mode, defaultBrandName = '', showToast }: Mail
       order_email_body_tpl: bodyTpl,
     };
     if (apiKeyInput.trim()) payload.api_key = apiKeyInput.trim();
-    saveMutation.mutate(payload);
+    try {
+      await saveMutation.mutateAsync(payload);
+      toast.clearErrors();
+      setApiKeyInput('');
+      showToast(isAgent ? mt.savedAgentToast : mt.savedAdminToast);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : mt.saveFailErr);
+    }
   };
 
-  const handleSendTest = () => {
+  const handleClearApiKey = async () => {
+    if (saveMutation.isPending) return;
+    try {
+      await saveMutation.mutateAsync({ clear_api_key: true });
+      toast.clearErrors();
+      setApiKeyInput('');
+      showToast(mt.keyClearedToast);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : mt.saveFailErr);
+    }
+  };
+
+  const handleSendTest = async () => {
+    if (testMutation.isPending) return;
     const email = testEmail.trim();
     if (!email) {
       toast.error(mt.testEmailRequiredErr);
       return;
     }
-    testMutation.mutate(email);
+    try {
+      const res = await testMutation.mutateAsync(email);
+      toast.clearErrors();
+      showToast(
+        fmt(mt.testSentToast, {
+          provider: res.provider?.toUpperCase() || provider,
+          email,
+        })
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : mt.testFailErr);
+    }
   };
 
   const providerMeta = providerHints[provider];
@@ -188,7 +191,7 @@ export function MailConfigPanel({ mode, defaultBrandName = '', showToast }: Mail
         </div>
       ) : (
         <>
-          <form onSubmit={handleSave} className="space-y-4">
+          <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
             <div
               className="p-3.5 rounded-xl border flex flex-wrap items-center gap-5 text-xs"
               style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
@@ -284,8 +287,9 @@ export function MailConfigPanel({ mode, defaultBrandName = '', showToast }: Mail
                       {fmt(mt.savedKeyBadge, { masked: config.api_key_masked })}
                       <button
                         type="button"
-                        onClick={() => saveMutation.mutate({ clear_api_key: true })}
-                        className="inline-flex items-center gap-0.5 underline cursor-pointer"
+                        disabled={saveMutation.isPending}
+                        onClick={() => void handleClearApiKey()}
+                        className="inline-flex items-center gap-0.5 underline cursor-pointer disabled:opacity-50"
                         style={{ color: 'var(--danger)' }}
                       >
                         <Trash2 className="w-3 h-3" />
@@ -421,7 +425,7 @@ export function MailConfigPanel({ mode, defaultBrandName = '', showToast }: Mail
                 <button
                   type="button"
                   disabled={testMutation.isPending || !testEmail.trim()}
-                  onClick={handleSendTest}
+                  onClick={() => void handleSendTest()}
                   className="h-9 px-4 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-45"
                   style={{
                     borderColor: 'var(--accent)',

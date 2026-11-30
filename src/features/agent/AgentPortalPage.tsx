@@ -194,6 +194,7 @@ export function AgentPortalPage({
   const nextTier = meData?.next_tier ?? null;
   const myDownlineTiers = meData?.my_downline_tiers ?? [];
   const balance = meData?.balance ?? user?.balance ?? 0;
+  const receivableAmount = Number(meData?.receivable_amount ?? 0);
   const subAgents = meData?.sub_agents ?? [];
   const directSubCount = meData?.direct_sub_count ?? 0;
   const totalDownlineCount = meData?.total_downline_count ?? 0;
@@ -226,9 +227,6 @@ export function AgentPortalPage({
   });
   const allNavItems = navGroups.flatMap((g) => g.items);
   const currentNav = allNavItems.find((i) => i.id === activeTab) || allNavItems[0];
-  const refreshMe = async () => {
-    await meQuery.refetch();
-  };
   const loadingFallback = (label: string) => (
     <div
       className="paper-card rounded-2xl p-10 flex items-center justify-center gap-2 text-xs"
@@ -320,6 +318,7 @@ export function AgentPortalPage({
             <AgentOverviewTab
               agent={agent}
               balance={balance}
+              receivableAmount={receivableAmount}
               totalRecharged={totalRecharged}
               nextTier={nextTier}
               directSubCount={directSubCount}
@@ -330,7 +329,6 @@ export function AgentPortalPage({
               withdrawalFeePct={Number(meData?.withdrawal_fee_pct ?? 0)}
               recharging={recharging}
               onJoinOrUpgrade={(tier) => void handleJoinOrUpgrade(tier)}
-              onRefresh={refreshMe}
               onRefreshUser={onRefreshUser}
               onToast={showToast}
               onError={showError}
@@ -358,7 +356,6 @@ export function AgentPortalPage({
               subAgents={subAgents}
               directSubCount={directSubCount}
               totalDownlineCount={totalDownlineCount}
-              onRefresh={refreshMe}
               onToast={showToast}
               onError={showError}
             />
@@ -383,9 +380,6 @@ export function AgentPortalPage({
                 settingsDraft={noticeSettingsDraft}
                 setSettingsDraft={setNoticeSettingsDraft}
                 announcements={noticesQuery.data?.announcements ?? []}
-                onReload={async () => {
-                  await noticesQuery.refetch();
-                }}
                 onStorefrontUpdated={() => onStorefrontUpdated?.()}
                 showToast={showToast}
               />
@@ -399,7 +393,6 @@ export function AgentPortalPage({
               allowOwnPayment={Boolean(capabilities?.allow_own_payment)}
               allowPrivateProducts={Boolean(capabilities?.allow_private_products)}
               onGoPrivateCatalog={() => switchTab('private_catalog')}
-              onRefresh={refreshMe}
               onRefreshUser={onRefreshUser}
               onStorefrontUpdated={onStorefrontUpdated}
               onToast={showToast}
@@ -412,7 +405,6 @@ export function AgentPortalPage({
               agent={agent}
               myDiscountFloor={myDiscountFloor}
               apiBaseOrigin={window.location.origin}
-              onRefresh={refreshMe}
               onToast={showToast}
               onError={showError}
             />

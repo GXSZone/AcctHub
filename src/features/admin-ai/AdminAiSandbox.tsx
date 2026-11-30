@@ -4,10 +4,10 @@
 
 import { CheckCircle2, Loader2, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { type AiOptimizeSuggestion, aiApi } from '../../api/ai.api';
+import type { AiOptimizeSuggestion } from '../../api/ai.api';
 import { fmt } from '../../i18n';
 import { useAdminAiI18n } from '../../i18n/namespaces/admin-ai';
+import { useOptimizeProductAiMutation, useUpdateAdminProductMutation } from '../../queries/admin.queries';
 
 export interface AdminAiProductSample {
   id: number;
@@ -29,10 +29,11 @@ interface AdminAiSandboxProps {
 
 export function AdminAiSandbox({ products, onAppliedToProduct, showToast }: AdminAiSandboxProps) {
   const aai = useAdminAiI18n();
+  const optimizeMutation = useOptimizeProductAiMutation();
+  const updateProductMutation = useUpdateAdminProductMutation();
   const [sampleProductId, setSampleProductId] = useState<number>(products[0]?.id || 0);
   const [sampleTone, setSampleTone] = useState<'editorial' | 'conversion' | 'technical'>('editorial');
   const [sampleInstruction, setSampleInstruction] = useState('');
-  const [optimizing, setOptimizing] = useState(false);
   const [previewResult, setPreviewResult] = useState<{
     productId: number;
     provider: string;
@@ -40,8 +41,9 @@ export function AdminAiSandbox({ products, onAppliedToProduct, showToast }: Admi
     duration_ms: number;
     suggestion: AiOptimizeSuggestion;
   } | null>(null);
-  const [applying, setApplying] = useState(false);
   const selectionRevision = useRef(0);
+  const optimizing = optimizeMutation.isPending;
+  const applying = updateProductMutation.isPending;
   const selectedProduct = products.find((p) => p.id === sampleProductId);
   const preview = selectedProduct && previewResult?.productId === selectedProduct.id ? previewResult : null;
 
@@ -53,12 +55,11 @@ export function AdminAiSandbox({ products, onAppliedToProduct, showToast }: Admi
 
   const handleQuickOptimize = async () => {
     const prod = products.find((p) => p.id === sampleProductId);
-    if (!prod) return;
+    if (!prod || optimizing) return;
     const revision = selectionRevision.current;
-    setOptimizing(true);
     setPreviewResult(null);
     try {
-      const res = await aiApi.optimizeProduct({
+      const res = await optimizeMutation.mutateAsync({
         scope: 'all',
         tone: sampleTone,
         instruction: sampleInstruction.trim() || undefined,
@@ -83,8 +84,6 @@ export function AdminAiSandbox({ products, onAppliedToProduct, showToast }: Admi
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : aai.aiSbGenFailErr);
-    } finally {
-      setOptimizing(false);
     }
   };
 
@@ -108,20 +107,17 @@ export function AdminAiSandbox({ products, onAppliedToProduct, showToast }: Admi
     : [];
 
   const handleApplyPreview = async () => {
-    if (!preview || fields.length === 0) return;
-    setApplying(true);
+    if (!preview || fields.length === 0 || applying) return;
     try {
-      await adminApi.updateProduct(
-        preview.productId,
-        Object.fromEntries(fields.map(({ key, value }) => [key, value]))
-      );
+      await updateProductMutation.mutateAsync({
+        id: preview.productId,
+        payload: Object.fromEntries(fields.map(({ key, value }) => [key, value])),
+      });
       showToast(aai.aiSbAppliedToast);
       setPreviewResult(null);
       onAppliedToProduct();
     } catch (err) {
       showToast(err instanceof Error ? err.message : aai.aiSbApplyFailErr);
-    } finally {
-      setApplying(false);
     }
   };
 

@@ -1,15 +1,13 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
 import { Check, Copy, Headphones, Loader2, Lock, ReceiptText, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getCurrentHostScope } from '../api/http';
-import { ordersApi } from '../api/orders.api';
 import { CredentialCard } from '../components/CredentialCard';
 import { WarrantyStatusBadge } from '../components/TicketOrderCard';
 import { TurnstileWidget } from '../components/TurnstileWidget';
 import { useI18n } from '../i18n';
 import { useAccountI18n } from '../i18n/namespaces/account';
 import { toast } from '../lib/toast';
+import { useLookupOrdersMutation, useOrderHistoryInfiniteQuery } from '../queries/orders.queries';
 import type { BootstrapPayload, OrderRecord, UserProfile } from '../types';
 
 export function OrdersPage({
@@ -28,19 +26,20 @@ export function OrdersPage({
   const [results, setResults] = useState<OrderRecord[]>([]);
   const [locked, setLocked] = useState(false);
   const [lookupFailed, setLookupFailed] = useState(false);
-  const [searching, setSearching] = useState(false);
   const [challengeToken, setChallengeToken] = useState('');
   const [resetSignal, setResetSignal] = useState(0);
   const [copiedOrder, setCopiedOrder] = useState<string | null>(null);
-  const hostScope = getCurrentHostScope();
+  const copyTimerRef = useRef<number | null>(null);
   const challengeEnabled = !user && bootstrap?.security?.turnstile_enabled;
-  const history = useInfiniteQuery({
-    queryKey: ['orders', 'history', hostScope, user?.id],
-    initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam }) => ordersApi.lookupOrders({ cursor: pageParam }),
-    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
-    enabled: Boolean(user) && !searched,
-  });
+  const history = useOrderHistoryInfiniteQuery(user?.id, !searched);
+  const lookupMutation = useLookupOrdersMutation();
+  const searching = lookupMutation.isPending;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const orders = searched
     ? results
@@ -69,9 +68,8 @@ export function OrdersPage({
     }
     if (searching || (challengeEnabled && !challengeToken)) return;
     setSearched(true);
-    setSearching(true);
     try {
-      const response = await ordersApi.lookupOrders({
+      const response = await lookupMutation.mutateAsync({
         q,
         password: queryPass.trim(),
         turnstile_token: challengeToken || undefined,
@@ -82,17 +80,21 @@ export function OrdersPage({
       setLookupFailed(true);
       toast.error(error instanceof Error ? error.message : acc.ordersLookupFailed);
     } finally {
-      setSearching(false);
       setChallengeToken('');
       setResetSignal((signal) => signal + 1);
     }
   };
 
   const copyText = async (orderNo: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedOrder(orderNo);
-    toast.success(acc.copiedAllBtn);
-    setTimeout(() => setCopiedOrder(null), 1600);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedOrder(orderNo);
+      toast.success(acc.copiedAllBtn);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedOrder(null), 1600);
+    } catch (err) {
+      console.warn('Failed to copy order payload:', err);
+    }
   };
 
   return (
@@ -311,6 +313,10 @@ function orderStatusLabel(order: OrderRecord, acc: ReturnType<typeof useAccountI
       return acc.statusDeliveryFailed;
     case 'refunded':
       return acc.statusRefunded;
+    case 'risk_review':
+      return acc.statusRiskReview;
+    case 'grouping':
+      return acc.statusGrouping;
     case 'delivered':
       return acc.statusDelivered;
     default:

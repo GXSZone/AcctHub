@@ -16,13 +16,16 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { agentApi } from '../../api/agent.api';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
 import { HeaderLinksEditor } from '../../components/HeaderLinksEditor';
 import { SupportConfigEditor } from '../../components/SupportConfigEditor';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import { useAgentBrandUpdateMutation } from '../../queries/agent.queries';
+import {
+  useAgentSiteSettingsQuery,
+  useUpdateAgentSiteSettingsMutation,
+} from '../../queries/agent-ops.queries';
 import type { AgentInfo } from '../../types';
 import { AgentDomainCard } from './AgentDomainCard';
 import { AgentPaymentConfigTab } from './AgentPaymentConfigTab';
@@ -49,7 +52,6 @@ interface AgentBrandDomainTabProps {
   allowPrivateProducts?: boolean;
   initialSubTab?: AgentSiteConfigSubTab;
   onGoPrivateCatalog?: () => void;
-  onRefresh: () => Promise<void>;
   onRefreshUser: () => void;
   onStorefrontUpdated?: () => void;
   onToast: (msg: string) => void;
@@ -63,7 +65,6 @@ export function AgentBrandDomainTab({
   allowPrivateProducts = false,
   initialSubTab = 'brand',
   onGoPrivateCatalog,
-  onRefresh,
   onRefreshUser,
   onStorefrontUpdated,
   onToast,
@@ -72,6 +73,9 @@ export function AgentBrandDomainTab({
   const ag = useAgentI18n();
   const oa = useOAuthI18n();
   const ss = useSaasI18n();
+  const siteSettingsQuery = useAgentSiteSettingsQuery(true);
+  const updateBrandMutation = useAgentBrandUpdateMutation();
+  const updateSiteSettingsMutation = useUpdateAgentSiteSettingsMutation();
   const [subTab, setSubTab] = useState<AgentSiteConfigSubTab>(initialSubTab);
 
   const [brandName, setBrandName] = useState(agent.brand_name);
@@ -81,7 +85,7 @@ export function AgentBrandDomainTab({
   const [supportNote, setSupportNote] = useState(agent.support_note || '');
   const [supportMediaJson, setSupportMediaJson] = useState(agent.support_media_json || '[]');
   const [supportLinksJson, setSupportLinksJson] = useState(agent.support_links_json || '[]');
-  const [markupPercent, setMarkupPercent] = useState(agent.markup_percent);
+  const [markupPercentInput, setMarkupPercentInput] = useState(String(agent.markup_percent ?? 0));
   const [themeAccent, setThemeAccent] = useState(agent.theme_accent || '');
   const [faviconUrl, setFaviconUrl] = useState(agent.favicon_url || '');
   const [ogImageUrl, setOgImageUrl] = useState(agent.og_image_url || '');
@@ -111,7 +115,7 @@ export function AgentBrandDomainTab({
     setSupportNote(agent.support_note || '');
     setSupportMediaJson(agent.support_media_json || '[]');
     setSupportLinksJson(agent.support_links_json || '[]');
-    setMarkupPercent(agent.markup_percent);
+    setMarkupPercentInput(String(agent.markup_percent ?? 0));
     setThemeAccent(agent.theme_accent || '');
     setFaviconUrl(agent.favicon_url || '');
     setOgImageUrl(agent.og_image_url || '');
@@ -121,49 +125,50 @@ export function AgentBrandDomainTab({
   }, [agent]);
 
   useEffect(() => {
-    tenantAgentApi
-      .getSiteSettings()
-      .then((res) => {
-        setShowApiDocs(res.show_api_docs);
-        setInheritPlatformHelp(res.inherit_platform_help);
-        setHeaderLinksJson(res.header_links_json || '[]');
-      })
-      .catch(() => undefined);
-  }, []);
+    const res = siteSettingsQuery.data;
+    if (!res) return;
+    setShowApiDocs(res.show_api_docs);
+    setInheritPlatformHelp(res.inherit_platform_help);
+    setHeaderLinksJson(res.header_links_json || '[]');
+  }, [siteSettingsQuery.data]);
 
-  const syncAll = async () => {
-    await onRefresh();
+  const syncAll = () => {
     onRefreshUser();
     onStorefrontUpdated?.();
   };
 
-  const buildBrandPayload = () => ({
-    brand_name: brandName,
-    brand_tagline: brandTagline,
-    support_label: supportLabel,
-    support_url: supportUrl,
-    support_note: supportNote,
-    support_media_json: supportMediaJson,
-    support_links_json: supportLinksJson,
-    markup_percent: markupPercent,
-    theme_accent: themeAccent,
-    favicon_url: faviconUrl,
-    og_image_url: ogImageUrl,
-    seo_title: seoTitle,
-    seo_description: seoDescription,
-    footer_text: footerText,
-  });
+  const buildBrandPayload = () => {
+    const parsedMarkup = Number(markupPercentInput);
+    const normalizedMarkup = Number.isFinite(parsedMarkup) ? Math.min(200, Math.max(0, parsedMarkup)) : 0;
+    return {
+      brand_name: brandName,
+      brand_tagline: brandTagline,
+      support_label: supportLabel,
+      support_url: supportUrl,
+      support_note: supportNote,
+      support_media_json: supportMediaJson,
+      support_links_json: supportLinksJson,
+      markup_percent: normalizedMarkup,
+      theme_accent: themeAccent,
+      favicon_url: faviconUrl,
+      og_image_url: ogImageUrl,
+      seo_title: seoTitle,
+      seo_description: seoDescription,
+      footer_text: footerText,
+    };
+  };
 
   const handleSaveBrand = async (e?: React.FormEvent, alsoSaveHeaderLinks = false) => {
     e?.preventDefault();
+    if (savingBrand) return;
     setSavingBrand(true);
     onError('');
     try {
-      await agentApi.updateBrand(buildBrandPayload());
+      await updateBrandMutation.mutateAsync(buildBrandPayload());
       if (alsoSaveHeaderLinks) {
-        await tenantAgentApi.updateSiteSettings({ header_links_json: headerLinksJson });
+        await updateSiteSettingsMutation.mutateAsync({ header_links_json: headerLinksJson });
       }
-      await syncAll();
+      syncAll();
       onToast(ag.bdBrandSavedToast);
     } catch (err) {
       onError(err instanceof Error ? err.message : ag.bdSaveFailErr);
@@ -173,10 +178,11 @@ export function AgentBrandDomainTab({
   };
 
   const handleSavePrefs = async () => {
+    if (savingPrefs) return;
     setSavingPrefs(true);
     onError('');
     try {
-      await tenantAgentApi.updateSiteSettings({
+      await updateSiteSettingsMutation.mutateAsync({
         show_api_docs: showApiDocs,
         inherit_platform_help: inheritPlatformHelp,
         header_links_json: headerLinksJson,
@@ -278,8 +284,16 @@ export function AgentBrandDomainTab({
                 type="number"
                 min={0}
                 max={200}
-                value={markupPercent}
-                onChange={(e) => setMarkupPercent(Number(e.target.value))}
+                value={markupPercentInput}
+                onChange={(e) => setMarkupPercentInput(e.target.value)}
+                onBlur={() => {
+                  const n = Number(markupPercentInput);
+                  if (markupPercentInput.trim() === '' || !Number.isFinite(n)) {
+                    setMarkupPercentInput('0');
+                  } else {
+                    setMarkupPercentInput(String(Math.min(200, Math.max(0, n))));
+                  }
+                }}
                 className="acct-input font-mono-num"
               />
             </div>

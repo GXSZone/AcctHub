@@ -99,6 +99,27 @@ export function normalizeRichContent(raw: string): string {
     .join('\n');
 }
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+async function applyDomPurify(el: HTMLElement, html: string, isCancelled?: () => boolean): Promise<boolean> {
+  const DOMPurify = await loadDOMPurify();
+  if (isCancelled?.()) return false;
+  el.innerHTML = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: [...ALLOWED_ELEMENTS, '#text'],
+    ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
+    ALLOW_ARIA_ATTR: false,
+    ALLOW_DATA_ATTR: false,
+    KEEP_CONTENT: false,
+  });
+  return true;
+}
+
 export async function safeSetHTML(
   el: HTMLElement,
   rawContent: string,
@@ -106,30 +127,32 @@ export async function safeSetHTML(
 ): Promise<void> {
   const html = normalizeRichContent(rawContent);
 
+  let sanitizedByNative = false;
   if ('setHTML' in Element.prototype) {
     if (isCancelled?.()) return;
-    (el as HTMLElement & { setHTML: (input: string, opts?: unknown) => void }).setHTML(html, {
-      sanitizer: {
-        elements: ALLOWED_ELEMENTS,
-        attributes: ALLOWED_ATTRIBUTES,
-      },
-    });
-  } else {
-    const DOMPurify = await loadDOMPurify();
-    if (isCancelled?.()) return;
-    el.innerHTML = DOMPurify.sanitize(html, {
-      ALLOWED_TAGS: [...ALLOWED_ELEMENTS, '#text'],
-      ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
-      ALLOW_ARIA_ATTR: false,
-      ALLOW_DATA_ATTR: false,
-      KEEP_CONTENT: false,
-    });
+    try {
+      (el as HTMLElement & { setHTML: (input: string, opts?: unknown) => void }).setHTML(html, {
+        sanitizer: {
+          elements: ALLOWED_ELEMENTS,
+          attributes: ALLOWED_ATTRIBUTES,
+        },
+      });
+      sanitizedByNative = true;
+    } catch {
+      // 兼容旧版 Sanitizer API 草案参数差异，自动回退至 DOMPurify
+      sanitizedByNative = false;
+    }
   }
 
-  // 加固外部链接与图片协议白名单，拦截 javascript: / data:image/svg+xml 等非安全 URI
+  if (!sanitizedByNative) {
+    const applied = await applyDomPurify(el, html, isCancelled);
+    if (!applied) return;
+  }
+
+  // 加固外部链接与图片协议白名单，拦截 //evil.com、/\evil.com、javascript:、data:image/svg+xml 等非安全 URI
   el.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
     const href = (a.getAttribute('href') || '').trim();
-    if (!/^https?:\/\/|^\//i.test(href)) {
+    if (hasControlChars(href) || !/^(https?:\/\/|\/(?![/\\]))/i.test(href)) {
       a.removeAttribute('href');
     } else {
       a.target = '_blank';
@@ -139,7 +162,10 @@ export async function safeSetHTML(
 
   el.querySelectorAll<HTMLImageElement>('img[src]').forEach((img) => {
     const src = (img.getAttribute('src') || '').trim();
-    if (!/^https?:\/\/|^\/|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(src)) {
+    if (
+      hasControlChars(src) ||
+      !/^(https?:\/\/|\/(?![/\\])|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(src)
+    ) {
       img.removeAttribute('src');
     }
   });

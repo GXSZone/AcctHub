@@ -32,6 +32,7 @@ interface ProductCheckoutFormProps {
   accessCode?: string;
   openGroupBuys?: PublicGroupBuySessionDto[];
   initialGroupBuyCode?: string;
+  paidResetSignal?: number;
   onOpenAuth: () => void;
   onDelivered: (order: OrderRecord, balance?: number) => void;
   onRequirePayment: (intent: PaymentIntentInfo) => void;
@@ -45,6 +46,7 @@ export function ProductCheckoutForm({
   accessCode,
   openGroupBuys = [],
   initialGroupBuyCode,
+  paidResetSignal = 0,
   onOpenAuth,
   onDelivered,
   onRequirePayment,
@@ -63,6 +65,7 @@ export function ProductCheckoutForm({
     initialSpecId,
     accessCode,
     initialGroupBuyCode,
+    paidResetSignal,
     onDelivered,
     onRequirePayment,
   });
@@ -124,22 +127,26 @@ export function ProductCheckoutForm({
                 </span>
               )}
             </div>
-            {product.member_price && product.member_price < c.retailUnitPrice && (
-              <div className="text-[11px] font-medium mt-1" style={{ color: 'var(--success)' }}>
-                {user ? (
-                  pc.memberPriceActiveHint
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="underline cursor-pointer font-semibold"
-                    style={{ color: 'var(--success)' }}
-                  >
-                    {fmt(pc.memberPriceLoginHint, { price: fmtPrice(product.member_price) })}
-                  </button>
-                )}
-              </div>
-            )}
+            {(() => {
+              const activeMemberPrice = c.activeSpec?.member_price ?? product.member_price;
+              if (!activeMemberPrice || activeMemberPrice >= c.retailUnitPrice) return null;
+              return (
+                <div className="text-[11px] font-medium mt-1" style={{ color: 'var(--success)' }}>
+                  {user ? (
+                    pc.memberPriceActiveHint
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="underline cursor-pointer font-semibold"
+                      style={{ color: 'var(--success)' }}
+                    >
+                      {fmt(pc.memberPriceLoginHint, { price: fmtPrice(activeMemberPrice) })}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
           <span
             className="text-xs font-medium px-2.5 py-1 rounded-full font-mono-num"
@@ -323,15 +330,32 @@ export function ProductCheckoutForm({
               })}
               {field.required && <span style={{ color: 'var(--accent)' }}> *</span>}
             </label>
-            <input
-              id={`cf-${field.key}`}
-              type={field.type === 'email' ? 'email' : 'text'}
-              required={field.required}
-              placeholder={field.placeholder}
-              value={c.customInputs[field.key] || ''}
-              onChange={(e) => c.setCustomInputs((prev) => ({ ...prev, [field.key]: e.target.value }))}
-              className="acct-input"
-            />
+            {field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 ? (
+              <select
+                id={`cf-${field.key}`}
+                required={field.required}
+                value={c.customInputs[field.key] || ''}
+                onChange={(e) => c.setCustomInputs((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                className="acct-input"
+              >
+                <option value="">{field.placeholder || '--'}</option>
+                {field.options.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={`cf-${field.key}`}
+                type={field.type === 'email' ? 'email' : 'text'}
+                required={field.required}
+                placeholder={field.placeholder}
+                value={c.customInputs[field.key] || ''}
+                onChange={(e) => c.setCustomInputs((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                className="acct-input"
+              />
+            )}
           </div>
         ))}
 

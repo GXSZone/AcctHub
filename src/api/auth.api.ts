@@ -67,7 +67,7 @@ export const authApi = {
     }),
 
   forgotPassword: (email: string) =>
-    apiRequest<{ ok: boolean; mail_sent?: boolean; message: string }>('/api/auth/forgot-password', {
+    apiRequest<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
       method: 'POST',
       body: JSON.stringify({ email }),
     }),

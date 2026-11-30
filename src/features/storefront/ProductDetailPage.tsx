@@ -2,7 +2,6 @@
  * 商品独立详情与结账页容器（基于 TanStack Query v5 管理实时商品、口令解锁、一键复购与拼团场次）
  */
 
-import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -10,6 +9,7 @@ import { AsyncCashierModal } from '../../components/AsyncCashierModal';
 import { useI18n } from '../../i18n';
 import { useCommerceI18n } from '../../i18n/namespaces/commerce';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
+import { useInvalidateAccountQueries } from '../../queries/account.queries';
 import { useProductQuery } from '../../queries/storefront.queries';
 import type { BootstrapPayload, PaymentIntentInfo, UserProfile } from '../../types';
 import { ProductAccessGate } from '../commerce/ProductAccessGate';
@@ -40,7 +40,7 @@ export function ProductDetailPage({
   const [accessCode, setAccessCode] = useState(() => (searchParams.get('code') || '').trim());
   const [attemptedUnlock, setAttemptedUnlock] = useState(false);
 
-  const qc = useQueryClient();
+  const invalidateAccountQueries = useInvalidateAccountQueries();
   const { locale, messages: t } = useI18n();
   const sf = useStorefrontI18n();
   const cm = useCommerceI18n();
@@ -51,6 +51,7 @@ export function ProductDetailPage({
   const openGroupBuys = productQuery.data?.open_group_buys ?? [];
 
   const [activePaymentIntent, setActivePaymentIntent] = useState<PaymentIntentInfo | null>(null);
+  const [paidResetSignal, setPaidResetSignal] = useState(0);
 
   if (productQuery.isLoading) {
     return (
@@ -148,6 +149,7 @@ export function ProductDetailPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
         <ProductDetailContent product={product} />
         <ProductCheckoutForm
+          key={product.id}
           product={product}
           bootstrap={bootstrap}
           user={user}
@@ -155,6 +157,7 @@ export function ProductDetailPage({
           accessCode={accessCode}
           openGroupBuys={openGroupBuys}
           initialGroupBuyCode={initialGroupBuyCode}
+          paidResetSignal={paidResetSignal}
           onOpenAuth={onOpenAuth}
           onDelivered={(_order, balance) => {
             if (typeof balance === 'number') onBalanceChange(balance);
@@ -169,6 +172,7 @@ export function ProductDetailPage({
         intent={activePaymentIntent}
         onClose={() => setActivePaymentIntent(null)}
         onPaid={({ order, balance }) => {
+          setPaidResetSignal((n) => n + 1);
           if (order) {
             notifyOrderCompletionToast(order, {
               isSignedIn: Boolean(user),
@@ -178,7 +182,7 @@ export function ProductDetailPage({
           if (typeof balance === 'number') onBalanceChange(balance);
           setActivePaymentIntent(null);
           onRefreshUser();
-          void qc.invalidateQueries({ queryKey: ['account'] });
+          void invalidateAccountQueries();
           void productQuery.refetch();
         }}
       />

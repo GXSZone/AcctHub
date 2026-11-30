@@ -1,9 +1,9 @@
 import { ArrowRight, Loader2, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { storefrontApi } from '../api/storefront.api';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { useConciergeMatchMutation } from '../queries/storefront.queries';
 import type { Product } from '../types';
 import { BrandBadge } from './BrandIcon';
 
@@ -18,9 +18,10 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  const conciergeMutation = useConciergeMatchMutation();
 
   const [prompt, setPrompt] = useState('');
-  const [loading, setLoading] = useState(false);
+  const loading = conciergeMutation.isPending;
   const [reasoning, setReasoning] = useState('');
   const [items, setItems] = useState<Product[]>([]);
 
@@ -29,8 +30,10 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
     if (!dialog) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      setTimeout(() => inputRef.current?.focus(), 40);
-    } else if (!open && dialog.open) {
+      const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 40);
+      return () => window.clearTimeout(focusTimer);
+    }
+    if (!open && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
   }, [open]);
@@ -45,15 +48,12 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
     const text = q.trim();
     if (!text) return;
     setPrompt(text);
-    setLoading(true);
     try {
-      const res = await storefrontApi.conciergeMatch(text);
+      const res = await conciergeMutation.mutateAsync(text);
       setReasoning(res.reasoning);
       setItems(res.items);
     } catch {
       setReasoning(m.srchOfflineErr);
-    } finally {
-      setLoading(false);
     }
   };
 

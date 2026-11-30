@@ -51,6 +51,15 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [liveResults, setLiveResults] = useState<Record<string, LiveCallResult>>({});
+  const mockTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (mockTimerRef.current !== null) window.clearTimeout(mockTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -98,7 +107,8 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
         ...prev,
         [ep.id]: { status: 0, durationMs: 0, body: '', loading: true, simulated: true },
       }));
-      window.setTimeout(() => {
+      if (mockTimerRef.current !== null) window.clearTimeout(mockTimerRef.current);
+      mockTimerRef.current = window.setTimeout(() => {
         setLiveResults((prev) => ({
           ...prev,
           [ep.id]: {
@@ -299,10 +309,15 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
               )}
 
               <div>
-                <div className="block text-[11px] font-medium mb-1" style={{ color: 'var(--ink-muted)' }}>
+                <label
+                  htmlFor="docs-api-key"
+                  className="block text-[11px] font-medium mb-1"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
                   {d.apiKeyLabel}
-                </div>
+                </label>
                 <input
+                  id="docs-api-key"
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
@@ -325,9 +340,14 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
                 copiedId={copiedId}
                 live={liveResults[ep.id]}
                 onCopySnippet={async (epId, snippet) => {
-                  await navigator.clipboard.writeText(snippet);
-                  setCopiedId(epId);
-                  setTimeout(() => setCopiedId(null), 1500);
+                  try {
+                    await navigator.clipboard.writeText(snippet);
+                    setCopiedId(epId);
+                    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+                  } catch (err) {
+                    console.warn('Failed to copy API snippet:', err);
+                  }
                 }}
                 onRunLive={(target) => void runLiveRequest(target)}
               />

@@ -54,12 +54,16 @@ let app: ReturnType<typeof createTestApp>;
 vi.mock('../i18n/namespaces/agent', () => ({ useAgentI18n: () => localeFixtures[locale][0] }));
 vi.mock('../i18n/namespaces/storefront', () => ({ useStorefrontI18n: () => localeFixtures[locale][1] }));
 vi.mock('../components/ConfirmDialog', () => ({ openConfirm: dialog.open }));
-vi.mock('../queries/agent.queries', () => ({
-  useAgentTiersQuery: () => ({ isLoading: false }),
-  useAgentMeQuery: () => ({ data: { all_tiers: [sellerTier], total_recharged: 10 } }),
-  useAgentNoticesQuery: () => ({}),
-  useAgentTicketsQuery: () => ({ data: undefined }),
-}));
+vi.mock('../queries/agent.queries', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../queries/agent.queries')>();
+  return {
+    ...actual,
+    useAgentTiersQuery: () => ({ isLoading: false }),
+    useAgentMeQuery: () => ({ data: { all_tiers: [sellerTier], total_recharged: 10 } }),
+    useAgentNoticesQuery: () => ({}),
+    useAgentTicketsQuery: () => ({ data: undefined }),
+  };
+});
 vi.mock('./agent/AgentOnboardingView', async (load) => {
   const actual = await load<typeof import('./agent/AgentOnboardingView')>();
   return {

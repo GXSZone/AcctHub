@@ -21,6 +21,7 @@ export const commonModalsZhCN = {
   hdrSearchAria: '智能搜索',
   hdrSearchShort: '智能搜索',
   hdrThemeAria: '切换深浅主题',
+  hdrPrimaryNavAria: '主导航',
   hdrUnreadSuffix: '({count} 未读)',
   hdrRoleAdmin: '总管理员',
   hdrRoleAgent: '认证店主',
@@ -217,6 +218,18 @@ export const commonModalsZhCN = {
   hdrLinksPreviewLabel: '导航栏实时预览',
   hdrLinksGroupAria: '外部链接分组',
   hdrLinksMoreLabel: '更多外链',
+  tenantUnauthorizedTitle: '域名未授权',
+  tenantUnauthorizedDesc: '当前域名未获平台授权或已被暂停服务。',
+  ssoMissingTicketErr: '缺少免登票据',
+  ssoFailedTitle: '跨站免登验证失败',
+  ssoFailedFallback: '免登验证失败，请返回重试',
+  ssoBackStoreBtn: '返回商城首页',
+  ssoSigningInHint: '正在验证并登录您的分站域名...',
+  hdrOpenWorkbenchFail: '打开分站工作台失败',
+  closeBtnAria: '关闭',
+  authPassHint8: '至少 8 位字符',
+  authPassErr8: '密码长度不能少于 8 位。',
+  authSendCodeCooldown: '{sec}s 后重发',
 } as const;
 
 export type CommonModalsDict = { [Key in keyof typeof commonModalsZhCN]: string };

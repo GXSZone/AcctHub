@@ -3,7 +3,7 @@
  */
 
 import { Check, Copy, Gift, Link2, Loader2, ShieldAlert, Users } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import { useAccountAffiliateQuery } from '../../queries/account.queries';
@@ -68,6 +68,13 @@ export function AccountAffiliateTab({ onToast }: AccountAffiliateTabProps) {
     promo_before_id: promoHistory.at(-1),
   });
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const referralPath = data?.referral_path ?? null;
   const fullInviteUrl = useMemo(() => {
@@ -104,7 +111,8 @@ export function AccountAffiliateTab({ onToast }: AccountAffiliateTabProps) {
       await navigator.clipboard.writeText(fullInviteUrl);
       setCopied(true);
       onToast(acc.affLinkCopiedToast);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
     } catch {
       onToast(fullInviteUrl);
     }

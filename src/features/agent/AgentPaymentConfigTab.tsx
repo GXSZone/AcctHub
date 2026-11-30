@@ -3,50 +3,46 @@
  */
 
 import { AlertTriangle, ArrowRight, CreditCard, Loader2, Save } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useAgentPaymentPluginsQuery,
+  useUpdateAgentOwnPaymentPluginMutation,
+} from '../../queries/agent-ops.queries';
 
-interface PluginRow {
-  id: string;
-  name: string;
-  description: string;
-  enabled: number;
-  config_json: string;
-  secrets_configured: Record<string, boolean>;
-  updated_at: string;
+type PluginFieldSpec = { key: string; label: string; secret?: boolean; placeholder?: string };
+type SaasDict = ReturnType<typeof useSaasI18n>;
+
+function getPluginFields(ss: SaasDict): Record<string, PluginFieldSpec[]> {
+  return {
+    epay: [
+      { key: 'api_url', label: ss.payFieldApiUrl, placeholder: 'https://pay.example.com' },
+      { key: 'pid', label: ss.payFieldMerchantPid, placeholder: '10001' },
+      { key: 'key', label: ss.payFieldMerchantKey, secret: true },
+      { key: 'fee_rate_pct', label: ss.payFieldFeeRatePct, placeholder: '0' },
+    ],
+    alipay_f2f: [
+      { key: 'app_id', label: ss.payFieldAlipayAppId },
+      { key: 'private_key', label: ss.payFieldAlipayPrivateKey, secret: true },
+      { key: 'alipay_public_key', label: ss.payFieldAlipayPublicKey, secret: true },
+      { key: 'fee_rate_pct', label: ss.payFieldFeeRatePct, placeholder: '0' },
+    ],
+    stripe: [
+      { key: 'publishable_key', label: ss.payFieldStripePubKey },
+      { key: 'secret_key', label: ss.payFieldStripeSecretKey, secret: true },
+      { key: 'webhook_secret', label: ss.payFieldStripeWebhookSecret, secret: true },
+      { key: 'currency', label: ss.payFieldStripeCurrency, placeholder: 'usd' },
+      { key: 'fee_rate_pct', label: ss.payFieldFeeRatePct, placeholder: '0' },
+    ],
+    usdt_trc20: [
+      { key: 'wallet_address', label: ss.payFieldUsdtWallet },
+      { key: 'usdt_cny_rate', label: ss.payFieldUsdtRate, placeholder: '7.25' },
+      { key: 'trongrid_api_key', label: ss.payFieldTronGridKey, secret: true },
+      { key: 'fee_rate_pct', label: ss.payFieldFeeRatePct, placeholder: '0' },
+    ],
+  };
 }
-
-const PLUGIN_FIELDS: Record<
-  string,
-  Array<{ key: string; label: string; secret?: boolean; placeholder?: string }>
-> = {
-  epay: [
-    { key: 'api_url', label: 'API Gateway URL', placeholder: 'https://pay.example.com' },
-    { key: 'pid', label: 'Merchant PID', placeholder: '10001' },
-    { key: 'key', label: 'Merchant Key', secret: true },
-    { key: 'fee_rate_pct', label: 'Buyer Fee % (0-30)', placeholder: '0' },
-  ],
-  alipay_f2f: [
-    { key: 'app_id', label: 'Alipay App ID' },
-    { key: 'private_key', label: 'Merchant Private Key (RSA2)', secret: true },
-    { key: 'alipay_public_key', label: 'Alipay Public Key', secret: true },
-    { key: 'fee_rate_pct', label: 'Buyer Fee % (0-30)', placeholder: '0' },
-  ],
-  stripe: [
-    { key: 'publishable_key', label: 'Publishable Key' },
-    { key: 'secret_key', label: 'Secret Key', secret: true },
-    { key: 'webhook_secret', label: 'Webhook Secret', secret: true },
-    { key: 'currency', label: 'Currency (usd / cny / hkd)', placeholder: 'usd' },
-    { key: 'fee_rate_pct', label: 'Buyer Fee % (0-30)', placeholder: '0' },
-  ],
-  usdt_trc20: [
-    { key: 'wallet_address', label: 'TRC20 Wallet Address' },
-    { key: 'usdt_cny_rate', label: 'USDT/CNY Rate', placeholder: '7.25' },
-    { key: 'trongrid_api_key', label: 'TronGrid API Key', secret: true },
-    { key: 'fee_rate_pct', label: 'Buyer Fee % (0-30)', placeholder: '0' },
-  ],
-};
 
 export function AgentPaymentConfigTab({
   allowPrivateProducts = false,
@@ -60,57 +56,61 @@ export function AgentPaymentConfigTab({
   onError: (msg: string) => void;
 }) {
   const ss = useSaasI18n();
-  const [plugins, setPlugins] = useState<PluginRow[]>([]);
+  const aa = useAdminAgentsI18n();
+  const pluginsQuery = useAgentPaymentPluginsQuery(true);
+  const updatePluginMutation = useUpdateAgentOwnPaymentPluginMutation();
+  const plugins = pluginsQuery.data?.plugins ?? [];
+  const loading = pluginsQuery.isPending;
+  const pluginFieldsMap = useMemo(() => getPluginFields(ss), [ss]);
   const [drafts, setDrafts] = useState<Record<string, { enabled: boolean; config: Record<string, string> }>>(
     {}
   );
-  const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
-
-  const loadPlugins = useCallback(async () => {
-    try {
-      const res = await tenantAgentApi.listOwnPaymentPlugins();
-      const list = res.plugins || [];
-      setPlugins(list);
-      const next: Record<string, { enabled: boolean; config: Record<string, string> }> = {};
-      for (const p of list) {
-        let parsed: Record<string, unknown> = {};
-        try {
-          parsed = JSON.parse(p.config_json || '{}') as Record<string, unknown>;
-        } catch {
-          parsed = {};
-        }
-        const cfg: Record<string, string> = {};
-        for (const f of PLUGIN_FIELDS[p.id] || []) {
-          cfg[f.key] = f.secret ? '' : String(parsed[f.key] ?? '');
-        }
-        next[p.id] = { enabled: p.enabled === 1, config: cfg };
-      }
-      setDrafts(next);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setLoading(false);
-    }
-  }, [onError]);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   useEffect(() => {
-    void loadPlugins();
-  }, [loadPlugins]);
+    if (!pluginsQuery.error) return;
+    onErrorRef.current(
+      pluginsQuery.error instanceof Error ? pluginsQuery.error.message : aa.domActionFailErr
+    );
+  }, [aa.domActionFailErr, pluginsQuery.error]);
+
+  useEffect(() => {
+    const list = pluginsQuery.data?.plugins;
+    if (!list) return;
+    const next: Record<string, { enabled: boolean; config: Record<string, string> }> = {};
+    for (const p of list) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(p.config_json || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      const cfg: Record<string, string> = {};
+      for (const f of pluginFieldsMap[p.id] || []) {
+        cfg[f.key] = f.secret ? '' : String(parsed[f.key] ?? '');
+      }
+      next[p.id] = { enabled: p.enabled === 1, config: cfg };
+    }
+    setDrafts(next);
+  }, [pluginFieldsMap, pluginsQuery.data?.plugins]);
 
   const handleSave = async (pluginId: string) => {
     const draft = drafts[pluginId];
-    if (!draft) return;
+    if (!draft || savingId !== null) return;
     setSavingId(pluginId);
     try {
-      await tenantAgentApi.updateOwnPaymentPlugin(pluginId, {
-        enabled: draft.enabled,
-        config: draft.config,
+      await updatePluginMutation.mutateAsync({
+        id: pluginId,
+        payload: {
+          enabled: draft.enabled,
+          config: draft.config,
+        },
       });
-      await loadPlugins();
       onToast(ss.payOwnSavedToast);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
+      onError(err instanceof Error ? err.message : aa.domActionFailErr);
     } finally {
       setSavingId(null);
     }
@@ -163,7 +163,7 @@ export function AgentPaymentConfigTab({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {plugins.map((p) => {
           const draft = drafts[p.id] || { enabled: false, config: {} };
-          const fields = PLUGIN_FIELDS[p.id] || [];
+          const fields = pluginFieldsMap[p.id] || [];
           const saving = savingId === p.id;
           return (
             <div key={p.id} className="paper-card rounded-2xl p-5 space-y-3.5 text-xs">
@@ -197,7 +197,7 @@ export function AgentPaymentConfigTab({
                   <div key={f.key}>
                     <div className="block text-[11px] font-medium mb-1" style={{ color: 'var(--ink-muted)' }}>
                       {f.label}
-                      {f.secret && p.secrets_configured?.[f.key] ? ' (configured)' : ''}
+                      {f.secret && p.secrets_configured?.[f.key] ? ` ${ss.paySecretConfiguredTag}` : ''}
                     </div>
                     <input
                       type={f.secret ? 'password' : 'text'}
@@ -212,9 +212,7 @@ export function AgentPaymentConfigTab({
                         }))
                       }
                       placeholder={
-                        f.secret && p.secrets_configured?.[f.key]
-                          ? '•••••••• (leave blank to keep)'
-                          : f.placeholder || ''
+                        f.secret && p.secrets_configured?.[f.key] ? ss.paySecretKeepPh : f.placeholder || ''
                       }
                       className="acct-input font-mono-num text-xs"
                     />

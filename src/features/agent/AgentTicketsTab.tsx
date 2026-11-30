@@ -3,13 +3,18 @@
  */
 
 import { Loader2, RefreshCw, Send } from 'lucide-react';
-import { useState } from 'react';
-import { agentApi } from '../../api/agent.api';
+import { useEffect, useRef, useState } from 'react';
 import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
+import { toast } from '../../lib/toast';
 import { useAgentTicketsQuery } from '../../queries/agent.queries';
-import type { SupportTicketRecord, TicketMessageRecord } from '../../types';
+import {
+  useAgentTicketDetailQuery,
+  useEscalateAgentTicketMutation,
+  useReplyAgentTicketMutation,
+} from '../../queries/agent-ops.queries';
 
 import { isAgentTicketUnread, type TicketSeenMap } from './agent-ticket-unread';
 
@@ -21,14 +26,35 @@ interface AgentTicketsTabProps {
 
 export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: AgentTicketsTabProps) {
   const ag = useAgentI18n();
+  const aa = useAdminAgentsI18n();
   const ticketsQuery = useAgentTicketsQuery(true);
   const storeTickets = ticketsQuery.data?.tickets ?? [];
 
-  const [activeStoreTicket, setActiveStoreTicket] = useState<{
-    ticket: SupportTicketRecord;
-    messages: TicketMessageRecord[];
-  } | null>(null);
+  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const ticketDetailQuery = useAgentTicketDetailQuery(selectedTicketId);
+  const replyMutation = useReplyAgentTicketMutation();
+  const escalateMutation = useEscalateAgentTicketMutation();
+  const activeStoreTicket = ticketDetailQuery.data ?? null;
   const [storeReplyText, setStoreReplyText] = useState('');
+  const onMarkSeenRef = useRef(onMarkTicketSeen);
+  onMarkSeenRef.current = onMarkTicketSeen;
+
+  useEffect(() => {
+    if (!ticketDetailQuery.error) return;
+    toast.error(
+      ticketDetailQuery.error instanceof Error ? ticketDetailQuery.error.message : aa.domActionFailErr
+    );
+  }, [aa.domActionFailErr, ticketDetailQuery.error]);
+
+  useEffect(() => {
+    if (!activeStoreTicket) return;
+    const latestId =
+      activeStoreTicket.messages.at(-1)?.id ??
+      activeStoreTicket.ticket.last_message_id ??
+      activeStoreTicket.ticket.message_count ??
+      1;
+    onMarkSeenRef.current?.(activeStoreTicket.ticket.id, latestId);
+  }, [activeStoreTicket]);
 
   return (
     <div className="paper-card rounded-2xl p-6 space-y-4">
@@ -53,7 +79,23 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
         </button>
       </div>
 
-      {activeStoreTicket ? (
+      {selectedTicketId !== null && !activeStoreTicket ? (
+        <div className="space-y-4">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setSelectedTicketId(null)}
+              className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--border-strong)' }}
+            >
+              {ag.atkBackBtn}
+            </button>
+          </div>
+          <div className="py-10 flex justify-center">
+            <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+          </div>
+        </div>
+      ) : activeStoreTicket ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -72,14 +114,17 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
               {!activeStoreTicket.ticket.escalated_to_admin && (
                 <button
                   type="button"
+                  disabled={escalateMutation.isPending}
                   onClick={async () => {
-                    await agentApi.escalateTicket(activeStoreTicket.ticket.id);
-                    const detail = await agentApi.getTicket(activeStoreTicket.ticket.id);
-                    setActiveStoreTicket(detail);
-                    await ticketsQuery.refetch();
-                    onToast(ag.atkEscalatedToast);
+                    if (escalateMutation.isPending) return;
+                    try {
+                      await escalateMutation.mutateAsync({ id: activeStoreTicket.ticket.id });
+                      onToast(ag.atkEscalatedToast);
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+                    }
                   }}
-                  className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
                   style={{
                     borderColor: 'var(--warning)',
                     backgroundColor: 'var(--warning-soft)',
@@ -91,7 +136,7 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
               )}
               <button
                 type="button"
-                onClick={() => setActiveStoreTicket(null)}
+                onClick={() => setSelectedTicketId(null)}
                 className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
@@ -152,15 +197,17 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!storeReplyText.trim()) return;
-              await agentApi.replyTicket(activeStoreTicket.ticket.id, storeReplyText);
-              setStoreReplyText('');
-              const detail = await agentApi.getTicket(activeStoreTicket.ticket.id);
-              setActiveStoreTicket(detail);
-              const latestId = detail.messages.at(-1)?.id ?? detail.ticket.last_message_id ?? 0;
-              onMarkTicketSeen?.(detail.ticket.id, latestId);
-              await ticketsQuery.refetch();
-              onToast(ag.atkRepliedToast);
+              if (!storeReplyText.trim() || replyMutation.isPending) return;
+              try {
+                await replyMutation.mutateAsync({
+                  id: activeStoreTicket.ticket.id,
+                  content: storeReplyText,
+                });
+                setStoreReplyText('');
+                onToast(ag.atkRepliedToast);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+              }
             }}
             className="flex gap-2"
           >
@@ -173,10 +220,15 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
             />
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+              disabled={replyMutation.isPending || !storeReplyText.trim()}
+              className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
             >
-              <Send className="w-3.5 h-3.5" />
+              {replyMutation.isPending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
               {ag.atkReplyBtn}
             </button>
           </form>
@@ -197,12 +249,7 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
               <button
                 key={tk.id}
                 type="button"
-                onClick={async () => {
-                  const detail = await agentApi.getTicket(tk.id);
-                  setActiveStoreTicket(detail);
-                  const latestId = detail.messages.at(-1)?.id ?? tk.last_message_id ?? tk.message_count ?? 1;
-                  onMarkTicketSeen?.(tk.id, latestId);
-                }}
+                onClick={() => setSelectedTicketId(tk.id)}
                 className="w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
                 style={{
                   borderColor: hasNew

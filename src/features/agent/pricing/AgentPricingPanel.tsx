@@ -178,7 +178,6 @@ export function AgentPricingPanel({ tenantSlug, storeName }: AgentPricingPanelPr
         storeName={storeName}
         onClose={() => s.setEditingProd(null)}
         onSaved={async (msg) => {
-          await s.pricingQuery.refetch();
           s.showToast(msg);
         }}
         onError={s.setError}

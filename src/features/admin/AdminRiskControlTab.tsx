@@ -3,81 +3,102 @@
  */
 
 import type { RiskControlConfig, RiskEmergencyMode } from '@shared/index';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, BellRing, Loader2, Plus, Save, ShieldAlert, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { adminRiskApi } from '../../api/admin-risk.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import {
+  useAddIpBlacklistMutation,
+  useAdminRiskOverviewQuery,
+  useDeleteIpBlacklistMutation,
+  useSendRiskTestAlertMutation,
+  useSwitchEmergencyModeMutation,
+  useUpdateRiskConfigMutation,
+} from '../../queries/admin-ops.queries';
+
+type NumericRiskField =
+  | 'max_cards_5m'
+  | 'max_cards_1h'
+  | 'max_upstream_daily_spend'
+  | 'review_order_amount_threshold'
+  | 'review_order_qty_threshold'
+  | 'max_pending_orders_per_ip_10m'
+  | 'max_pending_orders_per_email_10m';
 
 export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) => void }) {
   const rf = useRiskControlI18n();
-  const qc = useQueryClient();
-  const query = useQuery({
-    queryKey: ['admin', 'risk-overview'],
-    queryFn: () => adminRiskApi.getRiskOverview(),
-  });
+  const aa = useAdminAgentsI18n();
+  const query = useAdminRiskOverviewQuery(true);
+  const saveMutation = useUpdateRiskConfigMutation();
+  const modeMutation = useSwitchEmergencyModeMutation();
+  const testAlertMutation = useSendRiskTestAlertMutation();
+  const addIpMutation = useAddIpBlacklistMutation();
+  const delIpMutation = useDeleteIpBlacklistMutation();
 
   const [draft, setDraft] = useState<RiskControlConfig | null>(null);
+  const [numericInputs, setNumericInputs] = useState<Partial<Record<NumericRiskField, string>>>({});
   const [ipInput, setIpInput] = useState('');
   const [ipReason, setIpReason] = useState('');
 
   useEffect(() => {
-    if (query.data?.config) setDraft(query.data.config);
+    if (query.data?.config) {
+      setDraft(query.data.config);
+      setNumericInputs({});
+    }
   }, [query.data?.config]);
 
-  const saveMutation = useMutation({
-    mutationFn: (cfg: RiskControlConfig) => adminRiskApi.updateRiskConfig(cfg),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft || saveMutation.isPending) return;
+    const nextCfg: RiskControlConfig = { ...draft };
+    for (const [k, raw] of Object.entries(numericInputs) as Array<[NumericRiskField, string | undefined]>) {
+      if (raw !== undefined) {
+        const parsed = Number(raw);
+        nextCfg[k] = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      }
+    }
+    try {
+      await saveMutation.mutateAsync(nextCfg);
+      setNumericInputs({});
       showToast(rf.riskSavedToast);
-    },
-    onError: (err) => showToast(err instanceof Error ? err.message : 'Failed'),
-  });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
 
-  const modeMutation = useMutation({
-    mutationFn: (mode: RiskEmergencyMode) => adminRiskApi.switchEmergencyMode(mode, 'risk_panel_switch'),
-    onSuccess: (_res, mode) => {
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
-      const label =
-        mode === 'hold_delivery'
-          ? rf.riskModeHoldDelivery
-          : mode === 'maintenance'
-            ? rf.riskModeMaintenance
-            : rf.riskModeNormal;
-      showToast(fmt(rf.riskModeSwitchedToast, { mode: label }));
-    },
-    onError: (err) => showToast(err instanceof Error ? err.message : 'Failed'),
-  });
-
-  const testAlertMutation = useMutation({
-    mutationFn: () => adminRiskApi.sendTestAlert(),
-    onSuccess: (res) => {
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
+  const handleTestAlert = async () => {
+    if (testAlertMutation.isPending) return;
+    try {
+      const res = await testAlertMutation.mutateAsync();
       showToast(fmt(rf.riskTestAlertToast, { count: res.mail_sent_count }));
-    },
-    onError: (err) => showToast(err instanceof Error ? err.message : 'Failed'),
-  });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
 
-  const addIpMutation = useMutation({
-    mutationFn: () => adminRiskApi.addIpBlacklist(ipInput.trim(), ipReason.trim()),
-    onSuccess: () => {
+  const handleAddIp = async () => {
+    if (!ipInput.trim() || addIpMutation.isPending) return;
+    try {
+      await addIpMutation.mutateAsync({ ipPattern: ipInput.trim(), reason: ipReason.trim() });
       setIpInput('');
       setIpReason('');
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
       showToast(rf.riskIpAddedToast);
-    },
-    onError: (err) => showToast(err instanceof Error ? err.message : 'Failed'),
-  });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
 
-  const delIpMutation = useMutation({
-    mutationFn: (id: number) => adminRiskApi.deleteIpBlacklist(id),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
+  const handleDeleteIp = async (id: number) => {
+    if (delIpMutation.isPending) return;
+    try {
+      await delIpMutation.mutateAsync(id);
       showToast(rf.riskIpRemovedToast);
-    },
-  });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
 
   if (query.isLoading || !draft) {
     return (
@@ -92,6 +113,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
   const events = query.data?.events ?? [];
 
   const switchMode = async (next: RiskEmergencyMode) => {
+    if (modeMutation.isPending) return;
     const label =
       next === 'hold_delivery'
         ? rf.riskModeHoldDelivery
@@ -104,7 +126,13 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
       confirmLabel: label,
       tone: next === 'normal' ? 'accent' : 'danger',
     });
-    if (ok) modeMutation.mutate(next);
+    if (!ok) return;
+    try {
+      await modeMutation.mutateAsync({ mode: next, reason: 'risk_panel_switch' });
+      showToast(fmt(rf.riskModeSwitchedToast, { mode: label }));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   return (
@@ -124,7 +152,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
           <button
             type="button"
             disabled={testAlertMutation.isPending}
-            onClick={() => testAlertMutation.mutate()}
+            onClick={() => void handleTestAlert()}
             className="px-3.5 py-2 rounded-xl border font-semibold cursor-pointer inline-flex items-center gap-1.5"
             style={{
               borderColor: 'var(--danger)',
@@ -209,13 +237,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
       </div>
 
       {/* 自动化风控阈值配置 */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          saveMutation.mutate(draft);
-        }}
-        className="paper-card rounded-2xl p-6 space-y-4"
-      >
+      <form onSubmit={(e) => void handleSaveConfig(e)} className="paper-card rounded-2xl p-6 space-y-4">
         <h3 className="font-editorial text-lg font-semibold">{rf.riskCfgTitle}</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {(
@@ -234,8 +256,16 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
               <input
                 type="number"
                 min={0}
-                value={draft[field]}
-                onChange={(e) => setDraft({ ...draft, [field]: Number(e.target.value) })}
+                value={numericInputs[field] ?? String(draft[field])}
+                onChange={(e) => setNumericInputs((prev) => ({ ...prev, [field]: e.target.value }))}
+                onBlur={() => {
+                  const raw = numericInputs[field];
+                  if (raw === undefined) return;
+                  const parsed = Number(raw);
+                  const normalized = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                  setDraft((prev) => (prev ? { ...prev, [field]: normalized } : prev));
+                  setNumericInputs((prev) => ({ ...prev, [field]: String(normalized) }));
+                }}
                 className="acct-input font-mono-num"
               />
             </div>
@@ -301,7 +331,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
           <button
             type="button"
             disabled={!ipInput.trim() || addIpMutation.isPending}
-            onClick={() => addIpMutation.mutate()}
+            onClick={() => void handleAddIp()}
             className="px-4 py-2 rounded-xl font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
             style={{ backgroundColor: 'var(--danger)', color: '#FAF9F5' }}
           >
@@ -335,8 +365,9 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
                   </span>
                   <button
                     type="button"
-                    onClick={() => delIpMutation.mutate(item.id)}
-                    className="p-1.5 rounded-lg cursor-pointer"
+                    disabled={delIpMutation.isPending}
+                    onClick={() => void handleDeleteIp(item.id)}
+                    className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                     style={{ color: 'var(--danger)' }}
                     aria-label={item.ip_pattern}
                   >

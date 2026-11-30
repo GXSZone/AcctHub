@@ -3,11 +3,17 @@
  */
 
 import { Check, Copy, Globe, Info, Loader2, Plus, RefreshCw, Star, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
+import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useAgentDomainsQuery,
+  useBindAgentDomainMutation,
+  useDeleteAgentDomainMutation,
+  useSetPrimaryAgentDomainMutation,
+  useVerifyAgentDomainMutation,
+} from '../../queries/agent-ops.queries';
 import type { AgentInfo, TenantDomainItem } from '../../types';
 import { AgentSubdomainBox } from './AgentSubdomainBox';
 
@@ -32,58 +38,67 @@ function extractDnsHostPrefix(hostname: string): string {
 export function AgentDomainCard({ agent, domainConfig, onToast, onError }: AgentDomainCardProps) {
   const ag = useAgentI18n();
   const ss = useSaasI18n();
-  const [domains, setDomains] = useState<TenantDomainItem[]>([]);
-  const [quota, setQuota] = useState({
+  const domainsQuery = useAgentDomainsQuery(true);
+  const bindDomainMutation = useBindAgentDomainMutation();
+  const setPrimaryMutation = useSetPrimaryAgentDomainMutation();
+  const verifyDomainMutation = useVerifyAgentDomainMutation();
+  const deleteDomainMutation = useDeleteAgentDomainMutation();
+  const domains = domainsQuery.data?.items ?? [];
+  const quota = domainsQuery.data?.quota ?? {
     allow_custom_domain: true,
     max_custom_domains: 1,
     used_custom_domains: 0,
-  });
-  const [loadingList, setLoadingList] = useState(true);
+  };
+  const loadingList = domainsQuery.isPending;
   const [newHostname, setNewHostname] = useState('');
-  const [binding, setBinding] = useState(false);
+  const binding = bindDomainMutation.isPending;
   const [busyId, setBusyId] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
+  const copyTimerRef = useRef<number | null>(null);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!domainsQuery.error) return;
+    onErrorRef.current(domainsQuery.error instanceof Error ? domainsQuery.error.message : ag.bdDomainBindErr);
+  }, [ag.bdDomainBindErr, domainsQuery.error]);
 
   const copyValue = async (key: string, val: string) => {
     try {
       await navigator.clipboard.writeText(val);
       setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1600);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? '' : prev));
+      }, 1600);
     } catch {
       onToast(val);
     }
   };
 
-  const loadDomains = useCallback(async () => {
-    try {
-      const res = await tenantAgentApi.listDomains();
-      setDomains(res.items || []);
-      if (res.quota) setQuota(res.quota);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : ag.bdDomainBindErr);
-    } finally {
-      setLoadingList(false);
-    }
-  }, [ag.bdDomainBindErr, onError]);
-
-  useEffect(() => {
-    void loadDomains();
-  }, [loadDomains]);
-
   const handleBind = async () => {
     const host = newHostname.trim().toLowerCase();
-    if (!host) return;
-    setBinding(true);
+    if (!host || binding) return;
     onError('');
     try {
-      const res = await tenantAgentApi.bindDomain({ hostname: host, is_primary: domains.length === 0 });
+      const res = await bindDomainMutation.mutateAsync({
+        hostname: host,
+        is_primary: domains.length === 0,
+      });
       setNewHostname('');
-      await loadDomains();
       onToast(res.message || ss.domBindSuccessToast);
     } catch (err) {
       onError(err instanceof Error ? err.message : ag.bdDomainBindErr);
-    } finally {
-      setBinding(false);
     }
   };
 
@@ -345,10 +360,10 @@ export function AgentDomainCard({ agent, domainConfig, onToast, onError }: Agent
                       type="button"
                       disabled={busy}
                       onClick={async () => {
+                        if (busyId !== null) return;
                         setBusyId(d.id);
                         try {
-                          const res = await tenantAgentApi.verifyDomainById(d.id);
-                          await loadDomains();
+                          const res = await verifyDomainMutation.mutateAsync(d.id);
                           onToast(res.message);
                         } catch (err) {
                           onError(err instanceof Error ? err.message : ag.bdDomainVerifyErr);
@@ -368,10 +383,10 @@ export function AgentDomainCard({ agent, domainConfig, onToast, onError }: Agent
                         type="button"
                         disabled={busy}
                         onClick={async () => {
+                          if (busyId !== null) return;
                           setBusyId(d.id);
                           try {
-                            await tenantAgentApi.setPrimaryDomain(d.id);
-                            await loadDomains();
+                            await setPrimaryMutation.mutateAsync(d.id);
                             onToast(ss.domSetPrimaryToast);
                           } catch (err) {
                             onError(err instanceof Error ? err.message : ag.bdDomainBindErr);
@@ -391,10 +406,10 @@ export function AgentDomainCard({ agent, domainConfig, onToast, onError }: Agent
                       type="button"
                       disabled={busy}
                       onClick={async () => {
+                        if (busyId !== null) return;
                         setBusyId(d.id);
                         try {
-                          await tenantAgentApi.deleteDomain(d.id);
-                          await loadDomains();
+                          await deleteDomainMutation.mutateAsync(d.id);
                           onToast(ss.domUnbindDoneToast);
                         } catch (err) {
                           onError(err instanceof Error ? err.message : ag.bdDomainBindErr);

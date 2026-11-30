@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useTotpI18n } from '../../i18n/namespaces/totp';
@@ -87,6 +87,15 @@ export function TotpGeneratorCard({
   const [showParams, setShowParams] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const codeTimerRef = useRef<number | null>(null);
+  const secretTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (codeTimerRef.current !== null) window.clearTimeout(codeTimerRef.current);
+      if (secretTimerRef.current !== null) window.clearTimeout(secretTimerRef.current);
+    };
+  }, []);
 
   const radius = 16;
   const circumference = 2 * Math.PI * radius;
@@ -95,9 +104,14 @@ export function TotpGeneratorCard({
   const placeholderGroupSize = digits === 8 ? 4 : 3;
 
   const copyCode = async () => {
-    await navigator.clipboard.writeText(code);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 1500);
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      if (codeTimerRef.current !== null) window.clearTimeout(codeTimerRef.current);
+      codeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 1500);
+    } catch (err) {
+      console.warn('Failed to copy TOTP code:', err);
+    }
   };
 
   return (
@@ -132,10 +146,15 @@ export function TotpGeneratorCard({
           style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
         >
           <div>
-            <div className="block text-[11px] mb-1" style={{ color: 'var(--ink-muted)' }}>
+            <label
+              htmlFor="totp-digits-select"
+              className="block text-[11px] mb-1"
+              style={{ color: 'var(--ink-muted)' }}
+            >
               {sf.totpDigitsLabel}
-            </div>
+            </label>
             <select
+              id="totp-digits-select"
               value={digits}
               onChange={(e) => onDigitsChange(Number(e.target.value) === 8 ? 8 : 6)}
               className="acct-input h-8 py-0 text-xs"
@@ -145,10 +164,15 @@ export function TotpGeneratorCard({
             </select>
           </div>
           <div>
-            <div className="block text-[11px] mb-1" style={{ color: 'var(--ink-muted)' }}>
+            <label
+              htmlFor="totp-period-select"
+              className="block text-[11px] mb-1"
+              style={{ color: 'var(--ink-muted)' }}
+            >
               {sf.totpPeriodLabel}
-            </div>
+            </label>
             <select
+              id="totp-period-select"
               value={period}
               onChange={(e) => onPeriodChange(Number(e.target.value) === 60 ? 60 : 30)}
               className="acct-input h-8 py-0 text-xs"
@@ -198,13 +222,19 @@ export function TotpGeneratorCard({
                 <button
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(cleanedSecret || secretInput);
-                    setCopiedSecret(true);
-                    setTimeout(() => setCopiedSecret(false), 1400);
+                    try {
+                      await navigator.clipboard.writeText(cleanedSecret || secretInput);
+                      setCopiedSecret(true);
+                      if (secretTimerRef.current !== null) window.clearTimeout(secretTimerRef.current);
+                      secretTimerRef.current = window.setTimeout(() => setCopiedSecret(false), 1400);
+                    } catch (err) {
+                      console.warn('Failed to copy secret:', err);
+                    }
                   }}
                   className="p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-black/5"
                   style={{ color: copiedSecret ? 'var(--success)' : 'var(--ink-secondary)' }}
                   title={tp.copySecretTooltip}
+                  aria-label={tp.copySecretTooltip}
                 >
                   {copiedSecret ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>

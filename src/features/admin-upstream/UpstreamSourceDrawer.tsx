@@ -5,10 +5,15 @@
 import { Code2, Filter, PlugZap, RefreshCw, Save, Sliders, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { type UpstreamSourceInput, type UpstreamSourceRecord, upstreamApi } from '../../api/upstream.api';
+import type { UpstreamSourceInput, UpstreamSourceRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamDrawerI18n } from '../../i18n/namespaces/admin-upstream-drawer';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
+import {
+  useCreateUpstreamSourceMutation,
+  useSyncUpstreamSourceMutation,
+  useUpdateUpstreamSourceMutation,
+} from '../../queries/upstream.queries';
 import { UpstreamDrawerConnectionTab } from './UpstreamDrawerConnectionTab';
 import { UpstreamDrawerProtocolTab } from './UpstreamDrawerProtocolTab';
 import { UpstreamDrawerFiltersTab, UpstreamDrawerPricingTab } from './UpstreamDrawerRulesTab';
@@ -21,7 +26,7 @@ interface UpstreamSourceDrawerProps {
   editingSourceMeta: UpstreamSourceRecord | null;
   categories: Array<{ id: number; name: string }>;
   onClose: () => void;
-  onSaved: (targetSourceId: number) => Promise<void>;
+  onSaved: (targetSourceId: number) => void | Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -103,6 +108,9 @@ export function UpstreamSourceDrawer({
   showToast,
 }: UpstreamSourceDrawerProps) {
   const d = useAdminUpstreamDrawerI18n();
+  const createSourceMutation = useCreateUpstreamSourceMutation();
+  const updateSourceMutation = useUpdateUpstreamSourceMutation();
+  const syncSourceMutation = useSyncUpstreamSourceMutation();
   const drawerRef = useRef<HTMLDialogElement>(null);
   const fallbackCategoryId = categories[0]?.id || 1;
   const creationIntent = useRef('');
@@ -258,21 +266,24 @@ export function UpstreamSourceDrawer({
         if (createdSource.current) {
           targetId = createdSource.current.id;
           if (body !== createdSource.current.body) {
-            await upstreamApi.updateSource(targetId, payload);
+            await updateSourceMutation.mutateAsync({ id: targetId, payload });
             createdSource.current = { id: targetId, body };
           }
         } else {
-          const res = await upstreamApi.createSource(payload, creationIntent.current);
+          const res = await createSourceMutation.mutateAsync({
+            payload,
+            creationKey: creationIntent.current,
+          });
           targetId = res.id;
           createdSource.current = { id: targetId, body };
           setCreatedSourceId(targetId);
         }
       } else {
         targetId = editingSourceId as number;
-        await upstreamApi.updateSource(targetId, payload);
+        await updateSourceMutation.mutateAsync({ id: targetId, payload });
       }
       if (andSync) {
-        const syncRes = await upstreamApi.syncSource(targetId);
+        const syncRes = await syncSourceMutation.mutateAsync(targetId);
         if (!syncRes.ok) throw new Error(syncRes.message);
         showToast(fmt(d.savedAndSyncToast, { msg: syncRes.message }));
         onStorefrontUpdated();

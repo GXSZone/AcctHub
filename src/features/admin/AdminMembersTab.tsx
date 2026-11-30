@@ -6,12 +6,15 @@ import type { AdminMemberItemDto } from '@shared/index';
 import { Ban, History, KeyRound, Loader2, RotateCcw, Search, Trash2, Users, Wallet } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
-import { useAdminMembersQuery } from '../../queries/admin.queries';
+import {
+  useAdminMembersQuery,
+  useDeleteMemberMutation,
+  useUpdateMemberStatusMutation,
+} from '../../queries/admin.queries';
 import { AdminMemberAdjustModal, AdminMemberResetPwdModal, AdminMemberTxModal } from './AdminMemberModals';
 
 interface AdminMembersTabProps {
@@ -30,6 +33,10 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
   const [adjustTarget, setAdjustTarget] = useState<AdminMemberItemDto | null>(null);
   const [resetPwdTarget, setResetPwdTarget] = useState<AdminMemberItemDto | null>(null);
   const [txTargetId, setTxTargetId] = useState<number | null>(null);
+  const [busyMemberId, setBusyMemberId] = useState<number | null>(null);
+
+  const updateStatusMutation = useUpdateMemberStatusMutation();
+  const deleteMemberMutation = useDeleteMemberMutation();
 
   const membersQuery = useAdminMembersQuery({
     q: appliedSearch || undefined,
@@ -51,6 +58,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
   };
 
   const handleChangeStatus = async (m: AdminMemberItemDto, nextStatus: 'active' | 'blacklisted') => {
+    if (busyMemberId !== null) return;
     const title = nextStatus === 'blacklisted' ? ao.memBlacklistTitle : ao.memRestoreTitle;
     const description = fmt(nextStatus === 'blacklisted' ? ao.memBlacklistDesc : ao.memRestoreDesc, {
       email: m.email,
@@ -63,16 +71,19 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
       tone: nextStatus === 'active' ? 'accent' : 'danger',
     });
     if (!ok) return;
+    setBusyMemberId(m.id);
     try {
-      await adminApi.updateMemberStatus(m.id, { status: nextStatus });
-      await membersQuery.refetch();
+      await updateStatusMutation.mutateAsync({ userId: m.id, status: nextStatus });
       showToast(ao.memStatusUpdatedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : ao.finLoadError);
+    } finally {
+      setBusyMemberId(null);
     }
   };
 
   const handleDeleteMember = async (m: AdminMemberItemDto) => {
+    if (busyMemberId !== null) return;
     const ok = await openConfirm({
       title: ao.memDeleteTitle,
       description: fmt(ao.memDeleteDesc, { email: m.email }),
@@ -80,12 +91,14 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
       tone: 'danger',
     });
     if (!ok) return;
+    setBusyMemberId(m.id);
     try {
-      await adminApi.deleteMember(m.id);
-      await membersQuery.refetch();
+      await deleteMemberMutation.mutateAsync(m.id);
       showToast(ao.memDeletedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : ao.finLoadError);
+    } finally {
+      setBusyMemberId(null);
     }
   };
 
@@ -329,8 +342,9 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                               {isBlacklisted ? (
                                 <button
                                   type="button"
+                                  disabled={busyMemberId === m.id}
                                   onClick={() => void handleChangeStatus(m, 'active')}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
                                   style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
                                 >
                                   <RotateCcw className="w-3 h-3" />
@@ -339,8 +353,9 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                               ) : (
                                 <button
                                   type="button"
+                                  disabled={busyMemberId === m.id}
                                   onClick={() => void handleChangeStatus(m, 'blacklisted')}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
                                   style={{ borderColor: 'var(--border-color)', color: 'var(--danger)' }}
                                   title={ao.memBlacklistBtn}
                                 >
@@ -350,10 +365,12 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                               )}
                               <button
                                 type="button"
+                                disabled={busyMemberId === m.id}
                                 onClick={() => void handleDeleteMember(m)}
-                                className="inline-flex items-center p-1.5 rounded-lg border cursor-pointer"
+                                className="inline-flex items-center p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
                                 style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}
                                 title={ao.memDeleteBtn}
+                                aria-label={ao.memDeleteBtn}
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>

@@ -167,6 +167,8 @@ export const storefrontZhCN = {
   guestLoginRequiredToast: '当前站点暂未开启自动发信，请先登录后再下单',
   couponAppliedToast: '已应用优惠券「{name}」，立减 ¥{amount}',
   restockDoneToast: '已登记缺货提醒，补货后将通知 {email}',
+  restockEmailInvalid: '请输入格式正确的电子邮箱地址。',
+  copyFailToast: '复制失败，请手动复制',
 } as const;
 
 export type StorefrontDict = Record<keyof typeof storefrontZhCN, string>;

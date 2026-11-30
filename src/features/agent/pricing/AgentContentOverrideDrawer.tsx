@@ -5,14 +5,17 @@
 import { ExternalLink, Eye, FileEdit, Loader2, RotateCcw, Save, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { type AgentPricingProductRow, agentApi } from '../../../api/agent.api';
-import { storefrontApi } from '../../../api/storefront.api';
+import type { AgentPricingProductRow } from '../../../api/agent.api';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { RichTextEditor } from '../../../components/editor/RichTextEditor';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
-import type { Product } from '../../../types';
+import {
+  useAgentResetProductOverrideMutation,
+  useAgentUpdateProductOverrideMutation,
+} from '../../../queries/agent.queries';
+import { useProductQuery } from '../../../queries/storefront.queries';
 import { ProductPreviewView } from '../../product/ProductPreviewView';
 
 interface AgentContentOverrideDrawerProps {
@@ -35,6 +38,8 @@ export function AgentContentOverrideDrawer({
   onError,
 }: AgentContentOverrideDrawerProps) {
   const ap = useAgentPricingI18n();
+  const updateOverrideMutation = useAgentUpdateProductOverrideMutation();
+  const resetOverrideMutation = useAgentResetProductOverrideMutation();
   const drawerRef = useRef<HTMLDialogElement>(null);
   const [drawerMode, setDrawerMode] = useState<'edit' | 'preview'>('edit');
   const [overrideTitle, setOverrideTitle] = useState('');
@@ -42,14 +47,19 @@ export function AgentContentOverrideDrawer({
   const [overrideDetail, setOverrideDetail] = useState('');
   const [overrideRisk, setOverrideRisk] = useState('');
   const [savingOverride, setSavingOverride] = useState(false);
-  const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [previewSpecId, setPreviewSpecId] = useState<string>('');
+  const productQuery = useProductQuery(editingProd ? String(editingProd.product_id) : undefined);
+  const previewProduct = productQuery.data?.product ?? null;
+  const previewLoading = productQuery.isFetching;
 
   useEffect(() => {
     const dlg = drawerRef.current;
     if (!dlg) return;
-    if (editingProd && !dlg.open) {
+    if (!editingProd) {
+      if (dlg.open) void closeDialogSmoothly(dlg);
+      return;
+    }
+    if (!dlg.open) {
       setDrawerMode('edit');
       setOverrideTitle(editingProd.override?.custom_title || editingProd.original_title || '');
       setOverrideSubtitle(editingProd.override?.custom_subtitle || editingProd.original_subtitle || '');
@@ -58,16 +68,7 @@ export function AgentContentOverrideDrawer({
       );
       setOverrideRisk(editingProd.override?.custom_risk_notice || editingProd.original_risk_notice || '');
       setPreviewSpecId(editingProd.specs[0]?.spec_id || '');
-      setPreviewProduct(null);
-      setPreviewLoading(true);
       dlg.showModal();
-      void storefrontApi
-        .getProduct(String(editingProd.product_id))
-        .then((res) => setPreviewProduct(res.product))
-        .catch(() => setPreviewProduct(null))
-        .finally(() => setPreviewLoading(false));
-    } else if (!editingProd && dlg.open) {
-      void closeDialogSmoothly(dlg);
     }
   }, [editingProd]);
 
@@ -80,25 +81,27 @@ export function AgentContentOverrideDrawer({
   const handleClose = () => {
     void closeDialogSmoothly(drawerRef.current).then(() => {
       setDrawerMode('edit');
-      setPreviewProduct(null);
       onClose();
     });
   };
 
   const handleSaveOverride = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProd) return;
+    if (!editingProd || savingOverride) return;
     setSavingOverride(true);
     onError('');
     try {
-      await agentApi.updateProductOverride(editingProd.product_id, {
-        custom_title: overrideTitle.trim() === editingProd.original_title.trim() ? '' : overrideTitle,
-        custom_subtitle:
-          overrideSubtitle.trim() === editingProd.original_subtitle.trim() ? '' : overrideSubtitle,
-        custom_detail_markdown:
-          overrideDetail.trim() === editingProd.original_detail_markdown.trim() ? '' : overrideDetail,
-        custom_risk_notice:
-          overrideRisk.trim() === editingProd.original_risk_notice.trim() ? '' : overrideRisk,
+      await updateOverrideMutation.mutateAsync({
+        productId: editingProd.product_id,
+        payload: {
+          custom_title: overrideTitle.trim() === editingProd.original_title.trim() ? '' : overrideTitle,
+          custom_subtitle:
+            overrideSubtitle.trim() === editingProd.original_subtitle.trim() ? '' : overrideSubtitle,
+          custom_detail_markdown:
+            overrideDetail.trim() === editingProd.original_detail_markdown.trim() ? '' : overrideDetail,
+          custom_risk_notice:
+            overrideRisk.trim() === editingProd.original_risk_notice.trim() ? '' : overrideRisk,
+        },
       });
       await onSaved(ap.ovSavedToast);
       handleClose();
@@ -110,7 +113,7 @@ export function AgentContentOverrideDrawer({
   };
 
   const handleResetOverride = async () => {
-    if (!editingProd) return;
+    if (!editingProd || savingOverride) return;
     const ok = await openConfirm({
       title: ap.ovResetTitle,
       description: fmt(ap.ovResetDesc, { title: editingProd.title }),
@@ -120,7 +123,7 @@ export function AgentContentOverrideDrawer({
     if (!ok) return;
     setSavingOverride(true);
     try {
-      await agentApi.resetProductOverride(editingProd.product_id);
+      await resetOverrideMutation.mutateAsync(editingProd.product_id);
       await onSaved(ap.ovResetToast);
       handleClose();
     } catch (err) {

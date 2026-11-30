@@ -21,13 +21,14 @@ import {
 import type React from 'react';
 import { useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { authApi } from '../api/auth.api';
 import { fmt, LOCALE_OPTIONS, type SupportedLocale, useI18n } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { CURRENCY_META, syncFxDisplayRates, useDisplayCurrency } from '../lib/currency';
 import { toggleColorScheme } from '../lib/theme';
 import { toast } from '../lib/toast';
+import { isSafeNavigateUrl } from '../lib/uiHelpers';
+import { useIssueSsoMutation } from '../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../types';
 import { BrandMark } from './BrandIcon';
 import { HeaderAccountMenu } from './HeaderAccountMenu';
@@ -56,6 +57,7 @@ export function Header({
   const m = useCommonModalsI18n();
   const location = useLocation();
   const navigate = useNavigate();
+  const issueSsoMutation = useIssueSsoMutation();
 
   const tenant = bootstrap?.tenant;
   const brandName = bootstrap?.settings?.brand_name || 'AcctHub';
@@ -77,9 +79,14 @@ export function Header({
     if (isOwnerAgent) return navigate('/agent');
     if (!isMainAgent) return;
     try {
-      window.location.assign((await authApi.issueSso('/agent')).redirect_url);
+      const res = await issueSsoMutation.mutateAsync('/agent');
+      if (isSafeNavigateUrl(res.redirect_url)) {
+        window.location.assign(res.redirect_url);
+      } else {
+        toast.error(m.hdrOpenWorkbenchFail);
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to open store workbench');
+      toast.error(err instanceof Error ? err.message : m.hdrOpenWorkbenchFail);
     }
   };
 
@@ -160,7 +167,10 @@ export function Header({
         </Link>
 
         {/* Center: Crisp Single-Line Navigation (Never Wraps) */}
-        <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0" aria-label="Primary Navigation">
+        <nav
+          className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0"
+          aria-label={m.hdrPrimaryNavAria}
+        >
           {navLinks.map((item) => {
             const Icon = item.icon;
             const active = item.match(location.pathname);

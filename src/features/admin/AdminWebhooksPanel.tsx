@@ -1,20 +1,23 @@
 import { BUSINESS_WEBHOOK_EVENTS, type BusinessWebhookEvent } from '@shared/contracts/extensions.contract';
 import { Loader2, Plus, Send, Trash2, Webhook } from 'lucide-react';
 import { useState } from 'react';
-import { extensionsApi } from '../../api/extensions.api';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import {
   useAdminWebhooksQuery,
   useCreateWebhookMutation,
   useDeleteWebhookMutation,
+  useTestWebhookMutation,
 } from '../../queries/extensions.queries';
 
 export function AdminWebhooksPanel({ showToast }: { showToast: (msg: string) => void }) {
   const pc = useExtensionsI18n();
+  const aa = useAdminAgentsI18n();
   const listQuery = useAdminWebhooksQuery();
   const createMut = useCreateWebhookMutation();
   const deleteMut = useDeleteWebhookMutation();
+  const testMut = useTestWebhookMutation();
 
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
@@ -22,6 +25,7 @@ export function AdminWebhooksPanel({ showToast }: { showToast: (msg: string) => 
   const [events, setEvents] = useState<BusinessWebhookEvent[]>(['order.delivered', 'order.refunded']);
   const [allowOverride, setAllowOverride] = useState(false);
   const [testingId, setTestingId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   const toggleEvent = (ev: BusinessWebhookEvent) => {
     setEvents((prev) => (prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev]));
@@ -29,7 +33,7 @@ export function AdminWebhooksPanel({ showToast }: { showToast: (msg: string) => 
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (events.length === 0) return;
+    if (events.length === 0 || createMut.isPending) return;
     try {
       await createMut.mutateAsync({
         name: name.trim(),
@@ -45,20 +49,34 @@ export function AdminWebhooksPanel({ showToast }: { showToast: (msg: string) => 
       setAllowOverride(false);
       showToast(pc.webhooksCreatedToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
   const handleTest = async (id: number) => {
+    if (testingId !== null) return;
     setTestingId(id);
     try {
-      const res = await extensionsApi.testWebhook(id);
+      const res = await testMut.mutateAsync(id);
       if (res.ok) showToast(fmt(pc.webhooksTestOkToast, { status: res.status }));
       else showToast(fmt(pc.webhooksTestFailToast, { error: res.error || String(res.status) }));
     } catch (err) {
       showToast(fmt(pc.webhooksTestFailToast, { error: err instanceof Error ? err.message : 'Error' }));
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    if (deletingId !== null) return;
+    setDeletingId(id);
+    try {
+      await deleteMut.mutateAsync(id);
+      showToast(pc.webhooksDeletedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -217,10 +235,9 @@ export function AdminWebhooksPanel({ showToast }: { showToast: (msg: string) => 
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    void deleteMut.mutateAsync(h.id).then(() => showToast(pc.webhooksDeletedToast))
-                  }
-                  className="px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 cursor-pointer"
+                  disabled={deletingId === h.id}
+                  onClick={() => void handleDelete(h.id)}
+                  className="px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                 >
                   <Trash2 className="w-3 h-3" />

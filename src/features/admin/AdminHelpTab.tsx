@@ -4,10 +4,29 @@
 
 import { Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
 import { RichTextEditor } from '../../components/editor/RichTextEditor';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { useAdminCatalogI18n } from '../../i18n/namespaces/admin-catalog';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
+import {
+  useCreateAdminHelpMutation,
+  useDeleteAdminHelpMutation,
+  useUpdateAdminHelpMutation,
+} from '../../queries/admin-ops.queries';
+import {
+  useCreateAgentHelpMutation,
+  useDeleteAgentHelpMutation,
+  useUpdateAgentHelpMutation,
+} from '../../queries/agent-ops.queries';
+
+function hasRichTextContent(html: string): boolean {
+  return (
+    html
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .trim().length > 0
+  );
+}
 
 export interface HelpArticleRow {
   id: number;
@@ -20,13 +39,27 @@ export interface HelpArticleRow {
 interface AdminHelpTabProps {
   mode?: 'admin' | 'agent';
   articles: HelpArticleRow[];
-  onReload: () => Promise<void>;
+  onStorefrontUpdated?: () => void;
   showToast: (msg: string) => void;
 }
 
-export function AdminHelpTab({ mode = 'admin', articles, onReload, showToast }: AdminHelpTabProps) {
+export function AdminHelpTab({
+  mode = 'admin',
+  articles,
+  onStorefrontUpdated,
+  showToast,
+}: AdminHelpTabProps) {
   const ao = useAdminOpsI18n();
+  const aa = useAdminAgentsI18n();
+  const act = useAdminCatalogI18n();
+  const createAdminHelpMutation = useCreateAdminHelpMutation();
+  const updateAdminHelpMutation = useUpdateAdminHelpMutation();
+  const deleteAdminHelpMutation = useDeleteAdminHelpMutation();
+  const createAgentHelpMutation = useCreateAgentHelpMutation();
+  const updateAgentHelpMutation = useUpdateAgentHelpMutation();
+  const deleteAgentHelpMutation = useDeleteAgentHelpMutation();
   const [editingHelpId, setEditingHelpId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
   const [helpDraft, setHelpDraft] = useState({
     category: ao.helpDefaultEditCat,
     title: '',
@@ -41,28 +74,58 @@ export function AdminHelpTab({ mode = 'admin', articles, onReload, showToast }: 
   });
 
   const isAgent = mode === 'agent';
+  const creating = createAdminHelpMutation.isPending || createAgentHelpMutation.isPending;
 
   const handleUpdate = async (id: number) => {
-    if (isAgent) await tenantAgentApi.updateHelp(id, helpDraft);
-    else await adminApi.updateHelp(id, helpDraft);
-    setEditingHelpId(null);
-    await onReload();
-    showToast(ao.helpUpdatedToast);
+    if (busyId !== null) return;
+    if (!helpDraft.category.trim() || !helpDraft.title.trim() || !hasRichTextContent(helpDraft.content)) {
+      showToast(ao.helpNewContentPh);
+      return;
+    }
+    setBusyId(id);
+    try {
+      if (isAgent) await updateAgentHelpMutation.mutateAsync({ id, payload: helpDraft });
+      else await updateAdminHelpMutation.mutateAsync({ id, payload: helpDraft });
+      setEditingHelpId(null);
+      onStorefrontUpdated?.();
+      showToast(ao.helpUpdatedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleDelete = async (id: number) => {
-    if (isAgent) await tenantAgentApi.deleteHelp(id);
-    else await adminApi.deleteHelp(id);
-    await onReload();
-    showToast(ao.helpDeletedToast);
+    if (busyId !== null) return;
+    setBusyId(id);
+    try {
+      if (isAgent) await deleteAgentHelpMutation.mutateAsync(id);
+      else await deleteAdminHelpMutation.mutateAsync(id);
+      onStorefrontUpdated?.();
+      showToast(ao.helpDeletedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleCreate = async () => {
-    if (isAgent) await tenantAgentApi.createHelp(newHelp);
-    else await adminApi.createHelp(newHelp);
-    setNewHelp({ category: ao.helpDefaultNewCat, title: '', content: '', sort_order: 10 });
-    await onReload();
-    showToast(ao.helpCreatedToast);
+    if (creating) return;
+    if (!newHelp.category.trim() || !newHelp.title.trim() || !hasRichTextContent(newHelp.content)) {
+      showToast(ao.helpNewContentPh);
+      return;
+    }
+    try {
+      if (isAgent) await createAgentHelpMutation.mutateAsync(newHelp);
+      else await createAdminHelpMutation.mutateAsync(newHelp);
+      setNewHelp({ category: ao.helpDefaultNewCat, title: '', content: '', sort_order: 10 });
+      onStorefrontUpdated?.();
+      showToast(ao.helpCreatedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   return (
@@ -112,8 +175,9 @@ export function AdminHelpTab({ mode = 'admin', articles, onReload, showToast }: 
                     </button>
                     <button
                       type="button"
+                      disabled={busyId === art.id}
                       onClick={() => void handleUpdate(art.id)}
-                      className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer"
+                      className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
                       style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
                     >
                       {ao.helpSaveBtn}
@@ -151,14 +215,17 @@ export function AdminHelpTab({ mode = 'admin', articles, onReload, showToast }: 
                       }}
                       className="p-1.5 rounded-lg cursor-pointer"
                       style={{ color: 'var(--accent)' }}
+                      aria-label={act.catEditBtn}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
+                      disabled={busyId === art.id}
                       onClick={() => void handleDelete(art.id)}
-                      className="p-1.5 rounded-lg cursor-pointer"
+                      className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                       style={{ color: 'var(--danger)' }}
+                      aria-label={ao.memDeleteBtn}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -202,7 +269,8 @@ export function AdminHelpTab({ mode = 'admin', articles, onReload, showToast }: 
         />
         <button
           type="submit"
-          className="px-5 py-2.5 rounded-xl text-xs font-medium cursor-pointer"
+          disabled={creating}
+          className="px-5 py-2.5 rounded-xl text-xs font-medium cursor-pointer disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
         >
           {ao.helpPublishBtn}

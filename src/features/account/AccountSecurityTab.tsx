@@ -4,9 +4,12 @@
 
 import { Lock } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { accountApi } from '../../api/account.api';
 import { useAccountI18n } from '../../i18n/namespaces/account';
-import { useAccountSecurityQuery } from '../../queries/account.queries';
+import {
+  useAccountSecurityQuery,
+  useUpdatePasswordMutation,
+  useUpdateProfileMutation,
+} from '../../queries/account.queries';
 import { useAuthActions, useAuthScope } from '../../queries/storefront.queries';
 import type { UserProfile } from '../../types';
 import { AccountOAuthBindingsCard } from '../oauth/AccountOAuthBindingsCard';
@@ -22,10 +25,12 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
   const acc = useAccountI18n();
   const { clearSession } = useAuthActions(useAuthScope());
   const securityQuery = useAccountSecurityQuery(true);
+  const updateProfileMutation = useUpdateProfileMutation();
+  const updatePasswordMutation = useUpdatePasswordMutation();
   const [displayName, setDisplayName] = useState(user.display_name || '');
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
-  const [secSaving, setSecSaving] = useState(false);
+  const secSaving = updateProfileMutation.isPending || updatePasswordMutation.isPending;
 
   useEffect(() => {
     if (securityQuery.data?.display_name) {
@@ -42,28 +47,36 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            setSecSaving(true);
             onError('');
             try {
-              await accountApi.updateProfile(displayName);
+              await updateProfileMutation.mutateAsync(displayName);
               onRefreshUser();
               onToast(acc.secProfileToast);
             } catch (err) {
               onError(err instanceof Error ? err.message : acc.secProfileFailErr);
-            } finally {
-              setSecSaving(false);
             }
           }}
           className="paper-card rounded-2xl p-6 space-y-4"
         >
           <h2 className="font-editorial text-lg font-semibold">{acc.secProfileHeading}</h2>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.secEmailLabel}</div>
-            <input type="text" disabled value={user.email} className="acct-input opacity-70 font-mono-num" />
+            <label htmlFor="sec-email" className="block text-xs font-semibold mb-1">
+              {acc.secEmailLabel}
+            </label>
+            <input
+              id="sec-email"
+              type="text"
+              disabled
+              value={user.email}
+              className="acct-input opacity-70 font-mono-num"
+            />
           </div>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.secNicknameLabel}</div>
+            <label htmlFor="sec-nickname" className="block text-xs font-semibold mb-1">
+              {acc.secNicknameLabel}
+            </label>
             <input
+              id="sec-nickname"
               type="text"
               required
               minLength={2}
@@ -76,7 +89,7 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
           <button
             type="submit"
             disabled={secSaving}
-            className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             {acc.secSaveNicknameBtn}
@@ -86,18 +99,18 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            setSecSaving(true);
             onError('');
             try {
-              await accountApi.updatePassword(curPwd, newPwd);
+              await updatePasswordMutation.mutateAsync({
+                current_password: curPwd,
+                new_password: newPwd,
+              });
               setCurPwd('');
               setNewPwd('');
               onToast(acc.secPwdToast);
               clearSession();
             } catch (err) {
               onError(err instanceof Error ? err.message : acc.secPwdFailErr);
-            } finally {
-              setSecSaving(false);
             }
           }}
           className="paper-card rounded-2xl p-6 space-y-4"
@@ -107,8 +120,11 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
             {acc.secPwdHeading}
           </h2>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.secCurPwdLabel}</div>
+            <label htmlFor="sec-cur-pwd" className="block text-xs font-semibold mb-1">
+              {acc.secCurPwdLabel}
+            </label>
             <input
+              id="sec-cur-pwd"
               type="password"
               required
               value={curPwd}
@@ -117,8 +133,11 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
             />
           </div>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.secNewPwdLabel}</div>
+            <label htmlFor="sec-new-pwd" className="block text-xs font-semibold mb-1">
+              {acc.secNewPwdLabel}
+            </label>
             <input
+              id="sec-new-pwd"
               type="password"
               required
               minLength={6}
@@ -130,7 +149,7 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
           <button
             type="submit"
             disabled={secSaving}
-            className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            className="px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             {acc.secChangePwdBtn}

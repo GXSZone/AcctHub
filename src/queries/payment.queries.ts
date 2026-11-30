@@ -3,6 +3,13 @@ import { ordersApi } from '../api/orders.api';
 import type { OrderRecord, PaymentIntentInfo } from '../types';
 import { queryKeys } from './query-keys';
 
+export type PaymentIntentQueryData = {
+  locked?: false;
+  intent: PaymentIntentInfo;
+  order?: OrderRecord | null;
+  balance?: number;
+} | null;
+
 export function isWalletRechargeAwaitingCredit(intent: PaymentIntentInfo) {
   return (
     intent.biz_type === 'wallet_recharge' && intent.status === 'paid' && intent.fulfill_status !== 'done'
@@ -14,16 +21,42 @@ export function hasDeliveredOrder(order?: OrderRecord | null): boolean {
 }
 
 export function hasTerminalOrderFailure(order?: OrderRecord | null): boolean {
-  return ['closed', 'expired', 'failed', 'fulfillment_failed', 'refunded'].includes(order?.status ?? '');
+  return [
+    'cancelled',
+    'closed',
+    'expired',
+    'failed',
+    'fulfillment_failed',
+    'refunded',
+    'risk_review',
+  ].includes(order?.status ?? '');
 }
 
 export function isOrderAwaitingDelivery(intent: PaymentIntentInfo, order?: OrderRecord | null) {
   return (
     intent.biz_type === 'order' &&
     intent.status === 'paid' &&
+    intent.fulfill_status !== 'failed' &&
     !hasDeliveredOrder(order) &&
     !hasTerminalOrderFailure(order)
   );
+}
+
+/** 计算支付单轮询间隔：发生错误、凭据锁定（null）或进入终态时立即停止轮询 */
+export function resolvePaymentPollInterval(
+  status: 'pending' | 'error' | 'success',
+  data: PaymentIntentQueryData | undefined
+): number | false {
+  if (status === 'error' || !data) {
+    return false;
+  }
+  const intent = data.intent;
+  return intent &&
+    (intent.status === 'pending' ||
+      isWalletRechargeAwaitingCredit(intent) ||
+      isOrderAwaitingDelivery(intent, data.order))
+    ? 3000
+    : false;
 }
 
 export function usePaymentIntentQuery(initial: PaymentIntentInfo | null) {
@@ -31,14 +64,6 @@ export function usePaymentIntentQuery(initial: PaymentIntentInfo | null) {
     queryKey: queryKeys.paymentIntent(initial?.intent_no, initial?.view_token),
     enabled: !!initial,
     queryFn: () => ordersApi.getPaymentIntent(initial?.intent_no ?? '', initial?.view_token),
-    refetchInterval: (query) => {
-      const intent = query.state.data?.intent ?? initial;
-      return intent &&
-        (intent.status === 'pending' ||
-          isWalletRechargeAwaitingCredit(intent) ||
-          isOrderAwaitingDelivery(intent, query.state.data?.order))
-        ? 3000
-        : false;
-    },
+    refetchInterval: (query) => resolvePaymentPollInterval(query.state.status, query.state.data),
   });
 }

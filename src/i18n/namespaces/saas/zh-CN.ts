@@ -167,6 +167,22 @@ export const saasZhCN = {
   cpnStatusActive: '生效中',
   cpnStatusInactive: '已停用',
   cpnToggledToast: '已更新优惠券启停状态',
+  payFieldApiUrl: '易支付网关地址',
+  payFieldMerchantPid: '商户 ID (PID)',
+  payFieldMerchantKey: '商户密钥 (Key)',
+  payFieldFeeRatePct: '买家手续费率 % (0–30)',
+  payFieldAlipayAppId: '支付宝 App ID',
+  payFieldAlipayPrivateKey: '商户应用私钥 (RSA2)',
+  payFieldAlipayPublicKey: '支付宝公钥',
+  payFieldStripePubKey: 'Publishable Key',
+  payFieldStripeSecretKey: 'Secret Key',
+  payFieldStripeWebhookSecret: 'Webhook Secret',
+  payFieldStripeCurrency: '结算币种 (usd / cny / hkd)',
+  payFieldUsdtWallet: 'TRC20 收款钱包地址',
+  payFieldUsdtRate: 'USDT / CNY 汇率',
+  payFieldTronGridKey: 'TronGrid API Key',
+  paySecretConfiguredTag: '（已配置）',
+  paySecretKeepPh: '••••••••（留空保持不变）',
 };
 
 export type SaasDict = typeof saasZhCN;

@@ -31,6 +31,7 @@ export function NoticeTickerSection({
 }: NoticeTickerSectionProps) {
   const an = useAdminNoticeI18n();
   const [newTickerLine, setNewTickerLine] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const tickerEnabled = (settingsDraft.ticker_enabled ?? 'true') !== 'false';
   const tickerIncludeNotices = (settingsDraft.ticker_include_notices ?? 'true') !== 'false';
@@ -68,8 +69,17 @@ export function NoticeTickerSection({
         </div>
         <button
           type="button"
-          onClick={() => void onSaveSettings(settingsDraft, fmt(an.tickerSavedToast, { siteLabel }))}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+          disabled={saving}
+          onClick={async () => {
+            if (saving) return;
+            setSaving(true);
+            try {
+              await onSaveSettings(settingsDraft, fmt(an.tickerSavedToast, { siteLabel }));
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
         >
           <Save className="w-3.5 h-3.5" />
@@ -178,6 +188,7 @@ export function NoticeTickerSection({
                 className="p-2 rounded-xl cursor-pointer shrink-0"
                 style={{ color: 'var(--danger)' }}
                 title={an.tickerItemRemoveBtn}
+                aria-label={an.tickerItemRemoveBtn}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

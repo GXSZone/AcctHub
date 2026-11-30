@@ -5,9 +5,10 @@
 import { GitBranch, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { type UpstreamItemRecord, upstreamApi } from '../../api/upstream.api';
+import type { UpstreamItemRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
+import { useSaveUpstreamBindingMutation } from '../../queries/upstream.queries';
 import type { ProductSpec } from '../../types';
 
 export interface AdminProductBrief {
@@ -20,7 +21,6 @@ interface UpstreamBindSkuCardProps {
   item: UpstreamItemRecord | null;
   products: AdminProductBrief[];
   onClose: () => void;
-  onBound: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -29,18 +29,18 @@ export function UpstreamBindSkuCard({
   item,
   products,
   onClose,
-  onBound,
   onStorefrontUpdated,
   showToast,
 }: UpstreamBindSkuCardProps) {
   const au = useAdminUpstreamI18n();
+  const saveBindingMutation = useSaveUpstreamBindingMutation();
   const [targetProductId, setTargetProductId] = useState<number>(products[0]?.id || 0);
   const [targetSpecId, setTargetSpecId] = useState<string>('default');
   const [upstreamSpecId, setUpstreamSpecId] = useState<string>('');
   const [mode, setMode] = useState<'local_first' | 'upstream_only'>('local_first');
   const [strategy, setStrategy] = useState<'priority' | 'lowest_cost'>('priority');
   const [priority, setPriority] = useState<number>(10);
-  const [saving, setSaving] = useState(false);
+  const saving = saveBindingMutation.isPending;
 
   useEffect(() => {
     if (!item) return;
@@ -59,10 +59,9 @@ export function UpstreamBindSkuCard({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetProductId) return;
-    setSaving(true);
+    if (!targetProductId || saving) return;
     try {
-      await upstreamApi.saveBinding({
+      await saveBindingMutation.mutateAsync({
         product_id: targetProductId,
         spec_id: targetSpecId || 'default',
         source_id: item.source_id,
@@ -73,13 +72,10 @@ export function UpstreamBindSkuCard({
         priority,
       });
       onClose();
-      await onBound();
       onStorefrontUpdated();
       showToast(au.bindSuccessToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : au.bindFailedFallback);
-    } finally {
-      setSaving(false);
     }
   };
 

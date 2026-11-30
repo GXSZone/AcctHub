@@ -3,8 +3,12 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { adminApi } from '../../../api/admin.api';
+import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
+import {
+  useReorderAdminCategoriesMutation,
+  useReorderAdminGroupsMutation,
+} from '../../../queries/admin.queries';
 import { CategoryGroupPane } from './CategoryGroupPane';
 import { CategoryListPane } from './CategoryListPane';
 import { type CategoryFormDraft, CategoryGroupModal, CategoryItemModal } from './CategoryModals';
@@ -33,7 +37,6 @@ interface AdminCategoryManagerProps {
   groups: AdminGroupItem[];
   categories: AdminCategoryItem[];
   products: Array<{ id: number; category_id: number; is_active: number }>;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   onJumpToCategoryProducts: (categoryId: number) => void;
   showToast: (msg: string) => void;
@@ -43,20 +46,21 @@ export function AdminCategoryManager({
   groups,
   categories,
   products,
-  onReload,
   onStorefrontUpdated,
   onJumpToCategoryProducts,
   showToast,
 }: AdminCategoryManagerProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
+  const reorderGroupsMutation = useReorderAdminGroupsMutation();
+  const reorderCategoriesMutation = useReorderAdminCategoriesMutation();
   const [selectedGroupId, setSelectedGroupId] = useState<number>(() => groups[0]?.id ?? 0);
   const [catQuery, setCatQuery] = useState('');
-  const [reordering, setReordering] = useState(false);
+  const reordering = reorderGroupsMutation.isPending || reorderCategoriesMutation.isPending;
 
   const [groupModalMode, setGroupModalMode] = useState<'new' | 'edit' | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
   const [groupForm, setGroupForm] = useState({ name: '', name_en: '', slug: '', sort_order: 1 });
-  const [savingGroup, setSavingGroup] = useState(false);
 
   const [catModalMode, setCatModalMode] = useState<'new' | 'edit' | null>(null);
   const [editingCatId, setEditingCatId] = useState<number | null>(null);
@@ -70,7 +74,6 @@ export function AdminCategoryManager({
     schema_type: 'ai_subscription',
     sort_order: 1,
   });
-  const [savingCat, setSavingCat] = useState(false);
 
   useEffect(() => {
     if (selectedGroupId > 0 && !groups.some((g) => g.id === selectedGroupId)) {
@@ -129,26 +132,24 @@ export function AdminCategoryManager({
   const activeGroup = sortedGroups.find((g) => g.id === selectedGroupId) || null;
 
   const commitGroupOrder = async (nextOrdered: AdminGroupItem[]) => {
-    setReordering(true);
+    if (reordering) return;
     try {
-      await adminApi.reorderGroups(nextOrdered.map((g) => g.id));
-      await onReload();
+      await reorderGroupsMutation.mutateAsync(nextOrdered.map((g) => g.id));
       onStorefrontUpdated();
       showToast(act.catGroupOrderSyncedToast);
-    } finally {
-      setReordering(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
   const commitCategoryOrder = async (nextOrdered: AdminCategoryItem[]) => {
-    setReordering(true);
+    if (reordering) return;
     try {
-      await adminApi.reorderCategories(nextOrdered.map((c) => c.id));
-      await onReload();
+      await reorderCategoriesMutation.mutateAsync(nextOrdered.map((c) => c.id));
       onStorefrontUpdated();
       showToast(act.catListOrderSyncedToast);
-    } finally {
-      setReordering(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -210,7 +211,6 @@ export function AdminCategoryManager({
           onCreateGroup={openCreateGroup}
           onEditGroup={openEditGroup}
           onCommitOrder={commitGroupOrder}
-          onReload={onReload}
           onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />
@@ -229,7 +229,6 @@ export function AdminCategoryManager({
           onEditCategory={openEditCategory}
           onCommitOrder={commitCategoryOrder}
           onJumpToCategoryProducts={onJumpToCategoryProducts}
-          onReload={onReload}
           onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />
@@ -240,11 +239,8 @@ export function AdminCategoryManager({
         editingId={editingGroupId}
         form={groupForm}
         setForm={setGroupForm}
-        saving={savingGroup}
-        setSaving={setSavingGroup}
         onClose={() => setGroupModalMode(null)}
         onCreatedGroup={setSelectedGroupId}
-        onReload={onReload}
         onStorefrontUpdated={onStorefrontUpdated}
         showToast={showToast}
       />
@@ -255,10 +251,7 @@ export function AdminCategoryManager({
         form={catForm}
         setForm={setCatForm}
         sortedGroups={sortedGroups}
-        saving={savingCat}
-        setSaving={setSavingCat}
         onClose={() => setCatModalMode(null)}
-        onReload={onReload}
         onStorefrontUpdated={onStorefrontUpdated}
         showToast={showToast}
       />

@@ -4,6 +4,7 @@
 
 import { Flame, ListFilter, Lock, PackageCheck, Plus, Trash2, Users } from 'lucide-react';
 import type React from 'react';
+import { useState } from 'react';
 import { useCommerceI18n } from '../../../i18n/namespaces/commerce';
 import { useExtensionsI18n } from '../../../i18n/namespaces/extensions';
 import type { EditableProduct } from './product-editor.types';
@@ -13,8 +14,17 @@ interface ProductMarketingSectionProps {
   setDraft: React.Dispatch<React.SetStateAction<EditableProduct | null>>;
 }
 
+/** 安全解析 `<input type="datetime-local">` 值为 ISO 字符串，空串或非法时间不抛 RangeError */
+export function parseDateTimeLocalToIso(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
+}
+
 /** 将 SQLite UTC 时间或 ISO 时间安全转为 `<input type="datetime-local">` 所需的 YYYY-MM-DDTHH:MM */
-function toDateTimeLocalValue(raw?: string): string {
+export function toDateTimeLocalValue(raw?: string): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -36,6 +46,11 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
   const cm = useCommerceI18n();
   const pc = useExtensionsI18n();
   const bundleItems = draft.bundle_items ?? [];
+  const [groupSizeInput, setGroupSizeInput] = useState<string | null>(null);
+  const [groupHoursInput, setGroupHoursInput] = useState<string | null>(null);
+  const [flashLimitInput, setFlashLimitInput] = useState<string | null>(null);
+  const [cardSelectFeeInput, setCardSelectFeeInput] = useState<string | null>(null);
+  const [bundleNumDrafts, setBundleNumDrafts] = useState<Record<string, string>>({});
 
   const updateBundleItem = (
     idx: number,
@@ -107,8 +122,23 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
             <input
               type="number"
               min="0"
-              value={draft.flash_sale_limit ?? 0}
-              onChange={(e) => setDraft({ ...draft, flash_sale_limit: Math.max(0, Number(e.target.value)) })}
+              value={flashLimitInput ?? String(draft.flash_sale_limit ?? 0)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFlashLimitInput(val);
+                const parsed = Number(val);
+                if (val.trim() !== '' && Number.isFinite(parsed)) {
+                  setDraft({ ...draft, flash_sale_limit: Math.max(0, parsed) });
+                }
+              }}
+              onBlur={() => {
+                if (flashLimitInput === null) return;
+                const parsed = Number(flashLimitInput);
+                const normalized =
+                  flashLimitInput.trim() !== '' && Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+                setDraft({ ...draft, flash_sale_limit: normalized });
+                setFlashLimitInput(null);
+              }}
               className="acct-input text-xs font-mono-num"
             />
           </div>
@@ -117,12 +147,12 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
             <input
               type="datetime-local"
               value={toDateTimeLocalValue(draft.flash_sale_start_at)}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  flash_sale_start_at: e.target.value ? new Date(e.target.value).toISOString() : '',
-                })
-              }
+              onChange={(e) => {
+                const nextIso = parseDateTimeLocalToIso(e.target.value);
+                if (nextIso !== null) {
+                  setDraft({ ...draft, flash_sale_start_at: nextIso });
+                }
+              }}
               className="acct-input text-xs font-mono-num"
             />
           </div>
@@ -131,12 +161,12 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
             <input
               type="datetime-local"
               value={toDateTimeLocalValue(draft.flash_sale_end_at)}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  flash_sale_end_at: e.target.value ? new Date(e.target.value).toISOString() : '',
-                })
-              }
+              onChange={(e) => {
+                const nextIso = parseDateTimeLocalToIso(e.target.value);
+                if (nextIso !== null) {
+                  setDraft({ ...draft, flash_sale_end_at: nextIso });
+                }
+              }}
               className="acct-input text-xs font-mono-num"
             />
           </div>
@@ -182,10 +212,28 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
                   <input
                     type="number"
                     min={1}
-                    value={item.product_id}
-                    onChange={(e) =>
-                      updateBundleItem(idx, { product_id: Math.max(1, Number(e.target.value)) })
-                    }
+                    value={bundleNumDrafts[`pid-${idx}`] ?? String(item.product_id)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBundleNumDrafts((p) => ({ ...p, [`pid-${idx}`]: val }));
+                      const parsed = Number(val);
+                      if (val.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
+                        updateBundleItem(idx, { product_id: Math.floor(parsed) });
+                      }
+                    }}
+                    onBlur={() => {
+                      const raw = bundleNumDrafts[`pid-${idx}`];
+                      if (raw === undefined) return;
+                      const parsed = Number(raw);
+                      const normalized =
+                        raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
+                      updateBundleItem(idx, { product_id: normalized });
+                      setBundleNumDrafts((p) => {
+                        const next = { ...p };
+                        delete next[`pid-${idx}`];
+                        return next;
+                      });
+                    }}
                     className="acct-input text-xs font-mono-num"
                   />
                 </div>
@@ -204,8 +252,30 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
                     type="number"
                     min={1}
                     max={20}
-                    value={item.quantity}
-                    onChange={(e) => updateBundleItem(idx, { quantity: Math.max(1, Number(e.target.value)) })}
+                    value={bundleNumDrafts[`qty-${idx}`] ?? String(item.quantity)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBundleNumDrafts((p) => ({ ...p, [`qty-${idx}`]: val }));
+                      const parsed = Number(val);
+                      if (val.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
+                        updateBundleItem(idx, { quantity: Math.min(20, Math.floor(parsed)) });
+                      }
+                    }}
+                    onBlur={() => {
+                      const raw = bundleNumDrafts[`qty-${idx}`];
+                      if (raw === undefined) return;
+                      const parsed = Number(raw);
+                      const normalized =
+                        raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1
+                          ? Math.min(20, Math.floor(parsed))
+                          : 1;
+                      updateBundleItem(idx, { quantity: normalized });
+                      setBundleNumDrafts((p) => {
+                        const next = { ...p };
+                        delete next[`qty-${idx}`];
+                        return next;
+                      });
+                    }}
                     className="acct-input text-xs font-mono-num"
                   />
                 </div>
@@ -253,10 +323,25 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
                 type="number"
                 min={2}
                 max={20}
-                value={draft.group_buy_size ?? 2}
-                onChange={(e) =>
-                  setDraft({ ...draft, group_buy_size: Math.max(2, Math.min(20, Number(e.target.value))) })
-                }
+                value={groupSizeInput ?? String(draft.group_buy_size ?? 2)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setGroupSizeInput(val);
+                  const parsed = Number(val);
+                  if (val.trim() !== '' && Number.isFinite(parsed)) {
+                    setDraft({ ...draft, group_buy_size: Math.max(2, Math.min(20, Math.floor(parsed))) });
+                  }
+                }}
+                onBlur={() => {
+                  if (groupSizeInput === null) return;
+                  const parsed = Number(groupSizeInput);
+                  const normalized =
+                    groupSizeInput.trim() !== '' && Number.isFinite(parsed)
+                      ? Math.max(2, Math.min(20, Math.floor(parsed)))
+                      : 2;
+                  setDraft({ ...draft, group_buy_size: normalized });
+                  setGroupSizeInput(null);
+                }}
                 className="acct-input text-xs font-mono-num"
               />
             </div>
@@ -282,10 +367,25 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
                 type="number"
                 min={1}
                 max={168}
-                value={draft.group_buy_hours ?? 24}
-                onChange={(e) =>
-                  setDraft({ ...draft, group_buy_hours: Math.max(1, Math.min(168, Number(e.target.value))) })
-                }
+                value={groupHoursInput ?? String(draft.group_buy_hours ?? 24)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setGroupHoursInput(val);
+                  const parsed = Number(val);
+                  if (val.trim() !== '' && Number.isFinite(parsed)) {
+                    setDraft({ ...draft, group_buy_hours: Math.max(1, Math.min(168, Math.floor(parsed))) });
+                  }
+                }}
+                onBlur={() => {
+                  if (groupHoursInput === null) return;
+                  const parsed = Number(groupHoursInput);
+                  const normalized =
+                    groupHoursInput.trim() !== '' && Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(168, Math.floor(parsed)))
+                      : 24;
+                  setDraft({ ...draft, group_buy_hours: normalized });
+                  setGroupHoursInput(null);
+                }}
                 className="acct-input text-xs font-mono-num"
               />
             </div>
@@ -325,8 +425,23 @@ export function ProductMarketingSection({ draft, setDraft }: ProductMarketingSec
               type="number"
               step="0.01"
               min="0"
-              value={draft.card_select_fee ?? 0}
-              onChange={(e) => setDraft({ ...draft, card_select_fee: Math.max(0, Number(e.target.value)) })}
+              value={cardSelectFeeInput ?? String(draft.card_select_fee ?? 0)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCardSelectFeeInput(val);
+                const parsed = Number(val);
+                if (val.trim() !== '' && Number.isFinite(parsed)) {
+                  setDraft({ ...draft, card_select_fee: Math.max(0, parsed) });
+                }
+              }}
+              onBlur={() => {
+                if (cardSelectFeeInput === null) return;
+                const parsed = Number(cardSelectFeeInput);
+                const normalized =
+                  cardSelectFeeInput.trim() !== '' && Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+                setDraft({ ...draft, card_select_fee: normalized });
+                setCardSelectFeeInput(null);
+              }}
               className="acct-input text-xs font-mono-num"
             />
           </div>

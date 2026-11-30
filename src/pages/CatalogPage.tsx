@@ -45,7 +45,14 @@ export function CatalogPage({
   const [activeTag, setActiveTag] = useState('');
 
   useEffect(() => {
-    if (bootstrap?.settings?.default_view_mode && !localStorage.getItem('accthub_view_mode')) {
+    if (!bootstrap?.settings?.default_view_mode) return;
+    let savedMode: string | null = null;
+    try {
+      savedMode = localStorage.getItem('accthub_view_mode');
+    } catch {
+      savedMode = null;
+    }
+    if (!savedMode) {
       setViewMode(bootstrap.settings.default_view_mode === 'grid' ? 'grid' : 'list');
     }
   }, [bootstrap?.settings?.default_view_mode]);

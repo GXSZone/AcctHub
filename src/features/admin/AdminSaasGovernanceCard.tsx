@@ -3,9 +3,15 @@
  */
 
 import { CheckCircle2, Globe, Loader2, RefreshCw, Save, Shield, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { type AdminTenantDomainRow, tenantAdminApi } from '../../api/tenant-admin.api';
+import { useEffect, useState } from 'react';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useAdminDomainsQuery,
+  useAdminSaasPolicyQuery,
+  useAuthorizeDomainMutation,
+  useUpdateSaasPolicyMutation,
+} from '../../queries/admin-ops.queries';
 
 export function AdminSaasGovernanceCard({
   showToast,
@@ -15,59 +21,65 @@ export function AdminSaasGovernanceCard({
   onPolicyLoaded?: (policy: { allowOwnPayGlobal: boolean; allowPrivateGlobal: boolean }) => void;
 }) {
   const ss = useSaasI18n();
-  const [loading, setLoading] = useState(true);
-  const [savingPolicy, setSavingPolicy] = useState(false);
+  const aa = useAdminAgentsI18n();
+  const policyQuery = useAdminSaasPolicyQuery(true);
+  const domainsQuery = useAdminDomainsQuery(undefined, true);
+  const updatePolicyMutation = useUpdateSaasPolicyMutation();
+  const authorizeMutation = useAuthorizeDomainMutation();
 
   const [mainHostsText, setMainHostsText] = useState('');
   const [allowPrivateGlobal, setAllowPrivateGlobal] = useState(false);
   const [allowOwnPayGlobal, setAllowOwnPayGlobal] = useState(false);
 
-  const [domains, setDomains] = useState<AdminTenantDomainRow[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [expiryDrafts, setExpiryDrafts] = useState<Record<number, string>>({});
   const [busyDomainId, setBusyDomainId] = useState<number | null>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [pol, doms] = await Promise.all([tenantAdminApi.getSaasPolicy(), tenantAdminApi.listDomains()]);
-      const ownPayOn = Boolean(pol.saas_allow_own_payment_global);
-      const privOn = ownPayOn && Boolean(pol.saas_allow_private_products_global);
+  const loading = policyQuery.isLoading || domainsQuery.isLoading;
+  const savingPolicy = updatePolicyMutation.isPending;
+  const domains = domainsQuery.data?.items ?? [];
+
+  useEffect(() => {
+    const pol = policyQuery.data;
+    if (!pol) return;
+    let cancelled = false;
+    const ownPayOn = Boolean(pol.saas_allow_own_payment_global);
+    const privOn = ownPayOn && Boolean(pol.saas_allow_private_products_global);
+    if (!cancelled) {
       setMainHostsText(pol.main_hostnames || '');
       setAllowOwnPayGlobal(ownPayOn);
       setAllowPrivateGlobal(privOn);
       onPolicyLoaded?.({ allowOwnPayGlobal: ownPayOn, allowPrivateGlobal: privOn });
-      setDomains(doms.items || []);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load SaaS governance');
-    } finally {
-      setLoading(false);
     }
-  }, [onPolicyLoaded, showToast]);
+    return () => {
+      cancelled = true;
+    };
+  }, [policyQuery.data, onPolicyLoaded]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const err = policyQuery.error || domainsQuery.error;
+    if (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  }, [policyQuery.error, domainsQuery.error, showToast, aa.domActionFailErr]);
 
   const handleSavePolicy = async () => {
-    setSavingPolicy(true);
+    if (savingPolicy) return;
     try {
       const hosts = mainHostsText
         .split(/[,\s]+/)
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
       const effectivePrivate = allowOwnPayGlobal && allowPrivateGlobal;
-      await tenantAdminApi.updateSaasPolicy({
+      await updatePolicyMutation.mutateAsync({
         main_hostnames: hosts.join(', '),
         saas_allow_own_payment_global: allowOwnPayGlobal,
         saas_allow_private_products_global: effectivePrivate,
         private_product_platform_fee_pct: 0,
       });
-      await loadAll();
       showToast(ss.adminPolicySavedToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setSavingPolicy(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -76,16 +88,19 @@ export function AdminSaasGovernanceCard({
     action: 'approve' | 'revoke' | 'sync' | 'set_expiry',
     expiresAt?: string | null
   ) => {
+    if (busyDomainId !== null) return;
     setBusyDomainId(id);
     try {
-      const res = await tenantAdminApi.authorizeDomain(id, {
-        action,
-        expires_at: expiresAt,
+      const res = await authorizeMutation.mutateAsync({
+        id,
+        payload: {
+          action,
+          expires_at: expiresAt,
+        },
       });
-      await loadAll();
       showToast(res.message || res.status);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     } finally {
       setBusyDomainId(null);
     }

@@ -10,6 +10,12 @@ import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { useRiskControlI18n } from '../i18n/namespaces/risk-control';
 import { toast } from '../lib/toast';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import {
+  useForgotPasswordMutation,
+  useLoginMutation,
+  useRegisterMutation,
+  useResetPasswordMutation,
+} from '../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../types';
 import { TurnstileWidget } from './TurnstileWidget';
 
@@ -32,13 +38,35 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
   const [totpCode, setTotpCode] = useState('');
   const [resetCode, setResetCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
-  const [sendingCode, setSendingCode] = useState(false);
+  const [codeCooldownSec, setCodeCooldownSec] = useState(0);
   const [displayName, setDisplayName] = useState('');
   const [referralCode, setReferralCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
+
+  const loginMutation = useLoginMutation();
+  const registerMutation = useRegisterMutation();
+  const forgotMutation = useForgotPasswordMutation();
+  const resetPasswordMutation = useResetPasswordMutation();
+  const sendingCode = forgotMutation.isPending;
+
+  useEffect(() => {
+    if (codeCooldownSec <= 0) return;
+    const timer = window.setTimeout(() => setCodeCooldownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [codeCooldownSec]);
+
+  const switchMode = (nextMode: 'login' | 'register' | 'forgot') => {
+    setError('');
+    setTotpRequired(false);
+    setTotpCode('');
+    if (nextMode === 'forgot') {
+      setPassword('');
+    }
+    setMode(nextMode);
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -73,17 +101,20 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
   };
 
   const handleSendResetCode = async () => {
-    if (!email.trim()) return;
+    const trimmedEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError(m.authEmailErr);
+      return;
+    }
+    if (codeCooldownSec > 0 || sendingCode) return;
     setError('');
-    setSendingCode(true);
     try {
-      await authApi.forgotPassword(email.trim());
+      await forgotMutation.mutateAsync(trimmedEmail);
       setCodeSent(true);
+      setCodeCooldownSec(60);
       toast.success(rf.authCodeSentToast);
     } catch (err) {
       setError(err instanceof Error ? err.message : m.authOpFailed);
-    } finally {
-      setSendingCode(false);
     }
   };
 
@@ -93,29 +124,38 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
     setLoading(true);
     try {
       if (mode === 'forgot') {
-        await authApi.resetPassword(email.trim(), resetCode.trim(), password);
+        await resetPasswordMutation.mutateAsync({
+          email: email.trim(),
+          code: resetCode.trim(),
+          new_password: password,
+        });
         toast.success(rf.authResetSuccessToast);
         setPassword('');
         setResetCode('');
         setCodeSent(false);
-        setMode('login');
+        switchMode('login');
         return;
       }
       const priorScope = getAuthScope();
       const priorToken = getAuthToken();
       const res =
         mode === 'login'
-          ? await authApi.login(email, password, turnstileToken || undefined, totpCode || undefined)
-          : await authApi.register(
+          ? await loginMutation.mutateAsync({
               email,
               password,
-              displayName,
-              turnstileToken || undefined,
-              affiliateEnabled ? referralCode : undefined
-            );
-      if (priorToken) await authApi.logout(priorToken);
+              turnstile_token: turnstileToken || undefined,
+              totp_code: totpCode || undefined,
+            })
+          : await registerMutation.mutateAsync({
+              email,
+              password,
+              display_name: displayName,
+              turnstile_token: turnstileToken || undefined,
+              referral_code: affiliateEnabled ? referralCode : undefined,
+            });
+      if (priorToken) await authApi.logout(priorToken).catch(() => undefined);
       if (getAuthScope() !== priorScope) {
-        await authApi.logout(res.token);
+        await authApi.logout(res.token).catch(() => undefined);
         return;
       }
       setAuthToken(res.token);
@@ -133,7 +173,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
   };
 
   const quickFillDemo = (type: 'member' | 'agent' | 'admin') => {
-    setMode('login');
+    switchMode('login');
     if (type === 'member') {
       setEmail('member@accthub.dev');
       setPassword('member123456');
@@ -321,9 +361,13 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
           </div>
 
           {mode === 'forgot' && (
-            <div className="space-y-3">
+            <div className="space-y-2">
+              <label htmlFor="auth-reset-code" className="block text-xs font-medium">
+                {rf.authCodeLabel}
+              </label>
               <div className="flex gap-2">
                 <input
+                  id="auth-reset-code"
                   type="text"
                   required
                   pattern="\d{6}"
@@ -335,7 +379,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
                 />
                 <button
                   type="button"
-                  disabled={sendingCode || !email.trim()}
+                  disabled={sendingCode || codeCooldownSec > 0 || !email.trim()}
                   onClick={() => void handleSendResetCode()}
                   className="px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
                   style={{
@@ -344,7 +388,13 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
                     backgroundColor: 'var(--accent-soft)',
                   }}
                 >
-                  {sendingCode ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : rf.authSendCodeBtn}
+                  {sendingCode ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : codeCooldownSec > 0 ? (
+                    fmt(m.authSendCodeCooldown, { sec: codeCooldownSec })
+                  ) : (
+                    rf.authSendCodeBtn
+                  )}
                 </button>
               </div>
               {codeSent && (
@@ -363,11 +413,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               {mode === 'login' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setError('');
-                    setPassword('');
-                    setMode('forgot');
-                  }}
+                  onClick={() => switchMode('forgot')}
                   className="text-[11px] font-medium underline cursor-pointer"
                   style={{ color: 'var(--accent)' }}
                 >
@@ -380,26 +426,26 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               className="block text-[11px] mb-1"
               style={{ color: 'var(--ink-muted)' }}
             >
-              {m.authPassHint}
+              {mode === 'forgot' ? m.authPassHint8 : m.authPassHint}
             </span>
             <input
               id="auth-password"
               type="password"
               required
-              minLength={6}
+              minLength={mode === 'forgot' ? 8 : 6}
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               aria-describedby="auth-pass-hint"
               data-error="auth-pass-err"
-              placeholder="••••••"
+              placeholder={mode === 'forgot' ? '••••••••' : '••••••'}
               className="acct-input"
             />
             <div id="auth-pass-err" className="acct-field-error">
-              <span role="img" aria-label={m.authPassErr}>
+              <span role="img" aria-label={mode === 'forgot' ? m.authPassErr8 : m.authPassErr}>
                 !
               </span>{' '}
-              {m.authPassErr}
+              {mode === 'forgot' ? m.authPassErr8 : m.authPassErr}
             </div>
           </div>
 
@@ -408,13 +454,18 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               className="p-3.5 rounded-xl border space-y-2"
               style={{ borderColor: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
             >
-              <div className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+              <label
+                htmlFor="auth-totp-code"
+                className="block text-xs font-semibold"
+                style={{ color: 'var(--accent)' }}
+              >
                 {pc.authTotpPromptTitle}
-              </div>
+              </label>
               <p className="text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
                 {pc.authTotpPromptDesc}
               </p>
               <input
+                id="auth-totp-code"
                 type="text"
                 required
                 pattern="\d{6}"
@@ -476,7 +527,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
           {mode === 'forgot' ? (
             <button
               type="button"
-              onClick={() => setMode('login')}
+              onClick={() => switchMode('login')}
               className="font-semibold underline underline-offset-2 cursor-pointer"
               style={{ color: 'var(--accent)' }}
             >
@@ -487,7 +538,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               {m.authNoAccount}{' '}
               <button
                 type="button"
-                onClick={() => setMode('register')}
+                onClick={() => switchMode('register')}
                 className="font-semibold underline underline-offset-2 cursor-pointer"
                 style={{ color: 'var(--accent)' }}
               >
@@ -499,7 +550,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               {m.authHasAccount}{' '}
               <button
                 type="button"
-                onClick={() => setMode('login')}
+                onClick={() => switchMode('login')}
                 className="font-semibold underline underline-offset-2 cursor-pointer"
                 style={{ color: 'var(--accent)' }}
               >

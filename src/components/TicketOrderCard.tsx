@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   ShieldOff,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../i18n';
 import { useAccountI18n } from '../i18n/namespaces/account';
 import type { AccountDict } from '../i18n/namespaces/account/zh-CN';
@@ -78,7 +78,16 @@ export function TicketOrderCard({
   const [payloadOpen, setPayloadOpen] = useState(false);
   const [copiedNo, setCopiedNo] = useState(false);
   const [copiedUpNo, setCopiedUpNo] = useState(false);
+  const noTimerRef = useRef<number | null>(null);
+  const upNoTimerRef = useRef<number | null>(null);
   const cardTitle = title ?? acc.tocDefaultTitle;
+
+  useEffect(() => {
+    return () => {
+      if (noTimerRef.current !== null) window.clearTimeout(noTimerRef.current);
+      if (upNoTimerRef.current !== null) window.clearTimeout(upNoTimerRef.current);
+    };
+  }, []);
 
   const orderStatusLabel =
     order.status === 'refunded'
@@ -89,9 +98,17 @@ export function TicketOrderCard({
           ? acc.tocStatusUpstreamPending
           : order.status === 'fulfillment_failed'
             ? acc.tocStatusFulfillmentFailed
-            : order.status === 'paid'
-              ? acc.tocStatusPaid
-              : order.status;
+            : order.status === 'risk_review'
+              ? acc.tocStatusRiskReview
+              : order.status === 'grouping'
+                ? acc.tocStatusGrouping
+                : order.status === 'pending_payment'
+                  ? acc.tocStatusPendingPayment
+                  : order.status === 'expired'
+                    ? acc.tocStatusExpired
+                    : order.status === 'paid'
+                      ? acc.tocStatusPaid
+                      : order.status;
 
   return (
     <div
@@ -115,9 +132,14 @@ export function TicketOrderCard({
           <button
             type="button"
             onClick={async () => {
-              await navigator.clipboard.writeText(order.order_no);
-              setCopiedNo(true);
-              setTimeout(() => setCopiedNo(false), 1400);
+              try {
+                await navigator.clipboard.writeText(order.order_no);
+                setCopiedNo(true);
+                if (noTimerRef.current !== null) window.clearTimeout(noTimerRef.current);
+                noTimerRef.current = window.setTimeout(() => setCopiedNo(false), 1400);
+              } catch (err) {
+                console.warn('Failed to copy order_no:', err);
+              }
             }}
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono-num text-[11px] font-semibold cursor-pointer"
             style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-primary)' }}
@@ -230,9 +252,14 @@ export function TicketOrderCard({
                   onClick={async () => {
                     const upNo = order.upstream_info?.upstream_order_no;
                     if (!upNo) return;
-                    await navigator.clipboard.writeText(upNo);
-                    setCopiedUpNo(true);
-                    setTimeout(() => setCopiedUpNo(false), 1400);
+                    try {
+                      await navigator.clipboard.writeText(upNo);
+                      setCopiedUpNo(true);
+                      if (upNoTimerRef.current !== null) window.clearTimeout(upNoTimerRef.current);
+                      upNoTimerRef.current = window.setTimeout(() => setCopiedUpNo(false), 1400);
+                    } catch (err) {
+                      console.warn('Failed to copy upstream_order_no:', err);
+                    }
                   }}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono-num cursor-pointer"
                   style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-primary)' }}

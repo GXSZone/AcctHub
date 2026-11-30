@@ -3,12 +3,12 @@
  */
 
 import type { RiskEmergencyMode } from '@shared/index';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { adminRiskApi } from '../api/admin-risk.api';
 import { fmt } from '../i18n';
+import { useAdminAgentsI18n } from '../i18n/namespaces/admin-agents';
 import { useRiskControlI18n } from '../i18n/namespaces/risk-control';
 import { toast } from '../lib/toast';
+import { useAdminRiskOverviewQuery, useSwitchEmergencyModeMutation } from '../queries/admin-ops.queries';
 import { openConfirm } from './ConfirmDialog';
 
 interface AdminEmergencyStripProps {
@@ -18,28 +18,16 @@ interface AdminEmergencyStripProps {
 
 export function AdminEmergencyStrip({ onGoRiskOrders, onGoRiskSettings }: AdminEmergencyStripProps) {
   const rf = useRiskControlI18n();
-  const qc = useQueryClient();
-  const riskQuery = useQuery({
-    queryKey: ['admin', 'risk-overview'],
-    queryFn: () => adminRiskApi.getRiskOverview(),
-    staleTime: 20_000,
-  });
-
-  const switchMutation = useMutation({
-    mutationFn: (mode: RiskEmergencyMode) => adminRiskApi.switchEmergencyMode(mode, 'overview_quick_switch'),
-    onSuccess: (_res, mode) => {
-      void qc.invalidateQueries({ queryKey: ['admin', 'risk-overview'] });
-      toast.success(fmt(rf.riskModeSwitchedToast, { mode: modeLabel(mode, rf) }));
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed'),
-  });
+  const aa = useAdminAgentsI18n();
+  const riskQuery = useAdminRiskOverviewQuery(true);
+  const switchMutation = useSwitchEmergencyModeMutation();
 
   const mode = riskQuery.data?.config.emergency_mode ?? 'normal';
   const reviewCount = riskQuery.data?.live_metrics.risk_review_orders ?? 0;
   const isNormal = mode === 'normal';
 
   const handleSwitch = async (next: RiskEmergencyMode) => {
-    if (next === mode) return;
+    if (next === mode || switchMutation.isPending) return;
     const label = modeLabel(next, rf);
     const ok = await openConfirm({
       title: rf.riskSwitchConfirmTitle,
@@ -47,7 +35,13 @@ export function AdminEmergencyStrip({ onGoRiskOrders, onGoRiskSettings }: AdminE
       confirmLabel: label,
       tone: next === 'normal' ? 'accent' : 'danger',
     });
-    if (ok) switchMutation.mutate(next);
+    if (!ok) return;
+    try {
+      await switchMutation.mutateAsync({ mode: next, reason: 'overview_quick_switch' });
+      toast.success(fmt(rf.riskModeSwitchedToast, { mode: label }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   return (

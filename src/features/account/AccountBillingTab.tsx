@@ -18,11 +18,19 @@ export function AccountBillingTab() {
     () => ({
       recharge: { label: acc.txRecharge, color: 'var(--success)' },
       cdk: { label: acc.txCdk, color: 'var(--success)' },
+      cdk_redeem: { label: acc.txCdkRedeem, color: 'var(--success)' },
       order_pay: { label: acc.txOrderPay, color: 'var(--ink-primary)' },
       refund: { label: acc.txRefund, color: 'var(--success)' },
+      order_refund: { label: acc.txOrderRefund, color: 'var(--success)' },
+      refund_compensation: { label: acc.txRefundCompensation, color: 'var(--success)' },
       commission: { label: acc.txCommission, color: 'var(--accent)' },
+      commission_clawback: { label: acc.txCommissionClawback, color: 'var(--danger)' },
       withdraw: { label: acc.txWithdraw, color: 'var(--danger)' },
+      withdrawal: { label: acc.txWithdrawal, color: 'var(--danger)' },
       withdraw_refund: { label: acc.txWithdrawRefund, color: 'var(--success)' },
+      withdrawal_refund: { label: acc.txWithdrawalRefund, color: 'var(--success)' },
+      agent_upgrade: { label: acc.txAgentUpgrade, color: 'var(--ink-primary)' },
+      admin_adjust: { label: acc.txAdminAdjust, color: 'var(--accent)' },
     }),
     [acc]
   );
@@ -222,15 +230,30 @@ export function AccountBillingTab() {
                       className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
                       style={{
                         backgroundColor:
-                          order.status === 'refunded' ? 'var(--danger-soft)' : 'var(--success-soft)',
-                        color: order.status === 'refunded' ? 'var(--danger)' : 'var(--success)',
+                          order.status === 'refunded' || order.status === 'fulfillment_failed'
+                            ? 'var(--danger-soft)'
+                            : order.status === 'risk_review'
+                              ? 'var(--warning-soft)'
+                              : 'var(--success-soft)',
+                        color:
+                          order.status === 'refunded' || order.status === 'fulfillment_failed'
+                            ? 'var(--danger)'
+                            : order.status === 'risk_review'
+                              ? 'var(--warning)'
+                              : 'var(--success)',
                       }}
                     >
                       {order.status === 'refunded'
                         ? acc.statusRefunded
-                        : order.status === 'delivered'
-                          ? acc.statusDelivered
-                          : acc.statusProcessing}
+                        : order.status === 'fulfillment_failed'
+                          ? acc.statusDeliveryFailed
+                          : order.status === 'risk_review'
+                            ? acc.statusRiskReview
+                            : order.status === 'grouping'
+                              ? acc.statusGrouping
+                              : order.status === 'delivered'
+                                ? acc.statusDelivered
+                                : acc.statusProcessing}
                     </span>
                   </td>
                   <td

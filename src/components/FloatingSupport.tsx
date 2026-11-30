@@ -1,6 +1,7 @@
 import { ExternalLink, MessageCircle, X, ZoomIn } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, isSafeNavigateUrl } from '../lib/uiHelpers';
 import { parseSupportLinks, parseSupportMedia } from './SupportConfigEditor';
 
 export function FloatingSupport({
@@ -17,8 +18,27 @@ export function FloatingSupport({
   linksJson?: string;
 }) {
   const t = useCommonModalsI18n();
+  const lightboxRef = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [zoomedImg, setZoomedImg] = useState<{ title: string; url: string } | null>(null);
+
+  const closeZoom = useCallback(() => setZoomedImg(null), []);
+
+  useEffect(() => {
+    const dialog = lightboxRef.current;
+    if (!dialog) return;
+    if (zoomedImg && !dialog.open) {
+      dialog.showModal?.();
+    } else if (!zoomedImg && dialog.open) {
+      void closeDialogSmoothly(dialog);
+    }
+  }, [zoomedImg]);
+
+  useEffect(() => {
+    const dialog = lightboxRef.current;
+    if (!dialog) return;
+    return attachDialogLightDismissFallback(dialog, closeZoom);
+  }, [closeZoom]);
 
   const mediaList = useMemo(() => parseSupportMedia(mediaJson), [mediaJson]);
   const extraLinks = useMemo(() => parseSupportLinks(linksJson), [linksJson]);
@@ -26,11 +46,11 @@ export function FloatingSupport({
   const allLinks = useMemo(() => {
     const out: Array<{ label: string; url: string }> = [];
     const primaryUrl = (url || '').trim();
-    if (primaryUrl && /^https?:\/\//i.test(primaryUrl)) {
+    if (primaryUrl && /^https?:\/\//i.test(primaryUrl) && isSafeNavigateUrl(primaryUrl)) {
       out.push({ label: t.supPrimaryLink, url: primaryUrl });
     }
     for (const lk of extraLinks) {
-      if (!out.some((x) => x.url === lk.url)) {
+      if (isSafeNavigateUrl(lk.url) && !out.some((x) => x.url === lk.url)) {
         out.push(lk);
       }
     }
@@ -149,31 +169,25 @@ export function FloatingSupport({
         </button>
       </div>
 
-      {/* Fullscreen Lightbox for Zooming QR / Support Image */}
-      {zoomedImg && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={zoomedImg.title || t.supModalDefaultTitle}
-        >
-          <button
-            type="button"
-            aria-label={t.supModalCloseAria}
-            className="fixed inset-0 border-0 cursor-default"
-            style={{ backgroundColor: 'rgba(18, 17, 16, 0.72)' }}
-            onClick={() => setZoomedImg(null)}
-          />
-          <div className="relative z-10 paper-card rounded-2xl p-5 max-w-sm w-full text-center space-y-3">
+      {/* 使用原生 Top-Layer <dialog> 放大查看客服二维码图片 */}
+      <dialog
+        ref={lightboxRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-label={zoomedImg?.title || t.supModalDefaultTitle}
+        className="acct-dialog max-w-sm"
+      >
+        {zoomedImg && (
+          <div className="p-5 text-center space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="font-editorial text-base font-semibold truncate">
                 {zoomedImg.title || t.supModalDefaultTitle}
               </span>
               <button
                 type="button"
-                onClick={() => setZoomedImg(null)}
+                onClick={() => void closeDialogSmoothly(lightboxRef.current).then(closeZoom)}
                 className="w-7 h-7 rounded-full inline-flex items-center justify-center cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
+                aria-label={t.supModalCloseAria}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -185,8 +199,8 @@ export function FloatingSupport({
               style={{ borderColor: 'var(--border-color)' }}
             />
           </div>
-        </div>
-      )}
+        )}
+      </dialog>
     </>
   );
 }

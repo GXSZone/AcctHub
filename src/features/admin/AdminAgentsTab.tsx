@@ -5,9 +5,9 @@
 import { Banknote, Layers, Shield, Store } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
-import { tenantAdminApi } from '../../api/tenant-admin.api';
 import { AdminAgentOpsExtras, type SaasConfigState } from '../../components/AdminAgentOpsExtras';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { useAdminSaasPolicyQuery } from '../../queries/admin-ops.queries';
 import type { AgentWithdrawalRecord } from '../../types';
 import { AdminAgentsListTable } from './AdminAgentsListTable';
 import { AdminSaasGovernanceCard } from './AdminSaasGovernanceCard';
@@ -23,7 +23,6 @@ interface AdminAgentsTabProps {
   saasConfig?: SaasConfigState;
   withdrawals: AgentWithdrawalRecord[];
   initialSubTab?: AdminAgentsSubTab;
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -34,12 +33,12 @@ export function AdminAgentsTab({
   saasConfig,
   withdrawals,
   initialSubTab = 'list',
-  onReload,
   showToast,
 }: AdminAgentsTabProps) {
   const aa = useAdminAgentsI18n();
   const [subTab, setSubTab] = useState<AdminAgentsSubTab>(initialSubTab);
   const [saasPolicy, setSaasPolicy] = useState({ allowOwnPayGlobal: true, allowPrivateGlobal: true });
+  const saasPolicyQuery = useAdminSaasPolicyQuery(true);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -47,22 +46,14 @@ export function AdminAgentsTab({
 
   // 初始即同步全局 SaaS 开关，保证未切换至「全局策略」Tab 时分站表与等级页的禁用态依然准确
   useEffect(() => {
-    let active = true;
-    tenantAdminApi
-      .getSaasPolicy()
-      .then((res) => {
-        if (!active) return;
-        const own = Boolean(res.saas_allow_own_payment_global);
-        setSaasPolicy({
-          allowOwnPayGlobal: own,
-          allowPrivateGlobal: own && Boolean(res.saas_allow_private_products_global),
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
+    const res = saasPolicyQuery.data;
+    if (!res) return;
+    const own = Boolean(res.saas_allow_own_payment_global);
+    setSaasPolicy({
+      allowOwnPayGlobal: own,
+      allowPrivateGlobal: own && Boolean(res.saas_allow_private_products_global),
+    });
+  }, [saasPolicyQuery.data]);
 
   const handlePolicyLoaded = useCallback((p: { allowOwnPayGlobal: boolean; allowPrivateGlobal: boolean }) => {
     setSaasPolicy(p);
@@ -138,7 +129,6 @@ export function AdminAgentsTab({
           saasConfig={saasConfig}
           ownPayGlobalOn={ownPayGlobalOn}
           privateGlobalOn={privateGlobalOn}
-          onReload={onReload}
           showToast={showToast}
         />
       )}
@@ -148,7 +138,6 @@ export function AdminAgentsTab({
           saasConfig={saasConfig}
           withdrawals={withdrawals}
           section="withdrawals"
-          onReload={onReload}
           showToast={showToast}
         />
       )}
@@ -159,7 +148,6 @@ export function AdminAgentsTab({
           products={products}
           globalOwnPayEnabled={ownPayGlobalOn}
           globalPrivateEnabled={privateGlobalOn}
-          onReload={onReload}
           showToast={showToast}
         />
       )}
@@ -171,7 +159,6 @@ export function AdminAgentsTab({
             saasConfig={saasConfig}
             withdrawals={withdrawals}
             section="saas"
-            onReload={onReload}
             showToast={showToast}
           />
         </div>

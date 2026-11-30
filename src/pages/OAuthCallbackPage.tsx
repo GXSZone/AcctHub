@@ -6,17 +6,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { setAuthToken } from '../api/http';
-import { type OAuthExchangeResponse, oauthApi } from '../api/oauth.api';
+import type { OAuthExchangeResponse } from '../api/oauth.api';
 import { useOAuthI18n } from '../i18n/namespaces/oauth';
 import { toast } from '../lib/toast';
+import { sanitizeSafeRedirectPath } from '../lib/uiHelpers';
+import { useExchangeOAuthMutation } from '../queries/oauth.queries';
 import type { UserProfile } from '../types';
 
 const inflightOAuthExchanges = new Map<string, Promise<OAuthExchangeResponse>>();
 
-function exchangeOAuthTicketOnce(ticket: string): Promise<OAuthExchangeResponse> {
+function exchangeOAuthTicketOnce(
+  ticket: string,
+  executor: (t: string) => Promise<OAuthExchangeResponse>
+): Promise<OAuthExchangeResponse> {
   const existing = inflightOAuthExchanges.get(ticket);
   if (existing) return existing;
-  const req = oauthApi.exchangeTicket(ticket);
+  const req = executor(ticket);
   inflightOAuthExchanges.set(ticket, req);
   return req;
 }
@@ -25,7 +30,10 @@ export function OAuthCallbackPage({ onSuccess }: { onSuccess: (user: UserProfile
   const oa = useOAuthI18n();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const urlError = (searchParams.get('error') || '').trim();
+  const exchangeMutation = useExchangeOAuthMutation();
+  const exchangeRef = useRef(exchangeMutation.mutateAsync);
+  exchangeRef.current = exchangeMutation.mutateAsync;
+  const urlError = (searchParams.get('error') || '').trim().slice(0, 200);
   const ticket = (searchParams.get('ticket') || '').trim();
   const [error, setError] = useState<string | null>(urlError || null);
   const onSuccessRef = useRef(onSuccess);
@@ -42,14 +50,14 @@ export function OAuthCallbackPage({ onSuccess }: { onSuccess: (user: UserProfile
     }
 
     let cancelled = false;
-    exchangeOAuthTicketOnce(ticket)
+    exchangeOAuthTicketOnce(ticket, (t) => exchangeRef.current(t))
       .then((res) => {
         if (cancelled) return;
         setAuthToken(res.token);
         onSuccessRef.current(res.user);
         toast.success(res.action === 'bind' ? oa.callbackBindSuccess : oa.callbackLoginSuccess);
         const fallbackPath = res.action === 'bind' ? '/account/security' : '/';
-        const nextPath = res.redirect_path?.startsWith('/') ? res.redirect_path : fallbackPath;
+        const nextPath = sanitizeSafeRedirectPath(res.redirect_path, fallbackPath);
         navigate(nextPath, { replace: true });
       })
       .catch((err: unknown) => {

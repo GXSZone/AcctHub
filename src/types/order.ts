@@ -1,30 +1,30 @@
 /**
- * 订单、质保状态与异步支付单类型定义
+ * 订单、质保状态与异步支付单类型定义（单源收敛至 @shared/*）
  */
 
-import type { WarrantyType as SharedWarrantyType } from '@shared/constants/enums';
+import type {
+  AsyncPaymentProvider,
+  FulfillmentSource,
+  OrderChannel,
+  OrderStatus,
+  PaymentBizType,
+  PaymentIntentStatus,
+  WarrantyType as SharedWarrantyType,
+  UpstreamOrderStatus,
+} from '@shared/constants/enums';
 import type { PublicGroupBuySessionDto } from '@shared/contracts/commerce.contract';
+import type { OrderWarrantyStatus } from '@shared/domain/warranty';
 
 export type WarrantyType = SharedWarrantyType;
-
-export interface OrderWarrantyStatus {
-  warranty_type: WarrantyType;
-  warranty_days: number;
-  warranty_summary: string;
-  in_warranty: boolean;
-  status: 'in_warranty' | 'expired' | 'first_login' | 'none';
-  badge_label: string;
-  expires_at: string | null;
-  remaining_days: number | null;
-}
+export type { OrderWarrantyStatus };
 
 interface TicketOrderUpstreamInfo {
-  fulfillment_source: string;
+  fulfillment_source: FulfillmentSource | string;
   upstream_source_id: number | null;
   upstream_source_name: string;
   upstream_order_no: string;
   upstream_cost_total: number;
-  upstream_status: string;
+  upstream_status: UpstreamOrderStatus | string;
   upstream_error: string;
   net_profit: number;
   has_bindings: boolean;
@@ -39,9 +39,9 @@ export interface TicketOrderSnapshot {
   quantity: number;
   unit_price: number;
   total_amount: number;
-  status: string;
+  status: OrderStatus | string;
   payment_method: string;
-  channel: string;
+  channel: OrderChannel | string;
   tenant_slug: string | null;
   contact_email: string;
   created_at: string;
@@ -52,15 +52,15 @@ export interface TicketOrderSnapshot {
 
 export interface PaymentIntentInfo {
   intent_no: string;
-  biz_type?: 'order' | 'wallet_recharge' | 'agent_upgrade';
+  biz_type?: PaymentBizType;
   biz_ref?: string;
-  provider: 'epay' | 'stripe' | 'usdt_trc20' | string;
+  provider: AsyncPaymentProvider | string;
   currency: string;
   amount_cny: number;
   pay_amount: number;
   pay_url: string;
   qr_content: string;
-  status: 'pending' | 'paid' | 'expired' | 'failed';
+  status: PaymentIntentStatus;
   fulfill_status?: 'pending' | 'processing' | 'done' | 'failed' | 'none';
   expires_at: string;
   paid_at?: string | null;
@@ -87,20 +87,20 @@ export interface OrderRecord {
   payment_method?: string;
   payment_reference?: string;
   payment_message?: string;
-  channel?: string;
-  status: string;
+  channel?: OrderChannel | string;
+  status: OrderStatus | string;
   contact_email: string;
   delivered_payload: string;
   mail_delivery?: { status: 'sent' | 'pending' | 'disabled'; reason?: string };
   locked?: boolean;
   tenant_slug?: string | null;
   warranty?: OrderWarrantyStatus;
-  fulfillment_source?: string;
+  fulfillment_source?: FulfillmentSource | string;
   upstream_source_id?: number | null;
   upstream_source_name?: string | null;
   upstream_order_no?: string;
   upstream_cost_total?: number;
-  upstream_status?: string;
+  upstream_status?: UpstreamOrderStatus | string;
   upstream_error?: string;
   group_buy_session?: PublicGroupBuySessionDto;
   delivered_at?: string | null;

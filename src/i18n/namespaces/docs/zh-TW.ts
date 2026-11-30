@@ -25,9 +25,6 @@ export const docsZhTW: DocsDict = {
   authCardDescPart2: '；會員用登入 JWT；敏感公開入口預留 ',
   authCardDescPart3: ' 驗簽。',
   tenantCardTitle: '多店鋪上下文路由',
-  tenantCardDescPart1: '傳 ',
-  tenantCardDescPart2: ' 或 Header ',
-  tenantCardDescPart3: ' 即依代理加價率回傳價格。',
   sandboxTitlePrefix: '線上除錯沙盒參數（',
   sandboxModeAuthed: '已認證代理/總管 · 支援真實聯調，3s 防刷冷卻',
   sandboxModeGuest: '訪客模式 · 僅本機靜態試跑，不消耗後端配額',
@@ -36,8 +33,6 @@ export const docsZhTW: DocsDict = {
     '防 CC 保護已啟用：訪客點擊「本機模擬試跑」僅在瀏覽器展示靜態範例回應，不觸發後端 D1 查詢；登入認證代理帳號後即可使用本人真實 API Key 聯調。',
   apiKeyLabel: '對接 API 金鑰（登入後自動帶入您的專屬金鑰，絕不預置公共金鑰）',
   apiKeyPlaceholder: '請先登入認證代理，或貼上您的 ah_agent_... 金鑰',
-  tenantSlugLabel: '可選店鋪識別碼 Slug（選填，用於產生分站請求範例）',
-  tenantSlugPlaceholder: '留空為主站原價，填入您的分站識別碼（如 my-shop）',
   errGuestMockNote:
     '目前為訪客靜態模擬模式，未向後端發起真實請求。登入認證代理帳號即可啟用真實聯調（附 3 秒防刷冷卻）。',
   errWriteProtectedNote:
@@ -80,7 +75,7 @@ export const docsZhTW: DocsDict = {
 
   epResellerBalTitle: '查詢代理餘額與分潤狀態',
   epResellerBalSum:
-    '使用 B2B 批發 API Key 鑑權，即時回傳目前代理可用消費餘額、預設返佣率與累計分潤收益。建議在自動拉貨前校驗餘額。',
+    '使用 B2B 批發 API Key 鑑權，即時回傳目前代理可用餘額、等級名稱與拿貨折扣率（tier_discount_rate）、累計儲值與累計分潤收益。建議在自動拉貨前校驗餘額。',
   epResellerBalP1: '固定格式：Bearer ah_agent_...',
   epResellerProdTitle: '拉取全量即時價目表與批發庫存',
   epResellerProdSum:
@@ -89,6 +84,7 @@ export const docsZhTW: DocsDict = {
   epResellerOrderTitle: 'B2B 批採下單與交付',
   epResellerOrderSum: '扣款後，delivered 回傳憑證。upstream_pending 已扣款且 cards 為空，請查詢原訂單。',
   epResellerOrderP6: '同一採購使用固定冪等鍵，最多 64 個字符',
+  epResellerOrderOutTrade: '外部業務冪等單號相容別名（與 idempotency_key 等效）',
   epResellerOrderStatusTitle: '查詢批採訂單狀態',
   epResellerOrderStatusSum: '使用同一代理金鑰並提供原訂單號或冪等鍵。查詢不會建立新訂單。',
   epResellerOrderP1: 'Bearer ah_agent_...',
@@ -103,9 +99,9 @@ export const docsZhTW: DocsDict = {
 
   epSfBootTitle: '取得站點初始化設定與店鋪上下文',
   epSfBootSum:
-    '邊緣自動識別請求網域 `Host` 或 `?tenant=<slug>` / `X-Tenant-Slug`，回傳品牌設定、側邊欄可分組分類樹、各分類商品數、公告與已啟用付款通道。',
-  epSfBootP1: '可選代理分站識別碼（如 studio），觸發分站品牌與自動加價',
-  epSfBootP2: '與 tenant 參數等效，適合前端 SPA 統一透傳',
+    '邊緣嚴格依據請求網域 `Host` 自動識別主站或代理分站上下文，回傳品牌設定、側邊欄可分組分類樹、各分類商品數、公告與已啟用付款通道（不解析 ?tenant= 參數）。',
+  epSfBootP1: '請求網域 Host（如 studio.example.com），邊緣據此路由對應站點與加價策略',
+  epSfBootP2: '僅用於文件範例，實際租戶由請求 Host 唯一決定',
   epSfProdTitle: '查詢商品目錄與即時庫存列表',
   epSfProdSum:
     '支援依分類 Slug（`featured` / `all` / 任意自訂分類）、關鍵字搜尋及標籤過濾，價格自動適配目前分站加價策略。',
@@ -116,6 +112,7 @@ export const docsZhTW: DocsDict = {
   epSfDetailSum:
     '回傳完整 Markdown 詳情、風控須知、多規格價格與依規格拆分的即時餘卡數（`spec_stock`）、合租車位佔用矩陣、自訂收集欄位與 FAQ。',
   epSfDetailP1: '商品數字 ID（如 1）或 Slug（如 claude-pro-official-topup）',
+  epSfDetailP2: '口令加密商品存取口令（可選，支援 access_code 查詢參數或 X-Product-Access-Code 請求標頭）',
   epSfConciergeTitle: 'Claude 自然語言意圖選品',
   epSfConciergeSum:
     '接收使用者自然語言描述（如「寫程式用 Claude + 看 Netflix」），即時從庫存中評分篩選高匹配組合並給出理由與總價估算。',
@@ -130,6 +127,8 @@ export const docsZhTW: DocsDict = {
   epOrdCreateP4: '收貨及查單電子信箱',
   epOrdCreateP5: 'balance | 後台啟用的外掛 ID',
   epOrdCreateP6: '自訂表單鍵值（如代儲目標信箱、企業名）',
+  epOrdCreateOpt:
+    '可選參數：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
   epOrdLookupTitle: '訂單查詢與卡密憑證提取',
   epOrdLookupSum: '訪客憑公開查單號查看訂單。登入後留空 `q`，可分頁讀取本站本人的訂單，每頁最多 50 筆。',
   epOrdLookupP1: '結帳時取得的公開查單號（AHQ-…）',
@@ -143,14 +142,14 @@ export const docsZhTW: DocsDict = {
   epAuthLoginP1: '註冊信箱',
   epAuthLoginP2: '登入密碼',
   epAuthLoginP3: '生產開啟 Cloudflare Turnstile 後必填的人機驗簽權杖',
+  epAuthLoginTotp: '帳號已啟用 2FA 時傳入 6 位動態驗證碼（可選）',
   epAgentApplyTitle: '更新有效代理的分站品牌設定',
   epAgentApplySum:
-    '登入會員先透過 POST /api/agent/recharge 開通代理等級，可用 GET /api/agent/me 查看狀態。有效代理用 PUT /api/agent/brand 更新分站識別碼、品牌、網域及加價率。POST /api/agent/apply 等同更新品牌，POST /api/agent/rotate-key 也要求有效代理。',
+    '登入會員先透過 POST /api/agent/recharge 開通代理等級（開通時可指定 desired_slug），可用 GET /api/agent/me 查看狀態。有效代理透過 PUT /api/agent/brand 更新品牌名稱、標語、客服、加價率與主題外觀；二級網域前綴 slug 於開通後永久鎖定，若傳入不同 slug 將回傳 403。',
   epAgentApplyP1: '有效代理的登入 JWT：Bearer <jwt>',
-  epAgentApplyP2: '3–24 位小寫字母/數字/短橫線',
+  epAgentApplyP2: '分站前綴（開通後鎖定不可更改，僅可省略或傳原值）',
   epAgentApplyP3: '獨立分站品牌名稱',
   epAgentApplyP4: '自主加價百分比（0–200）',
-  epAgentApplyP5: 'Cloudflare for SaaS 綁定網域',
 
   epAdminOverviewTitle: '總控營運全量資料與即時 CMS 端點族',
   epAdminOverviewSum:
@@ -168,4 +167,14 @@ export const docsZhTW: DocsDict = {
   demoConciergePrompt: '我需要寫程式用 Claude 和 Cursor，順便看 4K Netflix',
   demoConciergeReason: '已根據您的意圖精選 4 項高匹配席位...',
   demoAgentBrand: '極光算力社',
+  epOrdCreateQueryPwd: '可選查單保護口令（最多 64 字元）',
+  epOrdCreateCoupon: '可選優惠券碼',
+  epOrdCreateUsePromo: '是否勾選 1:1 折抵推廣消費金',
+  epOrdCreateAccessCode: '口令加密商品的訪問口令',
+  epOrdCreateCardId: '自選卡密模式指定的卡密 ID',
+  epOrdCreateGbMode: '拼團模式：start（開團）或 join（參團）',
+  epOrdCreateGbCode: '參團團號（group_buy_mode 為 join 時填寫）',
+  epOrdCreateIdemKey: '用戶端冪等鍵（建議 ord_<uuid>，最長 64 字元）',
+  epOrdCreateSecret: '64 位十六進位恢復金鑰（與 idempotency_key 配對）',
+  epOrdCreateTurnstile: 'Cloudflare Turnstile 人機驗簽權杖（遊客下單啟用時必填）',
 };

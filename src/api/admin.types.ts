@@ -1,4 +1,9 @@
-import type { AdminMemberItemDto, AdminMembersSummaryDto } from '@shared/index';
+import type {
+  AdminMemberItemDto,
+  AdminMembersResponseDto,
+  AdminMembersSummaryDto,
+  AdminMemberTransactionDto,
+} from '@shared/index';
 
 export interface AdminAuditLogRow {
   id: number;
@@ -115,13 +120,9 @@ export interface AdminCashflowsResponse {
   }>;
 }
 
-export interface AdminMembersResponse {
-  items: AdminMemberItemDto[];
-  total: number;
-  page: number;
-  page_size: number;
-  summary: AdminMembersSummaryDto;
-}
+export type { AdminMemberItemDto, AdminMembersSummaryDto, AdminMemberTransactionDto };
+
+export type AdminMembersResponse = AdminMembersResponseDto;
 
 export interface AdminMemberTransactionsResponse {
   user: {
@@ -131,14 +132,5 @@ export interface AdminMemberTransactionsResponse {
     balance: number;
     promo_balance: number;
   };
-  transactions: Array<{
-    id: number;
-    user_id: number;
-    type: string;
-    amount: number;
-    balance_after: number;
-    ref_no: string;
-    note: string;
-    created_at: string;
-  }>;
+  transactions: AdminMemberTransactionDto[];
 }

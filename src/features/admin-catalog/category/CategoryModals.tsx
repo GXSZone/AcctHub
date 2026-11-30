@@ -4,12 +4,19 @@
 
 import { Save, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { adminApi } from '../../../api/admin.api';
 import { BrandBadge, buildBrandIconOptions } from '../../../components/BrandIcon';
 import { fmt } from '../../../i18n';
+import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
+import { useCommonModalsI18n } from '../../../i18n/namespaces/common-modals';
 import { useUiKitI18n } from '../../../i18n/namespaces/ui-kit';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
+import {
+  useCreateAdminCategoryMutation,
+  useCreateAdminGroupMutation,
+  useUpdateAdminCategoryMutation,
+  useUpdateAdminGroupMutation,
+} from '../../../queries/admin.queries';
 import type { AdminGroupItem } from './AdminCategoryManager';
 
 interface GroupModalProps {
@@ -17,11 +24,8 @@ interface GroupModalProps {
   editingId: number | null;
   form: { name: string; name_en: string; slug: string; sort_order: number };
   setForm: (next: { name: string; name_en: string; slug: string; sort_order: number }) => void;
-  saving: boolean;
-  setSaving: (v: boolean) => void;
   onClose: () => void;
   onCreatedGroup: (id: number) => void;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -31,15 +35,17 @@ export function CategoryGroupModal({
   editingId,
   form,
   setForm,
-  saving,
-  setSaving,
   onClose,
   onCreatedGroup,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: GroupModalProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
+  const m = useCommonModalsI18n();
+  const updateGroupMutation = useUpdateAdminGroupMutation();
+  const createGroupMutation = useCreateAdminGroupMutation();
+  const saving = updateGroupMutation.isPending || createGroupMutation.isPending;
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -66,17 +72,20 @@ export function CategoryGroupModal({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          setSaving(true);
+          if (saving) return;
           try {
             if (mode === 'edit' && editingId) {
-              await adminApi.updateGroup(editingId, {
-                name: form.name.trim(),
-                name_en: form.name_en.trim() || form.name.trim(),
-                sort_order: form.sort_order,
+              await updateGroupMutation.mutateAsync({
+                id: editingId,
+                payload: {
+                  name: form.name.trim(),
+                  name_en: form.name_en.trim() || form.name.trim(),
+                  sort_order: form.sort_order,
+                },
               });
               showToast(fmt(act.modalGrpUpdatedToast, { name: form.name }));
             } else {
-              const res = (await adminApi.createGroup({
+              const res = (await createGroupMutation.mutateAsync({
                 name: form.name.trim(),
                 name_en: form.name_en.trim() || form.name.trim(),
                 slug: form.slug.trim() || `group-${Date.now().toString(36)}`,
@@ -87,10 +96,9 @@ export function CategoryGroupModal({
             }
             await closeDialogSmoothly(dialogRef.current);
             onClose();
-            await onReload();
             onStorefrontUpdated();
-          } finally {
-            setSaving(false);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
           }
         }}
         className="p-6 space-y-4 text-xs"
@@ -105,6 +113,7 @@ export function CategoryGroupModal({
           <button
             type="button"
             onClick={handleClose}
+            aria-label={m.closeBtnAria}
             className="p-1.5 rounded-full cursor-pointer"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
@@ -186,10 +195,7 @@ interface CategoryItemModalProps {
   form: CategoryFormDraft;
   setForm: (next: CategoryFormDraft) => void;
   sortedGroups: AdminGroupItem[];
-  saving: boolean;
-  setSaving: (v: boolean) => void;
   onClose: () => void;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -200,15 +206,17 @@ export function CategoryItemModal({
   form,
   setForm,
   sortedGroups,
-  saving,
-  setSaving,
   onClose,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: CategoryItemModalProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
+  const m = useCommonModalsI18n();
   const ui = useUiKitI18n();
+  const updateCategoryMutation = useUpdateAdminCategoryMutation();
+  const createCategoryMutation = useCreateAdminCategoryMutation();
+  const saving = updateCategoryMutation.isPending || createCategoryMutation.isPending;
   const brandIconOptions = buildBrandIconOptions(ui);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -236,20 +244,23 @@ export function CategoryItemModal({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          setSaving(true);
+          if (saving) return;
           try {
             if (mode === 'edit' && editingId) {
-              await adminApi.updateCategory(editingId, {
-                group_id: form.group_id,
-                name: form.name.trim(),
-                name_en: form.name_en.trim() || form.name.trim(),
-                icon: form.icon,
-                badge_text: form.badge_text.trim(),
-                sort_order: form.sort_order,
+              await updateCategoryMutation.mutateAsync({
+                id: editingId,
+                payload: {
+                  group_id: form.group_id,
+                  name: form.name.trim(),
+                  name_en: form.name_en.trim() || form.name.trim(),
+                  icon: form.icon,
+                  badge_text: form.badge_text.trim(),
+                  sort_order: form.sort_order,
+                },
               });
               showToast(fmt(act.modalCatUpdatedToast, { name: form.name }));
             } else {
-              await adminApi.createCategory({
+              await createCategoryMutation.mutateAsync({
                 group_id: form.group_id,
                 slug: form.slug.trim() || `cat-${Date.now().toString(36)}`,
                 name: form.name.trim(),
@@ -263,10 +274,9 @@ export function CategoryItemModal({
             }
             await closeDialogSmoothly(dialogRef.current);
             onClose();
-            await onReload();
             onStorefrontUpdated();
-          } finally {
-            setSaving(false);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
           }
         }}
         className="p-6 space-y-4 text-xs"
@@ -284,6 +294,7 @@ export function CategoryItemModal({
           <button
             type="button"
             onClick={handleClose}
+            aria-label={m.closeBtnAria}
             className="p-1.5 rounded-full cursor-pointer"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >

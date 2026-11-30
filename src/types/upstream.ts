@@ -3,12 +3,20 @@
  */
 
 import type {
+  FulfillmentMode,
+  RoutingStrategy,
+  UpstreamAdapterType,
+  UpstreamAuthMode,
   UpstreamFieldMapping,
   UpstreamFilterRules,
+  UpstreamOrderStatus,
   UpstreamOrderTemplate,
+  UpstreamOutOfStockAction,
   UpstreamPricingRules,
   UpstreamResponseMapping,
+  UpstreamSandboxMode,
   UpstreamSourceInput,
+  UpstreamSourceStatus,
 } from '@shared/index';
 
 export type {
@@ -23,8 +31,8 @@ export type {
 export interface UpstreamSourceRecord {
   id: number;
   name: string;
-  adapter_type: string;
-  auth_mode: string;
+  adapter_type: UpstreamAdapterType | string;
+  auth_mode: UpstreamAuthMode | string;
   app_id: string;
   base_url: string;
   order_url: string;
@@ -45,7 +53,7 @@ export interface UpstreamSourceRecord {
   pricing_rules: UpstreamPricingRules;
   order_template: UpstreamOrderTemplate;
   response_mapping: UpstreamResponseMapping;
-  out_of_stock_action: string;
+  out_of_stock_action: UpstreamOutOfStockAction | string;
   auto_republish_on_restock: number;
   default_category_id: number;
   sync_interval_minutes: number;
@@ -53,8 +61,8 @@ export interface UpstreamSourceRecord {
   cached_balance: number | null;
   low_balance_threshold: number;
   balance_updated_at: string | null;
-  sandbox_mode: string;
-  status: string;
+  sandbox_mode: UpstreamSandboxMode | string;
+  status: UpstreamSourceStatus | string;
   last_sync_at: string | null;
   last_sync_status: string | null;
   last_sync_message: string | null;
@@ -76,8 +84,8 @@ export interface UpstreamBindingRecord {
   source_status?: string;
   upstream_item_id: string;
   upstream_spec_id: string;
-  fulfillment_mode: 'local_first' | 'upstream_only' | string;
-  routing_strategy: 'priority' | 'lowest_cost' | string;
+  fulfillment_mode: FulfillmentMode | string;
+  routing_strategy: RoutingStrategy | string;
   priority: number;
   cached_cost: number;
   cached_stock: number;
@@ -100,7 +108,7 @@ export interface UpstreamOrderLedgerRecord {
   quantity: number;
   upstream_order_no: string;
   upstream_cost: number;
-  status: 'pending' | 'succeeded' | 'failed' | 'timeout_unknown' | 'refunded' | string;
+  status: UpstreamOrderStatus | 'refunded' | string;
   purpose: 'order_fulfill' | 'manual_retry' | 'restock_pull' | 'after_sale_replace' | string;
   cards: string[];
   error_message: string;

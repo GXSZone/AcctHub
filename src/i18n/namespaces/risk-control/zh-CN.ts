@@ -154,6 +154,16 @@ export const riskControlZhCN = {
   agentMemberColOrders: '本店订单 / 消费',
   agentPrivateBadge: '私有商品',
   agentDirectCollectBadge: '直收',
+  agentOrderColNo: '订单号',
+  agentOrderColProduct: '商品与规格',
+  agentOrderColEmail: '买家邮箱',
+  agentOrderColAmount: '实付金额',
+  agentOrderColStatus: '状态',
+  agentOrderColTime: '下单时间',
+  agentMemberSearchPh: '搜索会员邮箱或昵称...',
+  agentMemberColId: 'ID / 会员',
+  agentMemberColEmail: '注册邮箱',
+  agentMemberColJoined: '注册时间',
 } as const;
 
 export type RiskControlDict = { [K in keyof typeof riskControlZhCN]: string };

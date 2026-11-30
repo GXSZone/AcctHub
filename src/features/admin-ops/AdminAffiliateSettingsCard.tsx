@@ -2,15 +2,15 @@
  * 总控后台营销中心：主站邀请有礼与推广返佣设置卡片
  */
 
-import { Gift, Save } from 'lucide-react';
+import { Gift, Loader2, Save } from 'lucide-react';
 import type React from 'react';
-import { adminApi } from '../../api/admin.api';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useUpdateAdminSettingsMutation } from '../../queries/admin.queries';
 
 interface AdminAffiliateSettingsCardProps {
   settingsDraft: Record<string, string>;
   setSettingsDraft: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  onReload: () => Promise<void>;
   onStorefrontUpdated?: () => void;
   showToast: (msg: string) => void;
 }
@@ -18,11 +18,29 @@ interface AdminAffiliateSettingsCardProps {
 export function AdminAffiliateSettingsCard({
   settingsDraft,
   setSettingsDraft,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: AdminAffiliateSettingsCardProps) {
   const ac = useAdminCoreI18n();
+  const aa = useAdminAgentsI18n();
+  const updateSettingsMutation = useUpdateAdminSettingsMutation();
+  const saving = updateSettingsMutation.isPending;
+
+  const handleSave = async () => {
+    if (saving) return;
+    try {
+      await updateSettingsMutation.mutateAsync({
+        affiliate_enabled: settingsDraft.affiliate_enabled ?? '1',
+        affiliate_commission_rate: settingsDraft.affiliate_commission_rate || '0.05',
+        affiliate_min_order_amount: settingsDraft.affiliate_min_order_amount || '10',
+        affiliate_max_reward: settingsDraft.affiliate_max_reward || '0',
+      });
+      onStorefrontUpdated?.();
+      showToast(ac.mktAffSavedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
 
   return (
     <div className="paper-card rounded-2xl p-6 space-y-5">
@@ -91,21 +109,12 @@ export function AdminAffiliateSettingsCard({
 
       <button
         type="button"
-        onClick={async () => {
-          await adminApi.updateSettings({
-            affiliate_enabled: settingsDraft.affiliate_enabled ?? '1',
-            affiliate_commission_rate: settingsDraft.affiliate_commission_rate ?? '0.05',
-            affiliate_min_order_amount: settingsDraft.affiliate_min_order_amount ?? '10',
-            affiliate_max_reward: settingsDraft.affiliate_max_reward ?? '0',
-          });
-          await onReload();
-          onStorefrontUpdated?.();
-          showToast(ac.mktAffSavedToast);
-        }}
-        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer"
+        disabled={saving}
+        onClick={() => void handleSave()}
+        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-50"
         style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
       >
-        <Save className="w-4 h-4" />
+        {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
         {ac.mktAffSaveBtn}
       </button>
     </div>

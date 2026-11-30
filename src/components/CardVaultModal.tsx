@@ -1,12 +1,14 @@
 import { Check, Copy, Download, KeyRound, Loader2, Plus, Repeat, Trash2, X } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { adminApi } from '../api/admin.api';
+import { useEffect, useRef, useState } from 'react';
 import { adminRiskApi } from '../api/admin-risk.api';
 import { fmt } from '../i18n';
+import { useAdminAgentsI18n } from '../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../i18n/namespaces/admin-catalog';
 import { useRiskControlI18n } from '../i18n/namespaces/risk-control';
+import { toast } from '../lib/toast';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { useAdminCardsQuery, useDeleteCardMutation, useImportCardsMutation } from '../queries/admin.queries';
 
 interface CardVaultModalProps {
   open: boolean;
@@ -18,35 +20,29 @@ interface CardVaultModalProps {
 export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultModalProps) {
   const act = useAdminCatalogI18n();
   const rf = useRiskControlI18n();
+  const aa = useAdminAgentsI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [specId, setSpecId] = useState('default');
   const [lines, setLines] = useState('');
   const [dedupe, setDedupe] = useState(true);
   const [isLoop, setIsLoop] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [importFeedback, setImportFeedback] = useState('');
-  const [cards, setCards] = useState<
-    Array<{
-      id: number;
-      spec_id: string;
-      card_content: string;
-      status: string;
-      is_loop?: number;
-      order_no: string | null;
-      created_at: string;
-    }>
-  >([]);
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
-  const loadCards = useCallback(async (pid: number) => {
-    setLoading(true);
-    try {
-      const res = await adminApi.listCards(pid);
-      setCards(res.cards);
-    } finally {
-      setLoading(false);
-    }
+  const cardsQuery = useAdminCardsQuery(product?.id ?? null, open && Boolean(product));
+  const importMutation = useImportCardsMutation();
+  const deleteMutation = useDeleteCardMutation();
+  const cards = cardsQuery.data?.cards ?? [];
+  const loading = cardsQuery.isLoading;
+  const importing = importMutation.isPending;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -56,12 +52,12 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
       setSpecId(product.specs?.[0]?.id || 'default');
       setLines('');
       setImportFeedback('');
+      setCopiedId(null);
       dialog.showModal();
-      void loadCards(product.id);
     } else if (!open && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
-  }, [open, product, loadCards]);
+  }, [open, product]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -75,10 +71,14 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
 
   const handleImport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!product || !lines.trim()) return;
-    setImporting(true);
+    if (!product || !lines.trim() || importing) return;
     try {
-      const result = await adminApi.importCards(product.id, specId, lines, { is_loop: isLoop, dedupe });
+      const result = await importMutation.mutateAsync({
+        productId: product.id,
+        specId,
+        lines,
+        options: { is_loop: isLoop, dedupe },
+      });
       setImportFeedback(
         fmt(act.cvImportResult, {
           imported: result.imported,
@@ -87,10 +87,52 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
         })
       );
       setLines('');
-      await loadCards(product.id);
       onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
+
+  const handleExportTxt = async () => {
+    if (!product || exporting) return;
+    setExporting(true);
+    try {
+      const blob = await adminRiskApi.exportCardsTxt(product.id, specId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `product-${product.id}-${specId}-cards.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setImportFeedback(rf.cardExportDoneToast);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
     } finally {
-      setImporting(false);
+      setExporting(false);
+    }
+  };
+
+  const handleCopyCard = async (cardId: number, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedId(cardId);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1400);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
+  };
+
+  const handleDeleteCard = async (cardId: number) => {
+    if (!product || deletingId !== null) return;
+    setDeletingId(cardId);
+    try {
+      await deleteMutation.mutateAsync({ cardId, productId: product.id });
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -151,20 +193,16 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
             {product && availableCount > 0 && (
               <button
                 type="button"
-                onClick={async () => {
-                  const blob = await adminRiskApi.exportCardsTxt(product.id, specId);
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `product-${product.id}-${specId}-cards.txt`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  setImportFeedback(rf.cardExportDoneToast);
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer"
+                disabled={exporting}
+                onClick={() => void handleExportTxt()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
                 style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)' }}
               >
-                <Download className="w-3.5 h-3.5" />
+                {exporting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
                 {rf.cardExportTxtBtn}
               </button>
             )}
@@ -264,11 +302,7 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(card.card_content);
-                        setCopiedId(card.id);
-                        setTimeout(() => setCopiedId(null), 1400);
-                      }}
+                      onClick={() => void handleCopyCard(card.id, card.card_content)}
                       className="p-1.5 rounded-lg cursor-pointer"
                       style={{ color: 'var(--ink-secondary)' }}
                       aria-label={act.cvCopyAria}
@@ -281,16 +315,17 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await adminApi.deleteCard(card.id);
-                        if (product) await loadCards(product.id);
-                        onChanged();
-                      }}
-                      className="p-1.5 rounded-lg cursor-pointer"
+                      disabled={deletingId === card.id}
+                      onClick={() => void handleDeleteCard(card.id)}
+                      className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                       style={{ color: 'var(--danger)' }}
                       aria-label={act.cvDeleteAria}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingId === card.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>

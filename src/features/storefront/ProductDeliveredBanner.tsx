@@ -3,7 +3,7 @@
  */
 
 import { Check, CheckCircle2, Copy, Headphones, KeyRound, Mail } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CredentialCard } from '../../components/CredentialCard';
 import { fmt } from '../../i18n';
@@ -23,7 +23,16 @@ export function ProductDeliveredBanner({ order, user }: ProductDeliveredBannerPr
   const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
   const [copiedLookup, setCopiedLookup] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const lookupCopyTimerRef = useRef<number | null>(null);
   const publicNo = order.public_order_no;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (lookupCopyTimerRef.current !== null) window.clearTimeout(lookupCopyTimerRef.current);
+    };
+  }, []);
 
   const extracted2fa = useMemo(() => {
     if (!order.delivered_payload) return null;
@@ -32,10 +41,15 @@ export function ProductDeliveredBanner({ order, user }: ProductDeliveredBannerPr
   }, [order.delivered_payload]);
 
   const copyPayload = async (text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    toast.success(sf.copyAllCopied);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      toast.success(sf.copyAllCopied);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error(sf.copyFailToast);
+    }
   };
 
   const mailHint =
@@ -73,9 +87,15 @@ export function ProductDeliveredBanner({ order, user }: ProductDeliveredBannerPr
               type="button"
               className="rounded-xl border px-3.5 py-2 text-xs"
               onClick={async () => {
-                await navigator.clipboard.writeText(publicNo);
-                setCopiedLookup(true);
-                toast.success(sf.checkoutLookupCopied);
+                try {
+                  await navigator.clipboard.writeText(publicNo);
+                  setCopiedLookup(true);
+                  toast.success(sf.checkoutLookupCopied);
+                  if (lookupCopyTimerRef.current !== null) window.clearTimeout(lookupCopyTimerRef.current);
+                  lookupCopyTimerRef.current = window.setTimeout(() => setCopiedLookup(false), 1800);
+                } catch {
+                  toast.error(sf.copyFailToast);
+                }
               }}
             >
               {copiedLookup ? sf.checkoutLookupCopied : sf.checkoutLookupCopy}

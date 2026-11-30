@@ -4,9 +4,13 @@
 
 import { Bell, CheckCircle2, Loader2, Save } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
+import {
+  useTestAdminNotifyMutation,
+  useUpdateAdminNotifyConfigMutation,
+} from '../../queries/admin-ops.queries';
 
 export interface NotifyConfigState {
   tg_has_token: boolean;
@@ -19,29 +23,30 @@ export interface NotifyConfigState {
 
 export function AdminNotifyCard({
   notifyConfig,
-  onReload,
   showToast,
 }: {
   notifyConfig?: NotifyConfigState;
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }) {
   const ao = useAdminOpsI18n();
+  const aa = useAdminAgentsI18n();
+  const updateNotifyMutation = useUpdateAdminNotifyConfigMutation();
+  const testNotifyMutation = useTestAdminNotifyMutation();
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState(notifyConfig?.tg_chat_id || '');
   const [webhookUrl, setWebhookUrl] = useState(notifyConfig?.webhook_url || '');
-  const [threshold, setThreshold] = useState(notifyConfig?.low_stock_threshold ?? 3);
+  const [threshold, setThreshold] = useState<string>(String(notifyConfig?.low_stock_threshold ?? 3));
   const [events, setEvents] = useState<string[]>(
     notifyConfig?.events || ['new_order', 'new_ticket', 'low_stock', 'withdrawal', 'restock']
   );
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const saving = updateNotifyMutation.isPending;
+  const testing = testNotifyMutation.isPending;
 
   useEffect(() => {
     if (!notifyConfig) return;
     setTgChatId(notifyConfig.tg_chat_id || '');
     setWebhookUrl(notifyConfig.webhook_url || '');
-    setThreshold(notifyConfig.low_stock_threshold ?? 3);
+    setThreshold(String(notifyConfig.low_stock_threshold ?? 3));
     if (Array.isArray(notifyConfig.events)) setEvents(notifyConfig.events);
   }, [notifyConfig]);
 
@@ -53,20 +58,22 @@ export function AdminNotifyCard({
     <form
       onSubmit={async (e) => {
         e.preventDefault();
-        setSaving(true);
+        if (saving) return;
         try {
-          await adminApi.updateNotifyConfig({
+          const parsedThreshold = Number(threshold);
+          const safeThreshold =
+            Number.isFinite(parsedThreshold) && parsedThreshold >= 0 ? parsedThreshold : 3;
+          await updateNotifyMutation.mutateAsync({
             tg_bot_token: tgToken.trim() || undefined,
             tg_chat_id: tgChatId,
             webhook_url: webhookUrl,
             events,
-            low_stock_threshold: threshold,
+            low_stock_threshold: safeThreshold,
           });
           setTgToken('');
-          await onReload();
           showToast(ao.notSavedToast);
-        } finally {
-          setSaving(false);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
         }
       }}
       className="paper-card rounded-2xl p-6 space-y-4 mt-6"
@@ -83,14 +90,12 @@ export function AdminNotifyCard({
           type="button"
           disabled={testing}
           onClick={async () => {
-            setTesting(true);
+            if (testing) return;
             try {
-              await adminApi.testNotify();
+              await testNotifyMutation.mutateAsync();
               showToast(ao.notTestOkToast);
             } catch (err) {
               showToast(err instanceof Error ? err.message : ao.notTestFailErr);
-            } finally {
-              setTesting(false);
             }
           }}
           className="px-3.5 py-1.5 rounded-xl border text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
@@ -151,7 +156,13 @@ export function AdminNotifyCard({
             min={0}
             max={999}
             value={threshold}
-            onChange={(e) => setThreshold(Number(e.target.value))}
+            onChange={(e) => setThreshold(e.target.value)}
+            onBlur={() => {
+              const parsed = Number(threshold);
+              if (threshold.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
+                setThreshold('3');
+              }
+            }}
             className="acct-input font-mono-num"
           />
         </div>

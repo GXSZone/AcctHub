@@ -1,7 +1,15 @@
+/**
+ * 选号购买、管理员 2FA、业务出站 Webhook 与发信邮箱配置 TanStack Query v5 Hooks
+ */
+
 import type { BusinessWebhookEvent } from '@shared/contracts/extensions.contract';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminApi } from '../api/admin.api';
+import { agentApi } from '../api/agent.api';
 import { extensionsApi } from '../api/extensions.api';
 import { getCurrentHostScope } from '../api/http';
+import { invalidateOuterStorefrontQueries } from '../app/query-client';
+import { queryKeys } from './query-keys';
 
 export const extensionsQueryKeys = {
   selectableCards: (productId: number, specId: string) =>
@@ -23,6 +31,33 @@ export function useAdmin2FaStatusQuery() {
   return useQuery({
     queryKey: extensionsQueryKeys.admin2Fa(),
     queryFn: () => extensionsApi.getAdmin2FaStatus(),
+  });
+}
+
+export function useSetupAdmin2FaMutation() {
+  return useMutation({
+    mutationFn: () => extensionsApi.setupAdmin2Fa(),
+  });
+}
+
+export function useEnableAdmin2FaMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ secret, code }: { secret: string; code: string }) =>
+      extensionsApi.enableAdmin2Fa(secret, code),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: extensionsQueryKeys.admin2Fa() });
+    },
+  });
+}
+
+export function useDisableAdmin2FaMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) => extensionsApi.disableAdmin2Fa(code),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: extensionsQueryKeys.admin2Fa() });
+    },
   });
 }
 
@@ -56,6 +91,43 @@ export function useDeleteWebhookMutation() {
     mutationFn: (id: number) => extensionsApi.deleteWebhook(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: extensionsQueryKeys.adminWebhooks() });
+    },
+  });
+}
+
+export function useTestWebhookMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => extensionsApi.testWebhook(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: extensionsQueryKeys.adminWebhooks() });
+    },
+  });
+}
+
+export function useUpdateMailConfigMutation(mode: 'admin' | 'agent') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Record<string, unknown>) =>
+      mode === 'agent' ? agentApi.updateMailConfig(payload) : adminApi.updateMailConfig(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({
+        queryKey: mode === 'agent' ? queryKeys.agentMailConfig() : queryKeys.adminMailConfig(),
+      });
+      void invalidateOuterStorefrontQueries({ me: false, catalog: false, bootstrap: true });
+    },
+  });
+}
+
+export function useSendTestMailMutation(mode: 'admin' | 'agent') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (email: string) =>
+      mode === 'agent' ? agentApi.sendTestMail(email) : adminApi.sendTestMail(email),
+    onSettled: () => {
+      void qc.invalidateQueries({
+        queryKey: mode === 'agent' ? queryKeys.agentMailConfig() : queryKeys.adminMailConfig(),
+      });
     },
   });
 }

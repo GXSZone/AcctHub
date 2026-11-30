@@ -230,14 +230,8 @@ export function ProductCard({ product, viewMode, showWholesale, agentTier, agent
   return (
     <Link
       to={detailUrl}
-      className="group flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 border-b last:border-b-0 transition-colors no-underline"
+      className="group flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 border-b last:border-b-0 transition-colors no-underline hover:bg-[var(--bg-canvas)]"
       style={{ borderColor: 'var(--border-color)' }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.backgroundColor = 'var(--bg-canvas)';
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = 'transparent';
-      }}
     >
       {/* Left: Icon + Title + Subtitle + Tags */}
       <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">

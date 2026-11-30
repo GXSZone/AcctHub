@@ -4,13 +4,17 @@
 
 import { Loader2, Menu } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useTransition } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { AdminOverviewDashboard } from '../../components/AdminOverviewDashboard';
 import { NotFoundView } from '../../components/NotFoundView';
 import { fmt } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { toast } from '../../lib/toast';
-import { useAdminOverviewQuery } from '../../queries/admin.queries';
+import {
+  useAdminOverviewQuery,
+  useCreateAdminProductMutation,
+  useUpdateAdminProductMutation,
+} from '../../queries/admin.queries';
+import { useAdminDomainsQuery } from '../../queries/admin-ops.queries';
 import type { UserProfile } from '../../types';
 import type { EditableProduct } from '../admin-catalog/product-editor/product-editor.types';
 import type { NoticeSubTab } from '../admin-notice/AdminNoticeCenter';
@@ -20,7 +24,13 @@ import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminProductsTab } from './AdminProductsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 import { AdminSidebar } from './AdminSidebar';
-import { type AdminOverview, type AdminTab, buildNewProductDraft, toEditableProduct } from './admin.types';
+import {
+  type AdminOverview,
+  type AdminTab,
+  buildNewProductDraft,
+  toEditableProduct,
+  toProductPayload,
+} from './admin.types';
 import { buildAdminNavGroups } from './admin-nav';
 
 const AdminAiPanel = lazy(() =>
@@ -82,8 +92,11 @@ export function AdminPage({
 
   const isSuperAdmin = user?.role === 'admin';
   const overviewQuery = useAdminOverviewQuery(isSuperAdmin);
+  const updateProductMutation = useUpdateAdminProductMutation();
+  const createProductMutation = useCreateAdminProductMutation();
   const data = (overviewQuery.data ?? null) as AdminOverview | null;
   const authorized = isSuperAdmin && Boolean(data) && !overviewQuery.isError;
+  const pendingDomainsQuery = useAdminDomainsQuery('pending_review', authorized);
   const loading = isSuperAdmin && (overviewQuery.isPending || (overviewQuery.isFetching && !data));
 
   const switchTab = useCallback((nextTab: AdminTab) => {
@@ -135,15 +148,14 @@ export function AdminPage({
   };
 
   const handleSaveProduct = async (draft: EditableProduct) => {
-    const payload = draft as unknown as Record<string, unknown>;
+    const payload = toProductPayload(draft);
     if (draft.id) {
-      await adminApi.updateProduct(draft.id, payload);
+      await updateProductMutation.mutateAsync({ id: draft.id, payload });
       showToast(fmt(ac.pageProdUpdatedToast, { title: draft.title }));
     } else {
-      await adminApi.createProduct(payload);
+      await createProductMutation.mutateAsync(payload);
       showToast(fmt(ac.pageProdCreatedToast, { title: draft.title }));
     }
-    await loadOverview();
     onStorefrontUpdated();
   };
 
@@ -164,7 +176,7 @@ export function AdminPage({
   ).length;
   const upstreamExcCount = Number(data.stats.upstream_exceptions || 0);
   const pendingWithdrawalsCount = (data.withdrawals || []).filter((w) => w.status === 'pending').length;
-  const pendingDomainsCount = 0;
+  const pendingDomainsCount = pendingDomainsQuery.data?.items?.length ?? 0;
   const agentTodoCount = pendingWithdrawalsCount + pendingDomainsCount;
 
   const lowStockProducts = (data.products || [])
@@ -296,7 +308,6 @@ export function AdminPage({
                   setEditorOpen(true);
                 }}
                 onOpenCardVault={setCardModalProduct}
-                onReload={loadOverview}
                 onStorefrontUpdated={onStorefrontUpdated}
                 showToast={showToast}
               />
@@ -307,7 +318,6 @@ export function AdminPage({
                 groups={data.groups}
                 categories={data.categories}
                 products={data.products}
-                onReload={loadOverview}
                 onStorefrontUpdated={onStorefrontUpdated}
                 onJumpToCategoryProducts={(catId) => {
                   setProdCatFilter(catId);
@@ -325,7 +335,6 @@ export function AdminPage({
                 notifyConfig={data.notify_config}
                 paymentPlugins={data.payment_plugins}
                 fxSnapshot={data.fx_snapshot}
-                onReload={loadOverview}
                 onStorefrontUpdated={onStorefrontUpdated}
                 showToast={showToast}
               />
@@ -353,9 +362,7 @@ export function AdminPage({
               />
             )}
 
-            {tab === 'tickets' && (
-              <AdminTicketsPanel tickets={data.tickets || []} onReload={loadOverview} showToast={showToast} />
-            )}
+            {tab === 'tickets' && <AdminTicketsPanel tickets={data.tickets || []} showToast={showToast} />}
 
             {tab === 'marketing' && (
               <AdminMarketingPanel
@@ -363,7 +370,6 @@ export function AdminPage({
                 cdks={data.cdks || []}
                 settingsDraft={settingsDraft}
                 setSettingsDraft={setSettingsDraft}
-                onReload={loadOverview}
                 onStorefrontUpdated={onStorefrontUpdated}
                 showToast={showToast}
               />
@@ -377,7 +383,6 @@ export function AdminPage({
                 saasConfig={data.saas_config}
                 withdrawals={data.withdrawals || []}
                 initialSubTab={agentsInitialSubTab}
-                onReload={loadOverview}
                 showToast={showToast}
               />
             )}
@@ -391,7 +396,6 @@ export function AdminPage({
                 setSettingsDraft={setSettingsDraft}
                 announcements={data.announcements}
                 helpArticles={data.help_articles}
-                onReload={loadOverview}
                 onStorefrontUpdated={onStorefrontUpdated}
                 showToast={showToast}
               />
@@ -405,10 +409,7 @@ export function AdminPage({
               <AdminUpstreamPanel
                 categories={data.categories}
                 products={data.products}
-                onStorefrontUpdated={() => {
-                  void loadOverview();
-                  onStorefrontUpdated();
-                }}
+                onStorefrontUpdated={onStorefrontUpdated}
                 showToast={showToast}
               />
             )}
@@ -416,10 +417,7 @@ export function AdminPage({
             {tab === 'ai' && isSuperAdmin && (
               <AdminAiPanel
                 products={data.products}
-                onAppliedToProduct={() => {
-                  void loadOverview();
-                  onStorefrontUpdated();
-                }}
+                onAppliedToProduct={onStorefrontUpdated}
                 showToast={showToast}
               />
             )}

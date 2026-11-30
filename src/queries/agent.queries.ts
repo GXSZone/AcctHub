@@ -1,9 +1,10 @@
 /**
- * 代理分站工作台 TanStack Query v5 Hooks
+ * 代理分站工作台核心域 TanStack Query v5 Hooks
  */
 
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { agentApi } from '../api/agent.api';
+import { invalidateOuterStorefrontQueries } from '../app/query-client';
 import { queryKeys } from './query-keys';
 
 export function useAgentTiersQuery() {
@@ -62,5 +63,112 @@ export function useAgentAffiliateConfigQuery(enabled: boolean) {
     queryKey: queryKeys.agentAffiliateConfig(),
     queryFn: () => agentApi.getAffiliateConfig(),
     enabled,
+  });
+}
+
+export function useAgentRechargeMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof agentApi.recharge>[0]) => agentApi.recharge(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentMe() });
+      void qc.invalidateQueries({ queryKey: ['account'] });
+      void invalidateOuterStorefrontQueries({ me: true, catalog: false, bootstrap: true });
+    },
+  });
+}
+
+export function useAgentBrandUpdateMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof agentApi.updateBrand>[0]) => agentApi.updateBrand(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentMe() });
+      void invalidateOuterStorefrontQueries({ me: true, catalog: false, bootstrap: true });
+    },
+  });
+}
+
+export function useAgentRotateKeyMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => agentApi.rotateKey(),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentMe() });
+    },
+  });
+}
+
+export function useAgentSetCustomPriceMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof agentApi.setCustomPrice>[0]) => agentApi.setCustomPrice(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentPricing() });
+      void invalidateOuterStorefrontQueries({ me: false, catalog: true, bootstrap: false });
+    },
+  });
+}
+
+export function useAgentBatchPricingMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof agentApi.batchSetPricing>[0]) =>
+      agentApi.batchSetPricing(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentPricing() });
+      void invalidateOuterStorefrontQueries({ me: false, catalog: true, bootstrap: false });
+    },
+  });
+}
+
+export function useAgentUpdateProductOverrideMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      productId,
+      payload,
+    }: {
+      productId: number;
+      payload: Parameters<typeof agentApi.updateProductOverride>[1];
+    }) => agentApi.updateProductOverride(productId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentPricing() });
+      void invalidateOuterStorefrontQueries({ me: false, catalog: true, bootstrap: true });
+    },
+  });
+}
+
+export function useAgentResetProductOverrideMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (productId: number) => agentApi.resetProductOverride(productId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentPricing() });
+      void invalidateOuterStorefrontQueries({ me: false, catalog: true, bootstrap: true });
+    },
+  });
+}
+
+export function useAgentUpdateIpWhitelistMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ipWhitelist: string) => agentApi.updateIpWhitelist(ipWhitelist),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.agentMe() });
+    },
+  });
+}
+
+export function useCheckAgentSlugMutation() {
+  return useMutation({
+    mutationFn: (slug: string) => agentApi.checkSlug(slug),
+  });
+}
+
+export function useTestResellerApiMutation() {
+  return useMutation({
+    mutationFn: ({ apiKey, endpoint }: { apiKey: string; endpoint: '/balance' | '/products' }) =>
+      agentApi.testResellerApi(apiKey, endpoint),
   });
 }

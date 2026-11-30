@@ -3,6 +3,7 @@
  */
 
 import type { AccountAffiliateQuery } from '@shared/contracts/account.contract';
+import type { BatchTotpVaultInput, CreateTotpVaultInput } from '@shared/index';
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -13,6 +14,7 @@ import {
 import { accountApi } from '../api/account.api';
 import { getCurrentHostScope } from '../api/http';
 import { usePrivateSessionScope } from '../app/PrivateSession';
+import { invalidateOuterStorefrontQueries } from '../app/query-client';
 import { queryKeys } from './query-keys';
 
 export function useAccountSummaryQuery(enabled: boolean) {
@@ -36,7 +38,25 @@ export function useAccountAffiliateQuery(enabled: boolean, page: AccountAffiliat
 }
 
 export function useAccountRechargeIntentMutation() {
-  return useMutation({ mutationFn: accountApi.createRechargeIntent });
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: accountApi.createRechargeIntent,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['account'] });
+    },
+  });
+}
+
+export function useRedeemCdkMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { code: string; turnstile_token?: string }) =>
+      accountApi.redeemCdk(input.code, input.turnstile_token),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['account'] });
+      void invalidateOuterStorefrontQueries({ me: true, catalog: false, bootstrap: false });
+    },
+  });
 }
 
 export function useAccountOrdersQuery(enabled: boolean) {
@@ -74,11 +94,69 @@ export function useAccountTicketDetailQuery(ticketId: number | null) {
   });
 }
 
+export function useCreateTicketMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { order_no?: string; category?: string; subject: string; content: string }) =>
+      accountApi.createTicket(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.accountTickets() });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+    },
+  });
+}
+
+export function useReplyTicketMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, content }: { id: number; content: string }) => accountApi.replyTicket(id, content),
+    onSuccess: (_res, vars) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.accountTicket(vars.id) });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountTickets() });
+    },
+  });
+}
+
+export function useCloseTicketMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => accountApi.closeTicket(id),
+    onSuccess: (_res, id) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.accountTicket(id) });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountTickets() });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+    },
+  });
+}
+
 export function useAccountSecurityQuery(enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.accountSecurity(),
     queryFn: () => accountApi.security(),
     enabled,
+  });
+}
+
+export function useUpdateProfileMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (displayName: string) => accountApi.updateProfile(displayName),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSecurity() });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+      void invalidateOuterStorefrontQueries({ me: true, catalog: false, bootstrap: false });
+    },
+  });
+}
+
+export function useUpdatePasswordMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ current_password, new_password }: { current_password: string; new_password: string }) =>
+      accountApi.updatePassword(current_password, new_password),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSecurity() });
+    },
   });
 }
 
@@ -91,7 +169,50 @@ export function useTotpVaultQuery(enabled: boolean) {
   });
 }
 
+export function useTotpVaultAddMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: CreateTotpVaultInput) => accountApi.totpVaultAdd(payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['account', 'totp-vault'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+    },
+  });
+}
+
+export function useTotpVaultBatchMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (items: BatchTotpVaultInput['items']) => accountApi.totpVaultBatch(items),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['account', 'totp-vault'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+    },
+  });
+}
+
+export function useTotpVaultDeleteMutation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => accountApi.totpVaultDelete(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['account', 'totp-vault'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.accountSummary() });
+    },
+  });
+}
+
 export function useInvalidateAccount() {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ queryKey: ['account'] });
+}
+
+/** 联动失效会员中心与外层商城用户信息、目录库存缓存 */
+export function useInvalidateAccountQueries() {
+  const qc = useQueryClient();
+  return () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['account'] }),
+      invalidateOuterStorefrontQueries({ me: true, catalog: true, bootstrap: false }),
+    ]);
 }

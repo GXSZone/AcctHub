@@ -3,6 +3,10 @@
  */
 
 import type { PublicGroupBuySessionDto } from '@shared/contracts/commerce.contract';
+import type {
+  StorefrontCheckoutPreviewDto,
+  StorefrontCheckoutPreviewInput,
+} from '@shared/contracts/storefront.contract';
 import type { BootstrapPayload, HelpArticle, Product } from '../types';
 import { apiRequest } from './http';
 
@@ -38,7 +42,19 @@ export const storefrontApi = {
 
   getHelp: () => apiRequest<{ articles: HelpArticle[] }>('/api/storefront/help'),
 
-  validateCoupon: (code: string, subtotal: number) =>
+  validateCoupon: (
+    code: string,
+    subtotal: number,
+    context?: {
+      product_id?: number;
+      spec_id?: string;
+      quantity?: number;
+      selected_card_id?: number;
+      use_promo_balance?: boolean;
+      group_buy_mode?: 'regular' | 'start' | 'join';
+      group_buy_code?: string;
+    }
+  ) =>
     apiRequest<{
       ok: boolean;
       coupon: {
@@ -52,7 +68,14 @@ export const storefrontApi = {
       final_amount: number;
     }>('/api/storefront/coupons/validate', {
       method: 'POST',
-      body: JSON.stringify({ code, subtotal }),
+      body: JSON.stringify({ code, subtotal, ...context }),
+    }),
+
+  checkoutPreview: (payload: StorefrontCheckoutPreviewInput, signal?: AbortSignal) =>
+    apiRequest<StorefrontCheckoutPreviewDto>('/api/storefront/checkout/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
     }),
 
   subscribeRestock: (payload: { product_id: number; spec_id?: string; email: string }) =>

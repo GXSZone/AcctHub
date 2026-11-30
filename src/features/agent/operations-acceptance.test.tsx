@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { agentZhCN } from '../../i18n/namespaces/agent/zh-CN';
@@ -57,17 +58,22 @@ it('[B17] 空筛选禁用批量改价和恢复默认，有匹配时启用', () =
 
 it('[B54] 多域名卡片按 SaaS 模式显示 Cloudflare 自动签发或人工审批指引', () => {
   function renderDomain(cfSaasEnabled: boolean) {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     return renderToStaticMarkup(
-      <AgentDomainCard
-        agent={{ slug: 'certificate-fixture' } as AgentInfo}
-        domainConfig={{
-          neutral_base_domain: 'portfolio.example.test',
-          saas_cname_target: 'edge.example.test',
-          cf_saas_enabled: cfSaasEnabled,
-        }}
-        onToast={vi.fn()}
-        onError={vi.fn()}
-      />
+      <QueryClientProvider client={queryClient}>
+        <AgentDomainCard
+          agent={{ slug: 'certificate-fixture' } as AgentInfo}
+          domainConfig={{
+            neutral_base_domain: 'portfolio.example.test',
+            saas_cname_target: 'edge.example.test',
+            cf_saas_enabled: cfSaasEnabled,
+          }}
+          onToast={vi.fn()}
+          onError={vi.fn()}
+        />
+      </QueryClientProvider>
     );
   }
 

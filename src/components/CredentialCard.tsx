@@ -1,12 +1,12 @@
 import { BookmarkPlus, Check, ChevronDown, ChevronUp, Copy, KeyRound } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { accountApi } from '../api/account.api';
 import { loadLocalTotpVault, saveLocalTotpVault } from '../features/totp/totp-vault.storage';
 import { useAccountI18n } from '../i18n/namespaces/account';
 import { parseDeliveredCredentials } from '../i18n/namespaces/account/credential-parser';
 import { cleanSecret } from '../lib/totp';
 import { prepareTotpHandoff } from '../lib/totp-handoff';
+import { useTotpVaultAddMutation } from '../queries/account.queries';
 import type { UserProfile } from '../types';
 
 export function CredentialCard({
@@ -22,9 +22,17 @@ export function CredentialCard({
 }) {
   const acc = useAccountI18n();
   const navigate = useNavigate();
+  const totpVaultAddMutation = useTotpVaultAddMutation();
+  const copyTimerRef = useRef<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [saved2fa, setSaved2fa] = useState<Record<string, boolean>>({});
   const [showRaw, setShowRaw] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const entries = useMemo(
     () => (locked ? [] : parseDeliveredCredentials(payload, acc)),
@@ -33,9 +41,14 @@ export function CredentialCard({
   const hasStructured = entries.some((e) => e.fields.length > 0);
 
   const copy = async (id: string, val: string) => {
-    await navigator.clipboard.writeText(val);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedId(id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+    } catch (err) {
+      console.warn('Failed to copy credential:', err);
+    }
   };
 
   const save2faToVault = async (keyId: string, secret: string, accountGuess: string) => {
@@ -44,7 +57,7 @@ export function CredentialCard({
     const issuer = (productTitle || acc.credDefaultIssuer).slice(0, 24);
     try {
       if (user) {
-        await accountApi.totpVaultAdd({ issuer, account_name: accountGuess, secret: cleaned });
+        await totpVaultAddMutation.mutateAsync({ issuer, account_name: accountGuess, secret: cleaned });
       } else {
         saveLocalTotpVault([
           {

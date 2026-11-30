@@ -4,14 +4,15 @@
 
 import { AlertTriangle, ExternalLink, KeyRound, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { BrandBadge } from '../../components/BrandIcon';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { formatWarrantyTypeShort } from '../../components/TicketOrderCard';
 import { PaginationBar } from '../../components/ui/PaginationBar';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../i18n/namespaces/admin-catalog';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useDeleteAdminProductMutation, useUpdateAdminProductMutation } from '../../queries/admin.queries';
 import { AdminCardLookupModal } from './AdminCardLookupModal';
 import type { AdminProductRow } from './admin.types';
 
@@ -26,7 +27,6 @@ interface AdminProductsTabProps {
   onCreateProduct: () => void;
   onEditProduct: (p: AdminProductRow) => void;
   onOpenCardVault: (p: { id: number; title: string; specs: Array<{ id: string; name: string }> }) => void;
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -42,13 +42,16 @@ export function AdminProductsTab({
   onCreateProduct,
   onEditProduct,
   onOpenCardVault,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: AdminProductsTabProps) {
   const act = useAdminCatalogI18n();
+  const aa = useAdminAgentsI18n();
   const rf = useRiskControlI18n();
+  const updateProductMutation = useUpdateAdminProductMutation();
+  const deleteProductMutation = useDeleteAdminProductMutation();
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [busyProductId, setBusyProductId] = useState<number | null>(null);
   const filterKey = `${prodSearch}|${prodCatFilter}`;
   const [pageState, setPageState] = useState({ key: filterKey, page: 1 });
   const PAGE_SIZE = 12;
@@ -244,13 +247,24 @@ export function AdminProductsTab({
                   <td className="py-3.5 pr-4 whitespace-nowrap">
                     <button
                       type="button"
+                      disabled={busyProductId === p.id}
                       onClick={async () => {
-                        await adminApi.updateProduct(p.id, { is_featured: p.is_featured ? 0 : 1 });
-                        await onReload();
-                        onStorefrontUpdated();
-                        showToast(act.prodFeaturedSyncedToast);
+                        if (busyProductId !== null) return;
+                        setBusyProductId(p.id);
+                        try {
+                          await updateProductMutation.mutateAsync({
+                            id: p.id,
+                            payload: { is_featured: p.is_featured ? 0 : 1 },
+                          });
+                          onStorefrontUpdated();
+                          showToast(act.prodFeaturedSyncedToast);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setBusyProductId(null);
+                        }
                       }}
-                      className="px-2.5 py-1 rounded-full mr-1.5 cursor-pointer font-medium"
+                      className="px-2.5 py-1 rounded-full mr-1.5 cursor-pointer font-medium disabled:opacity-50"
                       style={{
                         backgroundColor: p.is_featured ? 'var(--accent-soft)' : 'var(--bg-subtle)',
                         color: p.is_featured ? 'var(--accent)' : 'var(--ink-muted)',
@@ -260,13 +274,24 @@ export function AdminProductsTab({
                     </button>
                     <button
                       type="button"
+                      disabled={busyProductId === p.id}
                       onClick={async () => {
-                        await adminApi.updateProduct(p.id, { is_active: p.is_active ? 0 : 1 });
-                        await onReload();
-                        onStorefrontUpdated();
-                        showToast(act.prodActiveSyncedToast);
+                        if (busyProductId !== null) return;
+                        setBusyProductId(p.id);
+                        try {
+                          await updateProductMutation.mutateAsync({
+                            id: p.id,
+                            payload: { is_active: p.is_active ? 0 : 1 },
+                          });
+                          onStorefrontUpdated();
+                          showToast(act.prodActiveSyncedToast);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setBusyProductId(null);
+                        }
                       }}
-                      className="px-2.5 py-1 rounded-full cursor-pointer font-medium"
+                      className="px-2.5 py-1 rounded-full cursor-pointer font-medium disabled:opacity-50"
                       style={{
                         backgroundColor: p.is_active ? 'var(--success-soft)' : 'var(--danger-soft)',
                         color: p.is_active ? 'var(--success)' : 'var(--danger)',
@@ -302,12 +327,15 @@ export function AdminProductsTab({
                         className="p-1.5 rounded-lg border inline-flex items-center justify-center"
                         style={{ borderColor: 'var(--border-color)', color: 'var(--ink-secondary)' }}
                         title={act.prodPreviewLinkTitle}
+                        aria-label={act.prodPreviewLinkTitle}
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                       <button
                         type="button"
+                        disabled={busyProductId === p.id}
                         onClick={async () => {
+                          if (busyProductId !== null) return;
                           const ok = await openConfirm({
                             title: act.prodDeleteTitle,
                             description: fmt(act.prodDeleteDesc, { title: p.title }),
@@ -315,14 +343,21 @@ export function AdminProductsTab({
                             tone: 'danger',
                           });
                           if (!ok) return;
-                          await adminApi.deleteProduct(p.id);
-                          await onReload();
-                          onStorefrontUpdated();
-                          showToast(act.prodDeletedToast);
+                          setBusyProductId(p.id);
+                          try {
+                            await deleteProductMutation.mutateAsync(p.id);
+                            onStorefrontUpdated();
+                            showToast(act.prodDeletedToast);
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                          } finally {
+                            setBusyProductId(null);
+                          }
                         }}
-                        className="p-1.5 rounded-lg cursor-pointer"
+                        className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                         style={{ color: 'var(--danger)' }}
                         title={act.prodDeleteTitleAttr}
+                        aria-label={act.prodDeleteTitleAttr}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

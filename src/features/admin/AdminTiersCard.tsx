@@ -4,11 +4,15 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { AlertTriangle, Check, Loader2, Save, ShieldCheck, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import {
+  useDeleteAdminAgentTierMutation,
+  usePreviewAdminAgentTierLossMutation,
+  useUpdateAdminAgentTierMutation,
+} from '../../queries/admin.queries';
 import { AdminTierCapabilitiesInline, type TierCapabilityDraft } from './AdminTierCapabilitiesBar';
 import {
   AdminTierCreateForm,
@@ -23,7 +27,6 @@ interface AdminTiersCardProps {
   products: AdminProductRow[];
   globalOwnPayEnabled?: boolean;
   globalPrivateEnabled?: boolean;
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -62,14 +65,21 @@ export function AdminTiersCard({
   products,
   globalOwnPayEnabled = true,
   globalPrivateEnabled = true,
-  onReload,
   showToast,
 }: AdminTiersCardProps) {
   const aa = useAdminAgentsI18n();
+  const previewLossMutation = usePreviewAdminAgentTierLossMutation();
+  const updateTierMutation = useUpdateAdminAgentTierMutation();
+  const deleteTierMutation = useDeleteAdminAgentTierMutation();
   const [tierDrafts, setTierDrafts] = useState<Record<number, TierDraft>>({});
+  const [numericInputs, setNumericInputs] = useState<
+    Record<number, { min_recharge?: string; discount_rate?: string }>
+  >({});
   const [savingTierId, setSavingTierId] = useState<number | null>(null);
+  const [deletingTierId, setDeletingTierId] = useState<number | null>(null);
   const [savedTierIds, setSavedTierIds] = useState<Record<number, boolean>>({});
   const [savingBatchTiers, setSavingBatchTiers] = useState(false);
+  const savedTimersRef = useRef<Record<number, number>>({});
   const [newTier, setNewTier] = useState<NewTierDraft>({
     code: '',
     name: '',
@@ -83,12 +93,26 @@ export function AdminTiersCard({
   });
 
   useEffect(() => {
+    return () => {
+      for (const timerId of Object.values(savedTimersRef.current)) {
+        window.clearTimeout(timerId);
+      }
+      savedTimersRef.current = {};
+    };
+  }, []);
+
+  useEffect(() => {
     setTierDrafts(Object.fromEntries(agentTiers.map((t) => [t.id, tierToDraft(t)])));
+    setNumericInputs({});
   }, [agentTiers]);
 
   const markTierSaved = (id: number) => {
     setSavedTierIds((p) => ({ ...p, [id]: true }));
-    setTimeout(() => setSavedTierIds((p) => ({ ...p, [id]: false })), 1800);
+    if (savedTimersRef.current[id]) window.clearTimeout(savedTimersRef.current[id]);
+    savedTimersRef.current[id] = window.setTimeout(() => {
+      setSavedTierIds((p) => ({ ...p, [id]: false }));
+      delete savedTimersRef.current[id];
+    }, 1800);
   };
 
   const patchDraft = (t: AdminAgentTierRow, patch: Partial<TierDraft>) => {
@@ -96,7 +120,7 @@ export function AdminTiersCard({
   };
 
   const reviewTierLoss = async (id: number, draft: TierDraft) => {
-    const risk = await adminApi.previewAgentTierLoss(id, draft.discount_rate);
+    const risk = await previewLossMutation.mutateAsync({ id, discountRate: draft.discount_rate });
     if (!risk.loss_confirmation) return { accepted: true };
     const top = risk.loss_items[0];
     const safe = discountDisplay(risk.safe_min_discount);
@@ -185,15 +209,17 @@ export function AdminTiersCard({
                     reviewed.push({ id: t.id, draft, lossConfirmation: review.loss_confirmation });
                   }
                   for (const { id, draft, lossConfirmation } of reviewed) {
-                    await adminApi.updateAgentTier(id, {
-                      ...draft,
-                      commission_rate: 0,
-                      sub_override_rate: 0,
-                      loss_confirmation: lossConfirmation,
+                    await updateTierMutation.mutateAsync({
+                      id,
+                      payload: {
+                        ...draft,
+                        commission_rate: 0,
+                        sub_override_rate: 0,
+                        loss_confirmation: lossConfirmation,
+                      },
                     });
                     markTierSaved(id);
                   }
-                  await onReload();
                   showToast(fmt(aa.tierBatchSavedToast, { count: dirtyTiers.length }));
                 } catch (err) {
                   showToast(err instanceof Error ? err.message : aa.tierBatchSaveFailErr);
@@ -265,8 +291,30 @@ export function AdminTiersCard({
 
                 <input
                   type="number"
-                  value={td.min_recharge}
-                  onChange={(e) => patchDraft(t, { min_recharge: Number(e.target.value) })}
+                  value={numericInputs[t.id]?.min_recharge ?? String(td.min_recharge)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNumericInputs((prev) => ({
+                      ...prev,
+                      [t.id]: { ...prev[t.id], min_recharge: val },
+                    }));
+                    const parsed = Number(val);
+                    if (val.trim() !== '' && Number.isFinite(parsed)) {
+                      patchDraft(t, { min_recharge: parsed });
+                    }
+                  }}
+                  onBlur={() => {
+                    const raw = numericInputs[t.id]?.min_recharge;
+                    if (raw === undefined) return;
+                    const parsed = Number(raw);
+                    const normalized =
+                      raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 0 ? parsed : t.min_recharge;
+                    patchDraft(t, { min_recharge: normalized });
+                    setNumericInputs((prev) => ({
+                      ...prev,
+                      [t.id]: { ...prev[t.id], min_recharge: String(normalized) },
+                    }));
+                  }}
                   className="acct-input py-1 px-2.5 w-full max-w-[130px] font-mono-num text-xs"
                   aria-label={aa.tierColFee}
                 />
@@ -277,8 +325,32 @@ export function AdminTiersCard({
                     step="0.01"
                     min="0.1"
                     max="1"
-                    value={td.discount_rate}
-                    onChange={(e) => patchDraft(t, { discount_rate: Number(e.target.value) })}
+                    value={numericInputs[t.id]?.discount_rate ?? String(td.discount_rate)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNumericInputs((prev) => ({
+                        ...prev,
+                        [t.id]: { ...prev[t.id], discount_rate: val },
+                      }));
+                      const parsed = Number(val);
+                      if (val.trim() !== '' && Number.isFinite(parsed)) {
+                        patchDraft(t, { discount_rate: parsed });
+                      }
+                    }}
+                    onBlur={() => {
+                      const raw = numericInputs[t.id]?.discount_rate;
+                      if (raw === undefined) return;
+                      const parsed = Number(raw);
+                      const normalized =
+                        raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 1
+                          ? parsed
+                          : t.discount_rate;
+                      patchDraft(t, { discount_rate: normalized });
+                      setNumericInputs((prev) => ({
+                        ...prev,
+                        [t.id]: { ...prev[t.id], discount_rate: String(normalized) },
+                      }));
+                    }}
                     className="acct-input py-1 px-2.5 w-24 font-mono-num text-xs"
                     aria-label={aa.tierColDiscount}
                     style={{
@@ -313,13 +385,15 @@ export function AdminTiersCard({
                       try {
                         const review = await reviewTierLoss(t.id, td);
                         if (!review.accepted) return;
-                        await adminApi.updateAgentTier(t.id, {
-                          ...td,
-                          commission_rate: 0,
-                          sub_override_rate: 0,
-                          loss_confirmation: review.loss_confirmation,
+                        await updateTierMutation.mutateAsync({
+                          id: t.id,
+                          payload: {
+                            ...td,
+                            commission_rate: 0,
+                            sub_override_rate: 0,
+                            loss_confirmation: review.loss_confirmation,
+                          },
                         });
-                        await onReload();
                         markTierSaved(t.id);
                         showToast(fmt(aa.tierRowSavedToast, { name: td.name }));
                       } catch (err) {
@@ -356,7 +430,10 @@ export function AdminTiersCard({
                   </button>
                   <button
                     type="button"
+                    disabled={deletingTierId === t.id}
+                    aria-label={aa.tierDeleteTitle}
                     onClick={async () => {
+                      if (deletingTierId !== null) return;
                       const ok = await openConfirm({
                         title: aa.tierDeleteTitle,
                         description: fmt(aa.tierDeleteDesc, { name: t.name }),
@@ -364,11 +441,17 @@ export function AdminTiersCard({
                         tone: 'danger',
                       });
                       if (!ok) return;
-                      await adminApi.deleteAgentTier(t.id);
-                      await onReload();
-                      showToast(aa.tierDeletedToast);
+                      setDeletingTierId(t.id);
+                      try {
+                        await deleteTierMutation.mutateAsync(t.id);
+                        showToast(aa.tierDeletedToast);
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                      } finally {
+                        setDeletingTierId(null);
+                      }
                     }}
-                    className="p-1.5 rounded-lg cursor-pointer"
+                    className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                     style={{ color: 'var(--danger)' }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -435,12 +518,7 @@ export function AdminTiersCard({
         </div>
       )}
 
-      <AdminTierCreateForm
-        newTier={newTier}
-        setNewTier={setNewTier}
-        onReload={onReload}
-        showToast={showToast}
-      />
+      <AdminTierCreateForm newTier={newTier} setNewTier={setNewTier} showToast={showToast} />
     </div>
   );
 }

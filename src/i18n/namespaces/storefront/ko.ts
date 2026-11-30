@@ -171,4 +171,6 @@ export const storefrontKo: StorefrontDict = {
   guestLoginRequiredToast: '로그인 후 주문해 주세요',
   couponAppliedToast: '쿠폰 "{name}" 적용 완료 (-¥{amount})',
   restockDoneToast: '{email} 재입고 알림이 등록되었습니다',
+  restockEmailInvalid: '올바른 이메일 주소를 입력해 주세요.',
+  copyFailToast: '복사에 실패했습니다. 수동으로 복사해 주세요',
 };

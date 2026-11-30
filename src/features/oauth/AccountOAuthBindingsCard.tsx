@@ -1,12 +1,13 @@
 import type { OAuthProvider } from '@shared/contracts/oauth.contract';
 import { Link2, Loader2, Unlink } from 'lucide-react';
 import { useState } from 'react';
-import { oauthApi } from '../../api/oauth.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
+import { isSafeNavigateUrl } from '../../lib/uiHelpers';
 import {
   useMyOAuthBindingsQuery,
   usePublicOAuthProvidersQuery,
+  useStartOAuthMutation,
   useUnbindOAuthMutation,
 } from '../../queries/oauth.queries';
 
@@ -19,6 +20,7 @@ export function AccountOAuthBindingsCard({ onToast, onError }: AccountOAuthBindi
   const oa = useOAuthI18n();
   const providersQuery = usePublicOAuthProvidersQuery(true);
   const bindingsQuery = useMyOAuthBindingsQuery(true);
+  const startOAuthMutation = useStartOAuthMutation();
   const unbindMutation = useUnbindOAuthMutation();
   const [bindingProvider, setBindingProvider] = useState<OAuthProvider | null>(null);
 
@@ -44,11 +46,14 @@ export function AccountOAuthBindingsCard({ onToast, onError }: AccountOAuthBindi
     setBindingProvider(provider);
     onError('');
     try {
-      const res = await oauthApi.startAuthorize({
+      const res = await startOAuthMutation.mutateAsync({
         provider,
         mode: 'bind',
         redirect_path: '/account/security',
       });
+      if (!isSafeNavigateUrl(res.authorize_url)) {
+        throw new Error(oa.startFailed);
+      }
       window.location.href = res.authorize_url;
     } catch (err) {
       onError(err instanceof Error ? err.message : oa.startFailed);

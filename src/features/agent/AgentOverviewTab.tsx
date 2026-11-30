@@ -4,18 +4,23 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { ArrowUpRight } from 'lucide-react';
-import { type AgentMeResponse, agentApi } from '../../api/agent.api';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
+import { useState } from 'react';
+import type { AgentMeResponse } from '../../api/agent.api';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { orderMailStatusText, useMailI18n } from '../../i18n/namespaces/mail';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useResendAgentOrderEmailMutation,
+  useRetryAgentOrderFundingMutation,
+} from '../../queries/agent-ops.queries';
 import type { AgentInfo, AgentTierInfo } from '../../types';
 import { AgentWithdrawalSection } from './AgentWithdrawalSection';
 
 interface AgentOverviewTabProps {
   agent: AgentInfo;
   balance: number;
+  receivableAmount?: number;
   totalRecharged: number;
   nextTier: AgentTierInfo | null;
   directSubCount: number;
@@ -26,7 +31,6 @@ interface AgentOverviewTabProps {
   withdrawalFeePct?: number;
   recharging: boolean;
   onJoinOrUpgrade: (tier: AgentTierInfo) => void;
-  onRefresh: () => Promise<void>;
   onRefreshUser: () => void;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
@@ -35,6 +39,7 @@ interface AgentOverviewTabProps {
 export function AgentOverviewTab({
   agent,
   balance,
+  receivableAmount = 0,
   totalRecharged,
   nextTier,
   directSubCount,
@@ -45,7 +50,6 @@ export function AgentOverviewTab({
   withdrawalFeePct = 0,
   recharging,
   onJoinOrUpgrade,
-  onRefresh,
   onRefreshUser,
   onToast,
   onError,
@@ -53,6 +57,10 @@ export function AgentOverviewTab({
   const ag = useAgentI18n();
   const mt = useMailI18n();
   const ss = useSaasI18n();
+  const retryFundingMutation = useRetryAgentOrderFundingMutation();
+  const resendEmailMutation = useResendAgentOrderEmailMutation();
+  const [busyOrderNo, setBusyOrderNo] = useState<string | null>(null);
+  const maxWithdrawable = Math.max(0, Number((balance - receivableAmount).toFixed(2)));
 
   return (
     <div className="space-y-6">
@@ -67,6 +75,14 @@ export function AgentOverviewTab({
           <div className="text-[11px] mt-1" style={{ color: 'var(--ink-muted)' }}>
             {ag.ovWalletBalanceHint}
           </div>
+          {receivableAmount > 0 && (
+            <div className="text-[11px] font-medium mt-1" style={{ color: 'var(--warning)' }}>
+              {fmt(ag.ovWalletReceivableBadge, {
+                amount: receivableAmount.toFixed(2),
+                net: maxWithdrawable.toFixed(2),
+              })}
+            </div>
+          )}
         </div>
         <div className="paper-card rounded-2xl p-5">
           <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
@@ -142,9 +158,9 @@ export function AgentOverviewTab({
 
       <AgentWithdrawalSection
         balance={balance}
+        receivableAmount={receivableAmount}
         withdrawalFeePct={withdrawalFeePct}
         withdrawals={withdrawals}
-        onRefresh={onRefresh}
         onRefreshUser={onRefreshUser}
         onToast={onToast}
         onError={onError}
@@ -209,17 +225,21 @@ export function AgentOverviewTab({
                     {o.status === 'awaiting_agent_funding' && (
                       <button
                         type="button"
+                        disabled={busyOrderNo === o.order_no}
                         onClick={async () => {
+                          if (busyOrderNo) return;
+                          setBusyOrderNo(o.order_no);
                           try {
-                            await tenantAgentApi.retryOrderFunding(o.order_no);
+                            await retryFundingMutation.mutateAsync(o.order_no);
                             onToast(ss.payRetryFundingToast);
-                            await onRefresh();
                             onRefreshUser();
                           } catch (err) {
                             onError(err instanceof Error ? err.message : ag.ovResendMailErr);
+                          } finally {
+                            setBusyOrderNo(null);
                           }
                         }}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                         style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
                       >
                         {ss.payRetryFundingBtn}
@@ -230,16 +250,20 @@ export function AgentOverviewTab({
                         <div className="text-[11px]">{orderMailStatusText(mt, o.mail_status)}</div>
                         <button
                           type="button"
+                          disabled={busyOrderNo === o.order_no}
                           onClick={async () => {
+                            if (busyOrderNo) return;
+                            setBusyOrderNo(o.order_no);
                             try {
-                              const res = await agentApi.resendOrderEmail(o.order_no);
+                              const res = await resendEmailMutation.mutateAsync(o.order_no);
                               onToast(orderMailStatusText(mt, res.mail_status));
-                              await onRefresh();
                             } catch (err) {
                               onError(err instanceof Error ? err.message : ag.ovResendMailErr);
+                            } finally {
+                              setBusyOrderNo(null);
                             }
                           }}
-                          className="px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer"
+                          className="px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer disabled:opacity-50"
                           style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-secondary)' }}
                         >
                           {ag.ovResendMailBtn}

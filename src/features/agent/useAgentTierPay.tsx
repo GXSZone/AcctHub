@@ -4,11 +4,11 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { useEffect, useState } from 'react';
-import { agentApi } from '../../api/agent.api';
 import { AsyncCashierModal } from '../../components/AsyncCashierModal';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { toast } from '../../lib/toast';
+import { useAgentRechargeMutation, useCheckAgentSlugMutation } from '../../queries/agent.queries';
 import type { AgentInfo, AgentTierInfo, PaymentIntentInfo, PaymentMethod, UserProfile } from '../../types';
 import { AgentTierPayModal, type TierPayConfirmPayload } from './AgentTierPayModal';
 
@@ -41,7 +41,9 @@ export function useAgentTierPay(opts: {
     showToast,
   } = opts;
   const ag = useAgentI18n();
-  const [recharging, setRecharging] = useState(false);
+  const rechargeMutation = useAgentRechargeMutation();
+  const checkSlugMutation = useCheckAgentSlugMutation();
+  const recharging = rechargeMutation.isPending;
   const [payModalTier, setPayModalTier] = useState<AgentTierInfo | null>(null);
   const [pendingAfterAuthTier, setPendingAfterAuthTier] = useState<AgentTierInfo | null>(null);
   const [activeIntent, setActiveIntent] = useState<{
@@ -69,11 +71,10 @@ export function useAgentTierPay(opts: {
 
   const handleConfirmTierPay = async (payload: TierPayConfirmPayload) => {
     const tier = payModalTier;
-    if (!tier || !user) return;
-    setRecharging(true);
+    if (!tier || !user || recharging) return;
     toast.clearErrors();
     try {
-      const res = await agentApi.recharge({
+      const res = await rechargeMutation.mutateAsync({
         target_tier_id: tier.id,
         payment_method: payload.paymentMethod,
         desired_slug: payload.desiredSlug,
@@ -95,12 +96,9 @@ export function useAgentTierPay(opts: {
               ...discountDisplay(unlockedRate),
             })
       );
-      await onRefetchMe();
       onRefreshUser();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : ag.tierActionFailErr);
-    } finally {
-      setRecharging(false);
     }
   };
 
@@ -117,6 +115,7 @@ export function useAgentTierPay(opts: {
         neutralBaseDomain={neutralBaseDomain}
         paymentMethods={paymentMethods}
         submitting={recharging}
+        onCheckSlug={(slug) => checkSlugMutation.mutateAsync(slug)}
         onClose={() => setPayModalTier(null)}
         onConfirmPay={(payload) => void handleConfirmTierPay(payload)}
       />

@@ -4,10 +4,16 @@
 
 import { Gift, Loader2, Plus, Ticket, Trash2 } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
-import { type AgentCouponItem, tenantAgentApi } from '../../api/tenant-agent.api';
+import { useEffect, useRef, useState } from 'react';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useAgentCouponsQuery,
+  useCreateAgentCouponMutation,
+  useDeleteAgentCouponMutation,
+  useToggleAgentCouponMutation,
+} from '../../queries/agent-ops.queries';
 import { AgentAffiliateConfigCard } from './AgentAffiliateConfigCard';
 
 type AgentMarketingSubTab = 'coupons' | 'affiliate';
@@ -23,9 +29,14 @@ export function AgentMarketingHelpTab({
 }) {
   const ag = useAgentI18n();
   const ss = useSaasI18n();
+  const aa = useAdminAgentsI18n();
   const [subTab, setSubTab] = useState<AgentMarketingSubTab>('coupons');
-  const [coupons, setCoupons] = useState<AgentCouponItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const couponsQuery = useAgentCouponsQuery(true);
+  const createCouponMutation = useCreateAgentCouponMutation();
+  const toggleCouponMutation = useToggleAgentCouponMutation();
+  const deleteCouponMutation = useDeleteAgentCouponMutation();
+  const coupons = couponsQuery.data?.items ?? [];
+  const loading = couponsQuery.isPending;
 
   const [cpnCode, setCpnCode] = useState('');
   const [cpnName, setCpnName] = useState('');
@@ -33,43 +44,41 @@ export function AgentMarketingHelpTab({
   const [cpnValue, setCpnValue] = useState('5');
   const [cpnMin, setCpnMin] = useState('20');
   const [cpnMax, setCpnMax] = useState('100');
-  const [creatingCpn, setCreatingCpn] = useState(false);
-
-  const loadCoupons = useCallback(async () => {
-    try {
-      const cRes = await tenantAgentApi.listCoupons();
-      setCoupons(cRes.items || []);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
-  }, [onError]);
+  const [busyCouponId, setBusyCouponId] = useState<number | null>(null);
+  const creatingCpn = createCouponMutation.isPending;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   useEffect(() => {
-    void loadCoupons();
-  }, [loadCoupons]);
+    if (!couponsQuery.error) return;
+    onErrorRef.current(
+      couponsQuery.error instanceof Error ? couponsQuery.error.message : aa.domActionFailErr
+    );
+  }, [aa.domActionFailErr, couponsQuery.error]);
 
   const handleCreateCoupon = async () => {
-    if (!cpnCode.trim()) return;
-    setCreatingCpn(true);
+    if (!cpnCode.trim() || creatingCpn) return;
+    const valNum = Number(cpnValue);
+    const minNum = Number(cpnMin || 0);
+    const maxNum = Number(cpnMax || 0);
+    if (!Number.isFinite(valNum) || valNum <= 0) {
+      onError(aa.domActionFailErr);
+      return;
+    }
     try {
-      await tenantAgentApi.createCoupon({
+      await createCouponMutation.mutateAsync({
         code: cpnCode.trim().toUpperCase(),
         name: cpnName.trim() || cpnCode.trim().toUpperCase(),
         discount_type: cpnType,
-        discount_value: Number(cpnValue || 0),
-        min_order_amount: Number(cpnMin || 0),
-        max_uses: Number(cpnMax || 0),
+        discount_value: valNum,
+        min_order_amount: Number.isFinite(minNum) && minNum >= 0 ? minNum : 0,
+        max_uses: Number.isFinite(maxNum) && maxNum >= 0 ? maxNum : 0,
       });
       setCpnCode('');
       setCpnName('');
-      await loadCoupons();
       onToast(ss.cpnCreatedToast);
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setCreatingCpn(false);
+      onError(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -224,12 +233,23 @@ export function AgentMarketingHelpTab({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={busyCouponId === c.id}
                       onClick={async () => {
-                        await tenantAgentApi.toggleCoupon(c.id, !c.is_active);
-                        await loadCoupons();
-                        onToast(ss.cpnToggledToast);
+                        if (busyCouponId !== null) return;
+                        setBusyCouponId(c.id);
+                        try {
+                          await toggleCouponMutation.mutateAsync({
+                            id: c.id,
+                            isActive: !c.is_active,
+                          });
+                          onToast(ss.cpnToggledToast);
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setBusyCouponId(null);
+                        }
                       }}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer disabled:opacity-50"
                       style={{
                         backgroundColor: c.is_active ? 'var(--success-soft)' : 'var(--bg-subtle)',
                         color: c.is_active ? 'var(--success)' : 'var(--ink-muted)',
@@ -239,11 +259,19 @@ export function AgentMarketingHelpTab({
                     </button>
                     <button
                       type="button"
+                      disabled={busyCouponId === c.id}
                       onClick={async () => {
-                        await tenantAgentApi.deleteCoupon(c.id);
-                        await loadCoupons();
+                        if (busyCouponId !== null) return;
+                        setBusyCouponId(c.id);
+                        try {
+                          await deleteCouponMutation.mutateAsync(c.id);
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setBusyCouponId(null);
+                        }
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer disabled:opacity-50"
                       style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                     >
                       <Trash2 className="w-3 h-3" />

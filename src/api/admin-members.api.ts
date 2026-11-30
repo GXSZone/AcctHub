@@ -2,6 +2,7 @@
  * 运营总控后台：会员管理与全店非商品资金流水薄 API 客户端
  */
 
+import type { UserAccountStatus } from '@shared/index';
 import type {
   AdminCashflowsResponse,
   AdminMembersResponse,
@@ -16,7 +17,7 @@ export const adminMembersApi = {
   listMembers: (params?: {
     q?: string;
     role?: 'all' | 'user' | 'agent' | 'admin';
-    status?: 'all' | 'active' | 'frozen' | 'blacklisted';
+    status?: 'all' | UserAccountStatus;
     page?: number;
     page_size?: number;
   }) => {
@@ -51,10 +52,7 @@ export const adminMembersApi = {
       { admin: true }
     ),
 
-  updateMemberStatus: (
-    userId: number,
-    payload: { status: 'active' | 'frozen' | 'blacklisted'; reason?: string }
-  ) =>
+  updateMemberStatus: (userId: number, payload: { status: UserAccountStatus; reason?: string }) =>
     apiRequest<{ ok: boolean; status: string }>(
       `/api/admin/members/${userId}/status`,
       { method: 'PUT', body: JSON.stringify(payload) },

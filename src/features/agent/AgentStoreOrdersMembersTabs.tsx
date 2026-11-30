@@ -2,12 +2,11 @@
  * 代理分站独立订单检索 & 本店注册会员列表面板
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { Loader2, Search, Users } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useAgentStoreMembersQuery, useAgentStoreOrdersQuery } from '../../queries/agent-ops.queries';
 
 export function AgentStoreOrdersTab() {
   const rf = useRiskControlI18n();
@@ -15,10 +14,7 @@ export function AgentStoreOrdersTab() {
   const [appliedQ, setAppliedQ] = useState('');
   const [status, setStatus] = useState('all');
 
-  const ordersQuery = useQuery({
-    queryKey: ['agent', 'store-orders', appliedQ, status],
-    queryFn: () => tenantAgentApi.listStoreOrders({ q: appliedQ || undefined, status }),
-  });
+  const ordersQuery = useAgentStoreOrdersQuery({ q: appliedQ || undefined, status });
 
   const items = ordersQuery.data?.items ?? [];
 
@@ -70,12 +66,12 @@ export function AgentStoreOrdersTab() {
                 className="border-b"
                 style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}
               >
-                <th className="py-2 pr-4">Order</th>
-                <th className="py-2 pr-4">Product</th>
-                <th className="py-2 pr-4">Email</th>
-                <th className="py-2 pr-4">Amount</th>
-                <th className="py-2 pr-4">Status</th>
-                <th className="py-2 text-right">Time</th>
+                <th className="py-2 pr-4">{rf.agentOrderColNo}</th>
+                <th className="py-2 pr-4">{rf.agentOrderColProduct}</th>
+                <th className="py-2 pr-4">{rf.agentOrderColEmail}</th>
+                <th className="py-2 pr-4">{rf.agentOrderColAmount}</th>
+                <th className="py-2 pr-4">{rf.agentOrderColStatus}</th>
+                <th className="py-2 text-right">{rf.agentOrderColTime}</th>
               </tr>
             </thead>
             <tbody>
@@ -138,10 +134,7 @@ export function AgentStoreMembersTab() {
   const [searchInput, setSearchInput] = useState('');
   const [appliedQ, setAppliedQ] = useState('');
 
-  const membersQuery = useQuery({
-    queryKey: ['agent', 'store-members', appliedQ],
-    queryFn: () => tenantAgentApi.listStoreMembers({ q: appliedQ || undefined }),
-  });
+  const membersQuery = useAgentStoreMembersQuery({ q: appliedQ || undefined });
 
   const items = membersQuery.data?.items ?? [];
 
@@ -158,7 +151,7 @@ export function AgentStoreMembersTab() {
           type="text"
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
-          placeholder="Email / Display Name..."
+          placeholder={rf.agentMemberSearchPh}
           className="acct-input flex-1 min-w-[200px]"
         />
         <button
@@ -188,10 +181,10 @@ export function AgentStoreMembersTab() {
                 className="border-b"
                 style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}
               >
-                <th className="py-2 pr-4">ID / Member</th>
-                <th className="py-2 pr-4">Email</th>
+                <th className="py-2 pr-4">{rf.agentMemberColId}</th>
+                <th className="py-2 pr-4">{rf.agentMemberColEmail}</th>
                 <th className="py-2 pr-4">{rf.agentMemberColOrders}</th>
-                <th className="py-2 text-right">Joined</th>
+                <th className="py-2 text-right">{rf.agentMemberColJoined}</th>
               </tr>
             </thead>
             <tbody>

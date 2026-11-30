@@ -4,10 +4,11 @@
 
 import { Clock, Eye, RotateCcw, Save, Trash2 } from 'lucide-react';
 import type React from 'react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { RichTextEditor } from '../../components/editor/RichTextEditor';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
 
 interface DownlinePopupHistoryItem {
@@ -40,6 +41,9 @@ export function NoticeDownlinesPopupCard({
   showToast,
 }: NoticeDownlinesPopupCardProps) {
   const an = useAdminNoticeI18n();
+  const aa = useAdminAgentsI18n();
+  const [saving, setSaving] = useState(false);
+  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
 
   const historyItems = useMemo<DownlinePopupHistoryItem[]>(() => {
     const raw = settingsDraft.downline_popup_history;
@@ -86,12 +90,19 @@ export function NoticeDownlinesPopupCard({
           </button>
           <button
             type="button"
+            disabled={saving}
             onClick={async () => {
-              const next = { ...settingsDraft, downline_popup_version: String(Date.now()) };
-              setSettingsDraft(next);
-              await onSaveSettings(next, an.downlinePopupSavedToast);
+              if (saving) return;
+              setSaving(true);
+              try {
+                const next = { ...settingsDraft, downline_popup_version: String(Date.now()) };
+                setSettingsDraft(next);
+                await onSaveSettings(next, an.downlinePopupSavedToast);
+              } finally {
+                setSaving(false);
+              }
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             <Save className="w-3.5 h-3.5" />
@@ -236,7 +247,9 @@ export function NoticeDownlinesPopupCard({
                     </button>
                     <button
                       type="button"
+                      disabled={deletingHistoryId === item.id}
                       onClick={async () => {
+                        if (deletingHistoryId !== null) return;
                         const ok = await openConfirm({
                           title: an.downlineHistoryDeleteTitle,
                           description: fmt(an.downlineHistoryDeleteDesc, { title: titleText }),
@@ -244,10 +257,17 @@ export function NoticeDownlinesPopupCard({
                           tone: 'danger',
                         });
                         if (!ok) return;
-                        await onDeletePopupHistory(item.id);
-                        showToast(an.downlineHistoryDeletedToast);
+                        setDeletingHistoryId(item.id);
+                        try {
+                          await onDeletePopupHistory(item.id);
+                          showToast(an.downlineHistoryDeletedToast);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setDeletingHistoryId(null);
+                        }
                       }}
-                      className="p-1.5 rounded-lg border cursor-pointer"
+                      className="p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
                       style={{ borderColor: 'var(--border-color)', color: 'var(--danger)' }}
                       aria-label={an.downlineHistoryDeleteBtn}
                       title={an.downlineHistoryDeleteBtn}

@@ -121,9 +121,11 @@ export async function apiDownloadBlob(path: string, _opts?: { admin?: boolean })
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(path, { headers });
   if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
     throw new ApiRequestError(
-      translateApiErrorMessage(undefined, undefined, currentLocale, res.status),
-      res.status
+      translateApiErrorMessage(errData.error, errData.code, currentLocale, res.status),
+      res.status,
+      errData.code
     );
   }
   return res.blob();

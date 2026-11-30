@@ -4,10 +4,11 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { Check, Loader2, Users } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { type AgentMeResponse, agentApi } from '../../api/agent.api';
+import { useEffect, useRef, useState } from 'react';
+import type { AgentMeResponse } from '../../api/agent.api';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
+import { useUpdateAgentDirectDownlineMutation } from '../../queries/agent-ops.queries';
 import type { AgentTierInfo } from '../../types';
 
 interface AgentDownlinesTabProps {
@@ -15,7 +16,6 @@ interface AgentDownlinesTabProps {
   myDownlineTiers: AgentTierInfo[];
   directSubCount: number;
   totalDownlineCount: number;
-  onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -25,14 +25,24 @@ export function AgentDownlinesTab({
   myDownlineTiers,
   directSubCount,
   totalDownlineCount,
-  onRefresh,
   onToast,
   onError,
 }: AgentDownlinesTabProps) {
   const ag = useAgentI18n();
+  const updateDownlineMutation = useUpdateAgentDirectDownlineMutation();
   const [downlineTierDrafts, setDownlineTierDrafts] = useState<Record<number, number>>({});
   const [savingDownlineId, setSavingDownlineId] = useState<number | null>(null);
   const [savedDownlineIds, setSavedDownlineIds] = useState<Record<number, boolean>>({});
+  const savedTimersRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(savedTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      savedTimersRef.current = {};
+    };
+  }, []);
 
   useEffect(() => {
     const map: Record<number, number> = {};
@@ -44,7 +54,13 @@ export function AgentDownlinesTab({
 
   const markSaved = (id: number) => {
     setSavedDownlineIds((p) => ({ ...p, [id]: true }));
-    setTimeout(() => setSavedDownlineIds((p) => ({ ...p, [id]: false })), 1800);
+    if (savedTimersRef.current[id] !== undefined) {
+      window.clearTimeout(savedTimersRef.current[id]);
+    }
+    savedTimersRef.current[id] = window.setTimeout(() => {
+      setSavedDownlineIds((p) => ({ ...p, [id]: false }));
+      delete savedTimersRef.current[id];
+    }, 1800);
   };
 
   return (
@@ -174,8 +190,10 @@ export function AgentDownlinesTab({
                           if (!isDirty) return;
                           setSavingDownlineId(sa.id);
                           try {
-                            await agentApi.updateDirectDownline(sa.id, { tier_id: draftTierId });
-                            await onRefresh();
+                            await updateDownlineMutation.mutateAsync({
+                              downlineId: sa.id,
+                              payload: { tier_id: draftTierId },
+                            });
                             markSaved(sa.id);
                             onToast(fmt(ag.dlUpdatedToast, { brand: sa.brand_name }));
                           } catch (err) {
@@ -212,14 +230,25 @@ export function AgentDownlinesTab({
                       </button>
                       <button
                         type="button"
+                        disabled={savingDownlineId === sa.id}
                         onClick={async () => {
-                          await agentApi.updateDirectDownline(sa.id, {
-                            status: sa.status === 'active' ? 'suspended' : 'active',
-                          });
-                          await onRefresh();
-                          onToast(sa.status === 'active' ? ag.dlPausedToast : ag.dlEnabledToast);
+                          if (savingDownlineId !== null) return;
+                          setSavingDownlineId(sa.id);
+                          try {
+                            await updateDownlineMutation.mutateAsync({
+                              downlineId: sa.id,
+                              payload: {
+                                status: sa.status === 'active' ? 'suspended' : 'active',
+                              },
+                            });
+                            onToast(sa.status === 'active' ? ag.dlPausedToast : ag.dlEnabledToast);
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : ag.dlUpdateErr);
+                          } finally {
+                            setSavingDownlineId(null);
+                          }
                         }}
-                        className="px-2.5 py-1 rounded-lg cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50"
                         style={{
                           backgroundColor:
                             sa.status === 'active' ? 'var(--success-soft)' : 'var(--danger-soft)',

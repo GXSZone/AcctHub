@@ -338,6 +338,10 @@ export const agentZhCN = {
   distSubTabDownlines: '我的直属下级',
   mktSubTabCoupons: '专属优惠券',
   mktSubTabAffiliate: '推广返佣设置',
+  ovWalletReceivableBadge: '待核销欠款 ¥{amount}（净可提 ¥{net}）',
+  ovWdReceivableNotice:
+    '当前存在 ¥{receivable} 历史退款分润欠款，提现时将优先从钱包自动核销，实际最大可提现 ¥{max}。',
+  ovWdOffsetSuccessToast: '已核销 ¥{offset} 欠款并提交 ¥{amount} 提现申请，当前待审核。',
 } as const;
 
 export type AgentDict = Record<keyof typeof agentZhCN, string>;

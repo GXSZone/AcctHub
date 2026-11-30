@@ -3,7 +3,7 @@
  */
 
 import { Check, Cloud, Copy, HardDrive, KeyRound, Loader2, Plus, Trash2, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useTotpI18n } from '../../i18n/namespaces/totp';
 import type { TotpVaultItem, UserProfile } from '../../types';
@@ -39,6 +39,13 @@ export function TotpVaultPanel({
   const sf = useStorefrontI18n();
   const tp = useTotpI18n();
   const [copiedVaultId, setCopiedVaultId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   return (
     <section className="lg:col-span-7 paper-card rounded-2xl p-6 space-y-4 min-h-[412px] flex flex-col">
@@ -173,9 +180,14 @@ export function TotpVaultPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      await navigator.clipboard.writeText(live.code);
-                      setCopiedVaultId(item.id);
-                      setTimeout(() => setCopiedVaultId(null), 1500);
+                      try {
+                        await navigator.clipboard.writeText(live.code);
+                        setCopiedVaultId(item.id);
+                        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                        copyTimerRef.current = window.setTimeout(() => setCopiedVaultId(null), 1500);
+                      } catch (err) {
+                        console.warn('Failed to copy vault code:', err);
+                      }
                     }}
                     className="px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer inline-flex items-center gap-1"
                     style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
@@ -193,6 +205,7 @@ export function TotpVaultPanel({
                     className="p-1.5 rounded-lg cursor-pointer"
                     style={{ color: 'var(--ink-muted)' }}
                     title={tp.deleteTooltip}
+                    aria-label={tp.deleteTooltip}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

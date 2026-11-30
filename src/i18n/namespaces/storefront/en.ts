@@ -173,4 +173,6 @@ export const storefrontEn: StorefrontDict = {
   guestLoginRequiredToast: 'Please sign in before placing an order on this site',
   couponAppliedToast: 'Coupon "{name}" applied (-¥{amount})',
   restockDoneToast: 'Restock alert registered for {email}',
+  restockEmailInvalid: 'Please enter a valid email address.',
+  copyFailToast: 'Copy failed, please copy manually',
 };

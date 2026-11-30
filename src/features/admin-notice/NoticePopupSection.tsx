@@ -4,6 +4,7 @@
 
 import { Eye, Save } from 'lucide-react';
 import type React from 'react';
+import { useState } from 'react';
 import { RichTextEditor } from '../../components/editor/RichTextEditor';
 import { fmt } from '../../i18n';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
@@ -26,6 +27,7 @@ export function NoticePopupSection({
   onPreviewPopup,
 }: NoticePopupSectionProps) {
   const an = useAdminNoticeI18n();
+  const [saving, setSaving] = useState(false);
 
   return (
     <div className="paper-card rounded-2xl p-6 space-y-5">
@@ -51,12 +53,19 @@ export function NoticePopupSection({
           </button>
           <button
             type="button"
+            disabled={saving}
             onClick={async () => {
-              const next = { ...settingsDraft, popup_version: String(Date.now()) };
-              setSettingsDraft(next);
-              await onSaveSettings(next, fmt(an.popupSavedToast, { siteLabel }));
+              if (saving) return;
+              setSaving(true);
+              try {
+                const next = { ...settingsDraft, popup_version: String(Date.now()) };
+                setSettingsDraft(next);
+                await onSaveSettings(next, fmt(an.popupSavedToast, { siteLabel }));
+              } finally {
+                setSaving(false);
+              }
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             <Save className="w-3.5 h-3.5" />

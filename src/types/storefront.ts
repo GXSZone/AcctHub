@@ -2,12 +2,23 @@
  * 商城前台、分类、商品与站点基础配置类型定义
  */
 
+import type {
+  AnnouncementAudience,
+  AnnouncementLevel,
+  DeliveryType,
+  StockMode,
+} from '@shared/constants/enums';
 import type { BulkTierUnitPrices } from '@shared/domain/pricing';
 import type {
+  BundleItemDto,
   FlashSaleSnapshot,
   FxDisplayRatesDto,
   GroupBuyConfigSnapshot,
+  ProductCustomFieldDto,
+  ProductFaqDto,
+  ProductTierPricingRuleDto,
   PublicOAuthProviderDto,
+  StorefrontProductSpecDto,
   TenantCapabilitiesDto,
   TenantResolutionMode,
 } from '@shared/index';
@@ -59,35 +70,11 @@ export interface CategoryGroup {
   categories: CategoryItem[];
 }
 
-export interface ProductSpec {
-  id: string;
-  name: string;
-  name_en?: string;
-  price: number;
-  base_price?: number;
-  cost_price?: number | null;
-  bulk_tier_unit_prices?: BulkTierUnitPrices;
-  original_price?: number;
-  badge?: string;
-  description?: string;
-  seat_slots?: number;
-  api_credit_usd?: number;
-}
+export type ProductSpec = StorefrontProductSpecDto;
 
-export interface ProductCustomField {
-  key: string;
-  label: string;
-  label_en?: string;
-  placeholder?: string;
-  required?: boolean;
-  type?: 'text' | 'email' | 'select';
-  options?: string[];
-}
+export type ProductCustomField = ProductCustomFieldDto;
 
-export interface ProductFaq {
-  q: string;
-  a: string;
-}
+export type ProductFaq = ProductFaqDto;
 
 export interface Product {
   id: number;
@@ -101,16 +88,17 @@ export interface Product {
   subtitle_en: string;
   icon_key: string;
   accent_color: string;
-  delivery_type: 'auto' | 'manual' | 'preorder' | 'api_key' | string;
+  delivery_type: DeliveryType | string;
   warranty_type?: WarrantyType;
   warranty_days?: number;
   warranty_summary?: string;
   tags: string[];
   base_price: number;
   price: number;
+  pre_flash_price?: number;
   original_price: number | null;
   wholesale_price: number;
-  stock_mode: 'cards' | 'manual_stock' | 'seats' | string;
+  stock_mode: StockMode | string;
   available_stock: number;
   stock_label: string;
   seat_total: number;
@@ -121,7 +109,7 @@ export interface Product {
   faq: ProductFaq[];
   custom_fields: ProductCustomField[];
   specs: ProductSpec[];
-  tier_pricing?: Array<{ min_qty: number; discount_rate: number }>;
+  tier_pricing?: ProductTierPricingRuleDto[];
   bulk_tier_unit_prices?: BulkTierUnitPrices;
   spec_stock?: Record<string, number>;
   category?: {
@@ -140,13 +128,12 @@ export interface Product {
   is_hidden?: boolean;
   has_access_password?: boolean;
   flash_sale?: FlashSaleSnapshot;
-  bundle_items?: Array<{
-    product_id: number;
-    spec_id: string;
-    quantity: number;
-    title: string;
-    available_stock: number;
-  }>;
+  bundle_items?: Array<
+    BundleItemDto & {
+      title: string;
+      available_stock: number;
+    }
+  >;
   group_buy?: GroupBuyConfigSnapshot;
   allow_card_selection?: boolean;
   card_select_fee?: number;
@@ -159,12 +146,12 @@ export interface Product {
 export interface Announcement {
   id: number;
   owner_agent_id?: number;
-  audience?: 'storefront' | 'direct_downlines' | string;
+  audience?: AnnouncementAudience | string;
   title: string;
   title_en: string;
   content: string;
   content_en: string;
-  level: 'info' | 'highlight' | 'warning' | string;
+  level: AnnouncementLevel | string;
   is_pinned: number;
   translations_json?: string;
   created_at: string;

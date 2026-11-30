@@ -3,6 +3,7 @@
  */
 
 import { Loader2, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
 
@@ -48,6 +49,15 @@ export function AgentPricingBatchBar({
   onBatchReset,
 }: AgentPricingBatchBarProps) {
   const ap = useAgentPricingI18n();
+  const [batchValueInput, setBatchValueInput] = useState(String(batchValue));
+
+  useEffect(() => {
+    setBatchValueInput((prev) => {
+      if (prev.trim() === '' && batchValue === 0) return prev;
+      return Number(prev) === batchValue ? prev : String(batchValue);
+    });
+  }, [batchValue]);
+
   return (
     <div
       className="p-4 rounded-2xl border space-y-3 text-xs"
@@ -134,8 +144,19 @@ export function AgentPricingBatchBar({
           <input
             type="number"
             step="1"
-            value={batchValue}
-            onChange={(e) => onBatchValueChange(Number(e.target.value))}
+            value={batchValueInput}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setBatchValueInput(raw);
+              if (raw.trim() === '') return;
+              const num = Number(raw);
+              if (Number.isFinite(num)) onBatchValueChange(num);
+            }}
+            onBlur={() => {
+              if (batchValueInput.trim() === '' || !Number.isFinite(Number(batchValueInput))) {
+                setBatchValueInput(String(batchValue));
+              }
+            }}
             className="acct-input h-9 py-0 px-3 text-xs font-mono-num"
           />
         </div>

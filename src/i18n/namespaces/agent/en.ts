@@ -339,4 +339,8 @@ export const agentEn: AgentDict = {
   distSubTabDownlines: 'Direct Downlines',
   mktSubTabCoupons: 'Store Coupons',
   mktSubTabAffiliate: 'Affiliate Settings',
+  ovWalletReceivableBadge: 'Offset due ¥{amount} (Max ¥{net})',
+  ovWdReceivableNotice:
+    '¥{receivable} in refunded commission debt will be offset first. Max withdrawable: ¥{max}.',
+  ovWdOffsetSuccessToast: 'Offset ¥{offset} debt and submitted ¥{amount} payout request (pending review).',
 };

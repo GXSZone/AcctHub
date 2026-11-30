@@ -2,7 +2,7 @@
  * 运营总控后台类型定义与商品编辑器草稿构建工具
  */
 
-import type { BundleItemDto } from '@shared/index';
+import type { BundleItemDto, ProductTierPricingRuleDto } from '@shared/index';
 import type { SaasConfigState } from '../../components/AdminAgentOpsExtras';
 import type {
   AgentWithdrawalRecord,
@@ -86,12 +86,17 @@ export interface AdminProductRow {
   member_price?: number | null;
   tags: string[];
   specs: ProductSpec[];
-  tier_pricing?: Array<{ min_qty: number; discount_rate: number }>;
+  tier_pricing?: ProductTierPricingRuleDto[];
   faq: ProductFaq[];
   custom_fields: ProductCustomField[];
 }
 
+export function toProductPayload(draft: EditableProduct): Record<string, unknown> {
+  return { ...draft };
+}
+
 export interface AdminOrderRow {
+  id?: number;
   order_no: string;
   public_order_no?: string | null;
   mail_status?: 'pending' | 'sent' | 'disabled' | 'failed' | null;
@@ -102,9 +107,13 @@ export interface AdminOrderRow {
   total_amount: number;
   commission_amount: number;
   contact_email: string;
+  buyer_ip?: string;
+  payment_method?: string;
   channel: string;
   tenant_slug: string | null;
   status: string;
+  risk_flag?: string;
+  risk_note?: string;
   fulfillment_source?: string;
   upstream_source_name?: string | null;
   upstream_order_no?: string;

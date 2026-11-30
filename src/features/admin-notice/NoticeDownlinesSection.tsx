@@ -8,9 +8,19 @@ import { useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { RichTextEditor } from '../../components/editor/RichTextEditor';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
 import type { Announcement } from '../../types';
 import { NoticeDownlinesPopupCard } from './NoticeDownlinesPopupCard';
+
+function hasRichTextContent(html: string): boolean {
+  return (
+    html
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .trim().length > 0
+  );
+}
 
 interface NoticeDownlinesSectionProps {
   downlinePopupEnabled: boolean;
@@ -38,7 +48,6 @@ interface NoticeDownlinesSectionProps {
     }
   ) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -53,11 +62,13 @@ export function NoticeDownlinesSection({
   onCreate,
   onUpdate,
   onDelete,
-  onReload,
   showToast,
 }: NoticeDownlinesSectionProps) {
   const an = useAdminNoticeI18n();
+  const aa = useAdminAgentsI18n();
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState({ title: '', content: '', level: 'highlight', is_pinned: true });
   const [newNotice, setNewNotice] = useState({ title: '', content: '', level: 'highlight', is_pinned: true });
 
@@ -76,10 +87,21 @@ export function NoticeDownlinesSection({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          await onCreate({ ...newNotice, audience: 'direct_downlines' });
-          setNewNotice({ title: '', content: '', level: 'highlight', is_pinned: true });
-          await onReload();
-          showToast(an.downlinePublishedToast);
+          if (creating) return;
+          if (!newNotice.title.trim() || !hasRichTextContent(newNotice.content)) {
+            showToast(an.downlineFormBodyPlaceholder);
+            return;
+          }
+          setCreating(true);
+          try {
+            await onCreate({ ...newNotice, audience: 'direct_downlines' });
+            setNewNotice({ title: '', content: '', level: 'highlight', is_pinned: true });
+            showToast(an.downlinePublishedToast);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+          } finally {
+            setCreating(false);
+          }
         }}
         className="paper-card rounded-2xl p-6 space-y-4"
       >
@@ -95,7 +117,8 @@ export function NoticeDownlinesSection({
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+            disabled={creating}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -229,13 +252,25 @@ export function NoticeDownlinesSection({
                         </button>
                         <button
                           type="button"
+                          disabled={busyId === a.id}
                           onClick={async () => {
-                            await onUpdate(a.id, { ...draft, audience: 'direct_downlines' });
-                            setEditingId(null);
-                            await onReload();
-                            showToast(an.downlineUpdatedToast);
+                            if (busyId !== null) return;
+                            if (!draft.title.trim() || !hasRichTextContent(draft.content)) {
+                              showToast(an.downlineFormBodyPlaceholder);
+                              return;
+                            }
+                            setBusyId(a.id);
+                            try {
+                              await onUpdate(a.id, { ...draft, audience: 'direct_downlines' });
+                              setEditingId(null);
+                              showToast(an.downlineUpdatedToast);
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                            } finally {
+                              setBusyId(null);
+                            }
                           }}
-                          className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer"
+                          className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
                           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
                         >
                           {an.saveBtn}
@@ -291,12 +326,15 @@ export function NoticeDownlinesSection({
                         className="p-1.5 rounded-lg cursor-pointer"
                         style={{ color: 'var(--accent)' }}
                         title={an.downlineEditTooltip}
+                        aria-label={an.downlineEditTooltip}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={busyId === a.id}
                         onClick={async () => {
+                          if (busyId !== null) return;
                           const ok = await openConfirm({
                             title: an.downlineDeleteConfirmTitle,
                             description: fmt(an.downlineDeleteConfirmDesc, { title: a.title }),
@@ -304,13 +342,20 @@ export function NoticeDownlinesSection({
                             tone: 'danger',
                           });
                           if (!ok) return;
-                          await onDelete(a.id);
-                          await onReload();
-                          showToast(an.downlineDeletedToast);
+                          setBusyId(a.id);
+                          try {
+                            await onDelete(a.id);
+                            showToast(an.downlineDeletedToast);
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                          } finally {
+                            setBusyId(null);
+                          }
                         }}
-                        className="p-1.5 rounded-lg cursor-pointer"
+                        className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                         style={{ color: 'var(--danger)' }}
                         title={an.downlineDeleteTooltip}
+                        aria-label={an.downlineDeleteTooltip}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

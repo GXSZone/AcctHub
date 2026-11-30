@@ -1,9 +1,12 @@
 import { Banknote, CheckCircle2, Globe, Loader2, Save, Shield, XCircle } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { adminApi } from '../api/admin.api';
 import { fmt } from '../i18n';
 import { useAdminAgentsI18n } from '../i18n/namespaces/admin-agents';
+import {
+  useReviewAdminWithdrawalMutation,
+  useUpdateAdminSaasConfigMutation,
+} from '../queries/admin-ops.queries';
 import type { AgentWithdrawalRecord } from '../types';
 import { openConfirm } from './ConfirmDialog';
 
@@ -21,25 +24,20 @@ interface Props {
   saasConfig?: SaasConfigState;
   withdrawals: AgentWithdrawalRecord[];
   section?: 'all' | 'saas' | 'withdrawals';
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
-export function AdminAgentOpsExtras({
-  saasConfig,
-  withdrawals,
-  section = 'all',
-  onReload,
-  showToast,
-}: Props) {
+export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', showToast }: Props) {
   const aa = useAdminAgentsI18n();
+  const updateSaasMutation = useUpdateAdminSaasConfigMutation();
+  const reviewWithdrawalMutation = useReviewAdminWithdrawalMutation();
   const [neutralDomain, setNeutralDomain] = useState(saasConfig?.neutral_base_domain || '');
   const [cnameTarget, setCnameTarget] = useState(saasConfig?.saas_cname_target || '');
   const [zoneId, setZoneId] = useState(saasConfig?.cf_saas_zone_id || '');
   const [apiToken, setApiToken] = useState('');
-  const [feePct, setFeePct] = useState<number>(saasConfig?.agent_signup_platform_fee_pct ?? 0);
-  const [wdFeePct, setWdFeePct] = useState<number>(saasConfig?.agent_withdrawal_fee_pct ?? 0);
-  const [savingSaas, setSavingSaas] = useState(false);
+  const [feePct, setFeePct] = useState<string>(String(saasConfig?.agent_signup_platform_fee_pct ?? 0));
+  const [wdFeePct, setWdFeePct] = useState<string>(String(saasConfig?.agent_withdrawal_fee_pct ?? 0));
+  const savingSaas = updateSaasMutation.isPending;
   const [processingWdId, setProcessingWdId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -47,8 +45,8 @@ export function AdminAgentOpsExtras({
     setNeutralDomain(saasConfig.neutral_base_domain || '');
     setCnameTarget(saasConfig.saas_cname_target || '');
     setZoneId(saasConfig.cf_saas_zone_id || '');
-    setFeePct(saasConfig.agent_signup_platform_fee_pct ?? 0);
-    setWdFeePct(saasConfig.agent_withdrawal_fee_pct ?? 0);
+    setFeePct(String(saasConfig.agent_signup_platform_fee_pct ?? 0));
+    setWdFeePct(String(saasConfig.agent_withdrawal_fee_pct ?? 0));
   }, [
     saasConfig?.neutral_base_domain,
     saasConfig?.saas_cname_target,
@@ -60,23 +58,32 @@ export function AdminAgentOpsExtras({
 
   const handleSaveSaas = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingSaas(true);
+    if (savingSaas) return;
     try {
-      await adminApi.updateSaasConfig({
+      const parsedFeePct = Number(feePct || 0);
+      const parsedWdFeePct = Number(wdFeePct || 0);
+      await updateSaasMutation.mutateAsync({
         neutral_base_domain: neutralDomain,
         saas_cname_target: cnameTarget,
         cf_saas_zone_id: zoneId,
         cf_saas_api_token: apiToken.trim() || undefined,
-        agent_signup_platform_fee_pct: feePct,
-        agent_withdrawal_fee_pct: wdFeePct,
+        agent_signup_platform_fee_pct: Number.isFinite(parsedFeePct) ? parsedFeePct : 0,
+        agent_withdrawal_fee_pct: Number.isFinite(parsedWdFeePct) ? parsedWdFeePct : 0,
       });
       setApiToken('');
-      await onReload();
       showToast(aa.saasSavedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : aa.saasSaveFailErr);
-    } finally {
-      setSavingSaas(false);
+    }
+  };
+
+  const handleClearCfToken = async () => {
+    if (savingSaas) return;
+    try {
+      await updateSaasMutation.mutateAsync({ clear_cf_token: true });
+      showToast(aa.saasTokenClearedToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.saasSaveFailErr);
     }
   };
 
@@ -112,11 +119,13 @@ export function AdminAgentOpsExtras({
 
     setProcessingWdId(w.id);
     try {
-      await adminApi.reviewWithdrawal(w.id, {
-        action,
-        admin_note: action === 'paid' ? aa.wdApproveNote : aa.wdRejectNote,
+      await reviewWithdrawalMutation.mutateAsync({
+        withdrawalId: w.id,
+        payload: {
+          action,
+          admin_note: action === 'paid' ? aa.wdApproveNote : aa.wdRejectNote,
+        },
       });
-      await onReload();
       showToast(action === 'paid' ? aa.wdApprovedToast : aa.wdRejectedToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : aa.wdProcessFailErr);
@@ -197,7 +206,11 @@ export function AdminAgentOpsExtras({
                 max={80}
                 step="1"
                 value={feePct}
-                onChange={(e) => setFeePct(Number(e.target.value))}
+                onChange={(e) => setFeePct(e.target.value)}
+                onBlur={() => {
+                  const val = Number(feePct);
+                  if (!Number.isFinite(val) || feePct.trim() === '') setFeePct('0');
+                }}
                 className="acct-input font-mono-num"
               />
               <p className="text-[11px] mt-1" style={{ color: 'var(--ink-muted)' }}>
@@ -213,7 +226,11 @@ export function AdminAgentOpsExtras({
                 max={30}
                 step="0.5"
                 value={wdFeePct}
-                onChange={(e) => setWdFeePct(Number(e.target.value))}
+                onChange={(e) => setWdFeePct(e.target.value)}
+                onBlur={() => {
+                  const val = Number(wdFeePct);
+                  if (!Number.isFinite(val) || wdFeePct.trim() === '') setWdFeePct('0');
+                }}
                 className="acct-input font-mono-num"
               />
               <p className="text-[11px] mt-1" style={{ color: 'var(--ink-muted)' }}>
@@ -249,12 +266,9 @@ export function AdminAgentOpsExtras({
                 {saasConfig?.cf_saas_has_token && (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await adminApi.updateSaasConfig({ clear_cf_token: true });
-                      await onReload();
-                      showToast(aa.saasTokenClearedToast);
-                    }}
-                    className="px-3 py-2 rounded-xl border text-xs cursor-pointer whitespace-nowrap"
+                    disabled={savingSaas}
+                    onClick={() => void handleClearCfToken()}
+                    className="px-3 py-2 rounded-xl border text-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
                     style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                   >
                     {aa.saasClearTokenBtn}

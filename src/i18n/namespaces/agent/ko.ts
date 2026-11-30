@@ -341,4 +341,7 @@ export const agentKo: AgentDict = {
   distSubTabDownlines: '직속 하위 파트너',
   mktSubTabCoupons: '전용 쿠폰',
   mktSubTabAffiliate: '추천 리워드',
+  ovWalletReceivableBadge: '상계 대기 미수금 ¥{amount} (출금 한도 ¥{net})',
+  ovWdReceivableNotice: '환불 수수료 미수금 ¥{receivable}이 먼저 상계됩니다. 최대 출금 가능액: ¥{max}.',
+  ovWdOffsetSuccessToast: '¥{offset} 상계 후 ¥{amount} 출금 신청을 제출했습니다 (심사 대기).',
 };

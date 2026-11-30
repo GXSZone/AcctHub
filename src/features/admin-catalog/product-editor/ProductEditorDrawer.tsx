@@ -5,20 +5,16 @@
 import { discountDisplay } from '@shared/domain/money';
 import { CheckCircle2, Loader2, Save, X } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { storefrontApi } from '../../../api/storefront.api';
-import {
-  type UpstreamBindingRecord,
-  type UpstreamSourceRecord,
-  upstreamApi,
-} from '../../../api/upstream.api';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
 import { useCommerceI18n } from '../../../i18n/namespaces/commerce';
+import { useCommonModalsI18n } from '../../../i18n/namespaces/common-modals';
 import { toast } from '../../../lib/toast';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
-import type { Product } from '../../../types';
+import { useUpstreamBindingsQuery, useUpstreamSourcesQuery } from '../../../queries/admin.queries';
+import { useProductQuery } from '../../../queries/storefront.queries';
 import { ProductPreviewView } from '../../product/ProductPreviewView';
 import { ProductAiAssistantPanel } from './ProductAiAssistantPanel';
 import { ProductBasicSection } from './ProductBasicSection';
@@ -53,54 +49,31 @@ export function ProductEditorDrawer({
 }: ProductEditorDrawerProps) {
   const ape = useAdminProductEditorI18n();
   const cm = useCommerceI18n();
+  const m = useCommonModalsI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [drawerMode, setDrawerMode] = useState<'edit' | 'preview'>('edit');
   const [section, setSection] = useState<EditorSection>('basic');
   const [draft, setDraft] = useState<EditableProduct | null>(null);
   const [tagsText, setTagsText] = useState('');
   const [saving, setSaving] = useState(false);
-  const [liveProductMeta, setLiveProductMeta] = useState<Product | null>(null);
   const [previewSpecId, setPreviewSpecId] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
   const [aiAppliedBanner, setAiAppliedBanner] = useState('');
-  const [bindingSnapshot, setBindingSnapshot] = useState<{
-    productId: number;
-    rows: UpstreamBindingRecord[];
-  } | null>(null);
-  const bindingRequest = useRef(0);
-  const [upSources, setUpSources] = useState<UpstreamSourceRecord[]>([]);
-  const activeProductId = open && isSuperAdmin ? product?.id : undefined;
-  const currentBindingProductId = useRef(activeProductId);
-  const skuBindings = bindingSnapshot?.productId === activeProductId ? (bindingSnapshot?.rows ?? []) : [];
+  const activeProductId = open && isSuperAdmin ? (product?.id ?? undefined) : undefined;
 
-  useLayoutEffect(() => {
-    currentBindingProductId.current = activeProductId;
-  }, [activeProductId]);
+  const productQuery = useProductQuery(open && product?.id ? String(product.id) : undefined);
+  const bindingsQuery = useUpstreamBindingsQuery(activeProductId, Boolean(activeProductId));
+  const sourcesQuery = useUpstreamSourcesQuery(Boolean(activeProductId));
 
-  const reloadProductBindings = useCallback(async (pid: number) => {
-    if (pid !== currentBindingProductId.current) return;
-    const requestId = ++bindingRequest.current;
-    try {
-      const [bRes, sRes] = await Promise.all([upstreamApi.listBindings(pid), upstreamApi.listSources()]);
-      if (requestId !== bindingRequest.current || pid !== currentBindingProductId.current) return;
-      setBindingSnapshot({
-        productId: pid,
-        rows: bRes.bindings.filter((binding) => binding.product_id === pid),
-      });
-      setUpSources(sRes.sources);
-    } catch (err) {
-      if (requestId === bindingRequest.current) setBindingSnapshot(null);
-      console.warn('load SKU upstream bindings failed:', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    setBindingSnapshot(null);
-    if (activeProductId) void reloadProductBindings(activeProductId);
-    return () => {
-      bindingRequest.current += 1;
-    };
-  }, [activeProductId, reloadProductBindings]);
+  const liveProductMeta = productQuery.data?.product ?? null;
+  const skuBindings = useMemo(
+    () =>
+      activeProductId
+        ? (bindingsQuery.data?.bindings ?? []).filter((binding) => binding.product_id === activeProductId)
+        : [],
+    [bindingsQuery.data?.bindings, activeProductId]
+  );
+  const upSources = sourcesQuery.data?.sources ?? [];
 
   useEffect(() => {
     if (!product) return;
@@ -112,13 +85,6 @@ export function ProductEditorDrawer({
     setAiOpen(false);
     setAiAppliedBanner('');
     setPreviewSpecId(product.specs?.[0]?.id || 'default');
-    setLiveProductMeta(null);
-    if (product.id) {
-      void storefrontApi
-        .getProduct(String(product.id))
-        .then((res) => setLiveProductMeta(res.product))
-        .catch(() => setLiveProductMeta(null));
-    }
   }, [product]);
 
   useEffect(() => {
@@ -297,6 +263,7 @@ export function ProductEditorDrawer({
                   type="button"
                   onClick={() => setAiAppliedBanner('')}
                   className="cursor-pointer opacity-75"
+                  aria-label={m.closeBtnAria}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -340,7 +307,6 @@ export function ProductEditorDrawer({
                 isSuperAdmin={isSuperAdmin && draft.id === activeProductId}
                 skuBindings={skuBindings}
                 upSources={upSources}
-                onReloadBindings={reloadProductBindings}
               />
             )}
 

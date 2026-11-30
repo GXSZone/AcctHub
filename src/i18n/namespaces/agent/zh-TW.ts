@@ -339,4 +339,8 @@ export const agentZhTW: AgentDict = {
   distSubTabDownlines: '我的直屬下級',
   mktSubTabCoupons: '專屬優惠券',
   mktSubTabAffiliate: '推廣返佣設定',
+  ovWalletReceivableBadge: '待核銷欠款 ¥{amount}（淨可提 ¥{net}）',
+  ovWdReceivableNotice:
+    '目前存在 ¥{receivable} 歷史退款分潤欠款，提現時將優先從錢包自動核銷，實際最大可提現 ¥{max}。',
+  ovWdOffsetSuccessToast: '已核銷 ¥{offset} 欠款並提交 ¥{amount} 提現申請，目前待審核。',
 };

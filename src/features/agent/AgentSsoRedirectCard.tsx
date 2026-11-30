@@ -3,10 +3,10 @@
  */
 
 import { ExternalLink, Loader2, Store } from 'lucide-react';
-import { useState } from 'react';
-import { authApi } from '../../api/auth.api';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import { isSafeNavigateUrl } from '../../lib/navigation';
 import { toast } from '../../lib/toast';
+import { useIssueSsoMutation } from '../../queries/storefront.queries';
 
 export function AgentSsoRedirectCard({
   agentSlug,
@@ -18,7 +18,8 @@ export function AgentSsoRedirectCard({
   isOtherSub: boolean;
 }) {
   const ss = useSaasI18n();
-  const [jumping, setJumping] = useState(false);
+  const issueSsoMutation = useIssueSsoMutation();
+  const jumping = issueSsoMutation.isPending;
 
   const portSuffix = window.location.port ? `:${window.location.port}` : '';
   const isLocal =
@@ -32,13 +33,16 @@ export function AgentSsoRedirectCard({
       : null;
 
   const handleJump = async () => {
-    setJumping(true);
+    if (jumping) return;
     try {
-      const res = await authApi.issueSso('/agent');
+      const res = await issueSsoMutation.mutateAsync('/agent');
+      if (!isSafeNavigateUrl(res.redirect_url)) {
+        toast.error(ss.ssoNoOriginHint);
+        return;
+      }
       window.location.assign(res.redirect_url);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : ss.ssoNoOriginHint);
-      setJumping(false);
     }
   };
 

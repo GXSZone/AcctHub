@@ -1,24 +1,16 @@
 /**
- * 会员钱包、工单、2FA 保险箱、营销券码与邮件配置类型定义
+ * 会员钱包、工单、2FA 保险箱、营销券码与邮件配置类型定义（单源收敛至 @shared/contracts）
  */
 
 import type {
   MailProvider as SharedMailProvider,
+  TicketCategory as SharedTicketCategory,
   TicketStatus as SharedTicketStatus,
-  WalletTxType as SharedWalletTxType,
 } from '@shared/constants/enums';
+import type { WalletTransactionDto } from '@shared/contracts/account.contract';
 import type { TicketOrderSnapshot } from './order';
 
-export interface WalletTransactionRecord {
-  id: number;
-  user_id: number;
-  type: SharedWalletTxType | string;
-  amount: number;
-  balance_after: number;
-  ref_no: string;
-  note: string;
-  created_at: string;
-}
+export type WalletTransactionRecord = WalletTransactionDto;
 
 export interface SupportTicketRecord {
   id: number;
@@ -29,7 +21,7 @@ export interface SupportTicketRecord {
   user_id: number | null;
   contact_email: string;
   order_no: string;
-  category: string;
+  category: SharedTicketCategory | string;
   subject: string;
   status: SharedTicketStatus | string;
   escalated_to_admin: number;

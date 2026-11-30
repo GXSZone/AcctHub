@@ -4,16 +4,21 @@
 
 import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
-import {
-  type UpstreamExceptionOrderRecord,
-  type UpstreamOrderLedgerRecord,
-  type UpstreamSourceRecord,
-  upstreamApi,
+import type {
+  UpstreamExceptionOrderRecord,
+  UpstreamOrderLedgerRecord,
+  UpstreamSourceRecord,
 } from '../../api/upstream.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
 import { orderMailStatusText, useMailI18n } from '../../i18n/namespaces/mail';
+import {
+  useManualFulfillOrderMutation,
+  usePollUpstreamOrderMutation,
+  useRefundFailedOrderToBalanceMutation,
+  useRetryFailedUpstreamOrderMutation,
+} from '../../queries/upstream.queries';
 
 interface UpstreamExceptionQueueProps {
   exceptionOrders: UpstreamExceptionOrderRecord[];
@@ -34,6 +39,10 @@ export function UpstreamExceptionQueue({
 }: UpstreamExceptionQueueProps) {
   const au = useAdminUpstreamI18n();
   const mt = useMailI18n();
+  const pollOrderMutation = usePollUpstreamOrderMutation();
+  const retryOrderMutation = useRetryFailedUpstreamOrderMutation();
+  const refundBalanceMutation = useRefundFailedOrderToBalanceMutation();
+  const manualFulfillMutation = useManualFulfillOrderMutation();
   const [busyOrderNo, setBusyOrderNo] = useState<string | null>(null);
   const [manualOrderNo, setManualOrderNo] = useState<string | null>(null);
   const [manualCardsText, setManualCardsText] = useState('');
@@ -123,7 +132,7 @@ export function UpstreamExceptionQueue({
                         onClick={async () => {
                           setBusyOrderNo(eo.order_no);
                           try {
-                            const res = await upstreamApi.pollOrder(matchingUp.id);
+                            const res = await pollOrderMutation.mutateAsync(matchingUp.id);
                             showToast(
                               res.status === 'succeeded'
                                 ? au.pollSuccessToast
@@ -132,7 +141,6 @@ export function UpstreamExceptionQueue({
                                     errPart: res.errorMessage ? ` · ${res.errorMessage}` : '',
                                   })
                             );
-                            await onRefresh();
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : au.pollFailedFallback);
                           } finally {
@@ -170,13 +178,15 @@ export function UpstreamExceptionQueue({
                             setBusyOrderNo(eo.order_no);
                             try {
                               const sid = retrySourcePick[eo.order_no] || undefined;
-                              const res = await upstreamApi.retryFailedOrder(eo.order_no, sid);
+                              const res = await retryOrderMutation.mutateAsync({
+                                orderNo: eo.order_no,
+                                sourceId: sid,
+                              });
                               showToast(
                                 res.status === 'delivered'
                                   ? fmt(au.retryDeliveredToast, { orderNo: res.upstream_order_no || '' })
                                   : res.message || au.retryPendingFallback
                               );
-                              await onRefresh();
                             } catch (err) {
                               showToast(err instanceof Error ? err.message : au.retryFailedFallback);
                             } finally {
@@ -224,16 +234,15 @@ export function UpstreamExceptionQueue({
                           if (!ok) return;
                           setBusyOrderNo(eo.order_no);
                           try {
-                            const res = await upstreamApi.refundFailedOrderToBalance(
-                              eo.order_no,
-                              compensation
-                            );
+                            const res = await refundBalanceMutation.mutateAsync({
+                              orderNo: eo.order_no,
+                              walletCompensation: compensation,
+                            });
                             showToast(
                               res.refundedToWallet
                                 ? fmt(au.refundedWalletToast, { amount: res.amount.toFixed(2) })
                                 : fmt(au.refundedWalletNoCashToast, { orderNo: eo.order_no })
                             );
-                            await onRefresh();
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : au.refundFailedFallback);
                           } finally {
@@ -275,24 +284,31 @@ export function UpstreamExceptionQueue({
                       />
                       <button
                         type="button"
+                        disabled={busyOrderNo === eo.order_no || !manualCardsText.trim()}
                         onClick={async () => {
+                          if (busyOrderNo !== null || !manualCardsText.trim()) return;
+                          setBusyOrderNo(eo.order_no);
                           try {
-                            const result = await upstreamApi.manualFulfillOrder(eo.order_no, {
-                              cards_text: manualCardsText,
-                              upstream_order_no: manualUpOrderNo,
-                              upstream_cost: manualUpCost ? Number(manualUpCost) : undefined,
+                            const result = await manualFulfillMutation.mutateAsync({
+                              orderNo: eo.order_no,
+                              payload: {
+                                cards_text: manualCardsText,
+                                upstream_order_no: manualUpOrderNo,
+                                upstream_cost: manualUpCost ? Number(manualUpCost) : undefined,
+                              },
                             });
                             setManualOrderNo(null);
                             setManualCardsText('');
                             showToast(
                               `${mt.manualDeliveryCompleted} · ${orderMailStatusText(mt, result.mail_status)}`
                             );
-                            await onRefresh();
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : au.manualFulfillFailedFallback);
+                          } finally {
+                            setBusyOrderNo(null);
                           }
                         }}
-                        className="px-4 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                        className="px-4 py-1.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                         style={{ backgroundColor: 'var(--success)', color: '#FAF9F5' }}
                       >
                         {au.manualFulfillConfirmBtn}

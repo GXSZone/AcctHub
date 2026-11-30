@@ -5,6 +5,7 @@
 import { roundUpCurrency as roundUp2 } from '@shared/index';
 import { Plus, Trash2 } from 'lucide-react';
 import type React from 'react';
+import { useState } from 'react';
 import type { UpstreamBindingRecord, UpstreamSourceRecord } from '../../../api/upstream.api';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
@@ -19,7 +20,6 @@ interface ProductSpecsSectionProps {
   isSuperAdmin: boolean;
   skuBindings: UpstreamBindingRecord[];
   upSources: UpstreamSourceRecord[];
-  onReloadBindings: (pid: number) => Promise<void>;
 }
 
 export function ProductSpecsSection({
@@ -29,9 +29,9 @@ export function ProductSpecsSection({
   isSuperAdmin,
   skuBindings,
   upSources,
-  onReloadBindings,
 }: ProductSpecsSectionProps) {
   const ape = useAdminProductEditorI18n();
+  const [priceInputs, setPriceInputs] = useState<Record<number, string>>({});
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -114,11 +114,31 @@ export function ProductSpecsSection({
                 type="number"
                 step="0.01"
                 placeholder={ape.peSpecPricePh}
-                value={spec.price}
+                value={priceInputs[idx] ?? String(spec.price)}
                 onChange={(e) => {
+                  const val = e.target.value;
+                  setPriceInputs((prev) => ({ ...prev, [idx]: val }));
+                  const parsed = Number(val);
+                  if (val.trim() !== '' && Number.isFinite(parsed)) {
+                    const next = [...draft.specs];
+                    next[idx] = { ...spec, price: parsed };
+                    setDraft({ ...draft, specs: next });
+                  }
+                }}
+                onBlur={() => {
+                  const raw = priceInputs[idx];
+                  if (raw === undefined) return;
+                  const parsed = Number(raw);
+                  const normalized =
+                    raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 0 ? parsed : spec.price;
                   const next = [...draft.specs];
-                  next[idx] = { ...spec, price: Number(e.target.value) };
+                  next[idx] = { ...spec, price: normalized };
                   setDraft({ ...draft, specs: next });
+                  setPriceInputs((prev) => {
+                    const copy = { ...prev };
+                    delete copy[idx];
+                    return copy;
+                  });
                 }}
                 className="acct-input font-mono-num"
                 style={{ borderColor: specLoss > 0 ? 'var(--danger)' : undefined }}
@@ -196,7 +216,6 @@ export function ProductSpecsSection({
           specs={draft.specs}
           skuBindings={skuBindings}
           upSources={upSources}
-          onReloadBindings={onReloadBindings}
         />
       )}
     </div>

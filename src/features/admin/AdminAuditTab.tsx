@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Download, Loader2, RefreshCw, Search, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import { type AdminAuditLogRow, adminApi } from '../../api/admin.api';
 import { getAuthScope } from '../../api/http';
 import { fmt } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useAdminAuditLogsQuery } from '../../queries/admin-ops.queries';
 
 /**
  * 总控操作审计日志查询面板：展示敏感写操作轨迹、自动脱敏快照与 CSV 导出
@@ -18,10 +18,7 @@ export function AdminAuditTab({ showToast }: { showToast: (msg: string) => void 
   const [exporting, setExporting] = useState(false);
 
   const filters = { q: searchQ || undefined, target_type: targetFilter || undefined, days };
-  const logsQuery = useQuery({
-    queryKey: ['admin', 'audit-logs', filters],
-    queryFn: () => adminApi.auditLogs(filters),
-  });
+  const logsQuery = useAdminAuditLogsQuery(filters);
 
   const logs: AdminAuditLogRow[] = logsQuery.data?.logs ?? [];
 

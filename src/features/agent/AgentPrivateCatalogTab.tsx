@@ -2,17 +2,27 @@
  * 分站自营私有商品与自有加密卡密库存管理面板（复用统一商品创建/编辑器 ProductEditorDrawer）
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { KeyRound, Loader2, PackagePlus, Pencil, Plus, Repeat, Trash2, X } from 'lucide-react';
-import { lazy, Suspense, useMemo, useState } from 'react';
-import { type AgentPrivateProductItem, tenantAgentApi } from '../../api/tenant-agent.api';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { AgentPrivateProductItem } from '../../api/tenant-agent.api';
 import { BrandBadge } from '../../components/BrandIcon';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { PaginationBar } from '../../components/ui/PaginationBar';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import {
+  useAgentPrivateCardsQuery,
+  useAgentPrivateProductsQuery,
+  useCreateAgentPrivateProductMutation,
+  useDeleteAgentPrivateCardMutation,
+  useDeleteAgentPrivateProductMutation,
+  useImportAgentPrivateCardsMutation,
+  useUpdateAgentPrivateProductMutation,
+} from '../../queries/agent-ops.queries';
 import { buildNewProductDraft } from '../admin/admin.types';
 import type { EditableProduct } from '../admin-catalog/product-editor/product-editor.types';
 
@@ -89,11 +99,16 @@ export function AgentPrivateCatalogTab({
   const ss = useSaasI18n();
   const rf = useRiskControlI18n();
   const ac = useAdminCoreI18n();
+  const aa = useAdminAgentsI18n();
+  const cm = useCommonModalsI18n();
 
-  const productsQuery = useQuery({
-    queryKey: ['agent', 'private-products'],
-    queryFn: () => tenantAgentApi.listPrivateProducts(),
-  });
+  const productsQuery = useAgentPrivateProductsQuery(true);
+  const createProductMutation = useCreateAgentPrivateProductMutation();
+  const updateProductMutation = useUpdateAgentPrivateProductMutation();
+  const deleteProductMutation = useDeleteAgentPrivateProductMutation();
+  const importCardsMutation = useImportAgentPrivateCardsMutation();
+  const deleteCardMutation = useDeleteAgentPrivateCardMutation();
+
   const items = productsQuery.data?.items ?? [];
   const categories = productsQuery.data?.categories ?? [];
 
@@ -103,20 +118,22 @@ export function AgentPrivateCatalogTab({
 
   const [cardsProduct, setCardsProduct] = useState<AgentPrivateProductItem | null>(null);
   const [cardsSpecId, setCardsSpecId] = useState('default');
-  const [cardsList, setCardsList] = useState<
-    Array<{
-      id: number;
-      spec_id: string;
-      card_content: string;
-      status: string;
-      is_loop?: number;
-      order_no: string | null;
-    }>
-  >([]);
   const [cardsDraft, setCardsDraft] = useState('');
   const [cardsDedupe, setCardsDedupe] = useState(true);
   const [cardsLoop, setCardsLoop] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [deletingProductId, setDeletingProductId] = useState<number | null>(null);
+  const [deletingCardId, setDeletingCardId] = useState<number | null>(null);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const cardsQuery = useAgentPrivateCardsQuery(cardsProduct?.id ?? null, Boolean(cardsProduct));
+  const cardsList = cardsQuery.data?.cards ?? [];
+  const importing = importCardsMutation.isPending;
+
+  useEffect(() => {
+    if (!cardsQuery.error) return;
+    onErrorRef.current(cardsQuery.error instanceof Error ? cardsQuery.error.message : aa.domActionFailErr);
+  }, [aa.domActionFailErr, cardsQuery.error]);
 
   const totalPages = Math.max(1, Math.ceil(items.length / PRIVATE_PAGE_SIZE));
   const safePage = Math.min(Math.max(1, page), totalPages);
@@ -143,52 +160,40 @@ export function AgentPrivateCatalogTab({
       slug: rest.slug?.trim() || undefined,
     };
     if (id) {
-      await tenantAgentApi.updatePrivateProduct(id, payload);
+      await updateProductMutation.mutateAsync({ id, payload });
       onToast(ss.privUpdatedToast);
     } else {
-      await tenantAgentApi.createPrivateProduct(payload);
+      await createProductMutation.mutateAsync(payload);
       onToast(ss.privCreatedToast);
     }
-    await productsQuery.refetch();
   };
 
-  const openCards = async (prod: AgentPrivateProductItem) => {
+  const openCards = (prod: AgentPrivateProductItem) => {
     setCardsProduct(prod);
     setCardsSpecId(prod.specs?.[0]?.id || 'default');
-    try {
-      const res = await tenantAgentApi.listPrivateCards(prod.id);
-      setCardsList(res.cards || []);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
-    }
   };
 
   const handleImportCards = async () => {
-    if (!cardsProduct || !cardsDraft.trim()) return;
-    setImporting(true);
+    if (!cardsProduct || !cardsDraft.trim() || importing) return;
     try {
-      const res = await tenantAgentApi.importPrivateCards(
-        cardsProduct.id,
-        cardsDraft,
-        cardsSpecId || 'default',
-        {
+      const res = await importCardsMutation.mutateAsync({
+        productId: cardsProduct.id,
+        lines: cardsDraft,
+        specId: cardsSpecId || 'default',
+        options: {
           is_loop: cardsLoop,
           dedupe: cardsDedupe,
-        }
-      );
+        },
+      });
       setCardsDraft('');
-      const refreshed = await tenantAgentApi.listPrivateCards(cardsProduct.id);
-      setCardsList(refreshed.cards || []);
-      await productsQuery.refetch();
       onToast(fmt(ss.privCardsImportedToast, { count: res.imported }));
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setImporting(false);
+      onError(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
   const handleDeleteProduct = async (prod: AgentPrivateProductItem) => {
+    if (deletingProductId !== null) return;
     const ok = await openConfirm({
       title: ss.privDeleteConfirmTitle,
       description: fmt(ss.privDeleteConfirmDesc, { title: prod.title }),
@@ -196,12 +201,14 @@ export function AgentPrivateCatalogTab({
       tone: 'danger',
     });
     if (!ok) return;
+    setDeletingProductId(prod.id);
     try {
-      await tenantAgentApi.deletePrivateProduct(prod.id);
+      await deleteProductMutation.mutateAsync(prod.id);
       if (cardsProduct?.id === prod.id) setCardsProduct(null);
-      await productsQuery.refetch();
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed');
+      onError(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setDeletingProductId(null);
     }
   };
 
@@ -289,7 +296,7 @@ export function AgentPrivateCatalogTab({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void openCards(p)}
+                    onClick={() => openCards(p)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer"
                     style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
                   >
@@ -298,8 +305,9 @@ export function AgentPrivateCatalogTab({
                   </button>
                   <button
                     type="button"
+                    disabled={deletingProductId === p.id}
                     onClick={() => void handleDeleteProduct(p)}
-                    className="p-1.5 rounded-lg border cursor-pointer"
+                    className="p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
                     style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                     aria-label={ss.privDeleteBtn}
                   >
@@ -332,6 +340,7 @@ export function AgentPrivateCatalogTab({
               onClick={() => setCardsProduct(null)}
               className="p-1.5 rounded-lg cursor-pointer"
               style={{ color: 'var(--ink-muted)' }}
+              aria-label={cm.closeBtnAria}
             >
               <X className="w-4 h-4" />
             </button>
@@ -410,13 +419,23 @@ export function AgentPrivateCatalogTab({
                   {c.status === 'available' && (
                     <button
                       type="button"
+                      disabled={deletingCardId === c.id}
                       onClick={async () => {
-                        await tenantAgentApi.deletePrivateCard(c.id);
-                        const refreshed = await tenantAgentApi.listPrivateCards(cardsProduct.id);
-                        setCardsList(refreshed.cards || []);
-                        await productsQuery.refetch();
+                        if (deletingCardId !== null) return;
+                        setDeletingCardId(c.id);
+                        try {
+                          await deleteCardMutation.mutateAsync({
+                            cardId: c.id,
+                            productId: cardsProduct.id,
+                          });
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setDeletingCardId(null);
+                        }
                       }}
-                      className="text-[var(--danger)] cursor-pointer"
+                      className="text-[var(--danger)] cursor-pointer disabled:opacity-50"
+                      aria-label={ss.privDeleteBtn}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>

@@ -51,8 +51,10 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
       sampleResponse: {
         agent_slug: 'studio',
         brand_name: d.demoBrandName,
+        tier_name: 'Partner',
+        tier_discount_rate: 0.85,
         balance: 358.8,
-        commission_rate: 15,
+        total_recharged: 1000,
         total_commission: 642.08,
       },
       liveTestable: true,
@@ -101,6 +103,7 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
       auth: 'reseller_key',
       params: [
         { name: 'Authorization', in: 'header', type: 'string', required: true, desc: d.epResellerOrderP1 },
+        { name: 'Idempotency-Key', in: 'header', type: 'string', required: false, desc: d.epResellerOrderP6 },
         {
           name: 'product_id',
           in: 'body',
@@ -111,6 +114,13 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
         { name: 'spec_id', in: 'body', type: 'string', required: false, desc: d.epResellerOrderP3 },
         { name: 'quantity', in: 'body', type: 'number', required: false, desc: d.epResellerOrderP4 },
         { name: 'idempotency_key', in: 'body', type: 'string', required: false, desc: d.epResellerOrderP6 },
+        {
+          name: 'out_trade_no',
+          in: 'body',
+          type: 'string',
+          required: false,
+          desc: d.epResellerOrderOutTrade,
+        },
         {
           name: 'customer_ref',
           in: 'body',
@@ -144,6 +154,7 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
       summary: d.epResellerOrderStatusSum,
       auth: 'reseller_key',
       params: [
+        { name: 'Authorization', in: 'header', type: 'string', required: true, desc: d.epResellerOrderP1 },
         {
           name: 'order_no',
           in: 'query',
@@ -281,6 +292,20 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
           type: 'string',
           required: true,
           desc: d.epSfDetailP1,
+        },
+        {
+          name: 'access_code',
+          in: 'query',
+          type: 'string',
+          required: false,
+          desc: d.epSfDetailP2,
+        },
+        {
+          name: 'X-Product-Access-Code',
+          in: 'header',
+          type: 'string',
+          required: false,
+          desc: d.epSfDetailP2,
         },
       ],
       sampleResponse: {

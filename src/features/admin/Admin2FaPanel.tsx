@@ -1,65 +1,61 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck, ShieldOff } from 'lucide-react';
 import { useState } from 'react';
-import { extensionsApi } from '../../api/extensions.api';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
-import { extensionsQueryKeys, useAdmin2FaStatusQuery } from '../../queries/extensions.queries';
+import {
+  useAdmin2FaStatusQuery,
+  useDisableAdmin2FaMutation,
+  useEnableAdmin2FaMutation,
+  useSetupAdmin2FaMutation,
+} from '../../queries/extensions.queries';
 
 export function Admin2FaPanel({ showToast }: { showToast: (msg: string) => void }) {
   const pc = useExtensionsI18n();
-  const qc = useQueryClient();
   const statusQuery = useAdmin2FaStatusQuery();
+  const setupMutation = useSetupAdmin2FaMutation();
+  const enableMutation = useEnableAdmin2FaMutation();
+  const disableMutation = useDisableAdmin2FaMutation();
   const [setupData, setSetupData] = useState<{ secret: string; otpauth_url: string } | null>(null);
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const busy = setupMutation.isPending || enableMutation.isPending || disableMutation.isPending;
   const enabled = Boolean(statusQuery.data?.enabled);
 
   const handleStartSetup = async () => {
-    setBusy(true);
+    if (busy) return;
     setError('');
     try {
-      const res = await extensionsApi.setupAdmin2Fa();
+      const res = await setupMutation.mutateAsync();
       setSetupData({ secret: res.secret, otpauth_url: res.otpauth_url });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Setup failed');
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleEnable = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!setupData) return;
-    setBusy(true);
+    if (!setupData || busy) return;
     setError('');
     try {
-      await extensionsApi.enableAdmin2Fa(setupData.secret, code.trim());
+      await enableMutation.mutateAsync({ secret: setupData.secret, code: code.trim() });
       setSetupData(null);
       setCode('');
-      await qc.invalidateQueries({ queryKey: extensionsQueryKeys.admin2Fa() });
       showToast(pc.admin2FaEnabledToast);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Enable failed');
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleDisable = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
+    if (busy) return;
     setError('');
     try {
-      await extensionsApi.disableAdmin2Fa(code.trim());
+      await disableMutation.mutateAsync(code.trim());
       setCode('');
-      await qc.invalidateQueries({ queryKey: extensionsQueryKeys.admin2Fa() });
       showToast(pc.admin2FaDisabledToast);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Disable failed');
-    } finally {
-      setBusy(false);
     }
   };
 

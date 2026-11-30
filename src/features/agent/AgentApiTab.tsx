@@ -4,43 +4,55 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { Check, Copy, Loader2, Play, RefreshCw, Save, Shield, Terminal } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { agentApi } from '../../api/agent.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
+import {
+  useAgentRotateKeyMutation,
+  useAgentUpdateIpWhitelistMutation,
+  useTestResellerApiMutation,
+} from '../../queries/agent.queries';
 import type { AgentInfo } from '../../types';
 
 interface AgentApiTabProps {
   agent: AgentInfo;
   myDiscountFloor: number;
   apiBaseOrigin: string;
-  onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
 
-export function AgentApiTab({
-  agent,
-  myDiscountFloor,
-  apiBaseOrigin,
-  onRefresh,
-  onToast,
-  onError,
-}: AgentApiTabProps) {
+export function AgentApiTab({ agent, myDiscountFloor, apiBaseOrigin, onToast, onError }: AgentApiTabProps) {
   const ag = useAgentI18n();
+  const aa = useAdminAgentsI18n();
+  const rotateKeyMutation = useAgentRotateKeyMutation();
+  const updateWhitelistMutation = useAgentUpdateIpWhitelistMutation();
+  const testResellerMutation = useTestResellerApiMutation();
   const [copiedKey, setCopiedKey] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [apiOutput, setApiOutput] = useState('');
-  const [apiTesting, setApiTesting] = useState(false);
   const [ipWhitelist, setIpWhitelist] = useState(agent.api_ip_whitelist || '');
-  const [savingWhitelist, setSavingWhitelist] = useState(false);
+  const rotatingKey = rotateKeyMutation.isPending;
+  const savingWhitelist = updateWhitelistMutation.isPending;
+  const apiTesting = testResellerMutation.isPending;
 
   useEffect(() => {
     setIpWhitelist(agent.api_ip_whitelist || '');
   }, [agent.api_ip_whitelist]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleRotateKey = async () => {
+    if (rotatingKey) return;
     const ok = await openConfirm({
       title: ag.apiRotateTitle,
       description: ag.apiRotateDesc,
@@ -48,21 +60,22 @@ export function AgentApiTab({
       tone: 'danger',
     });
     if (!ok) return;
-    await agentApi.rotateKey();
-    await onRefresh();
-    onToast(ag.apiRotatedToast);
+    onError('');
+    try {
+      await rotateKeyMutation.mutateAsync();
+      onToast(ag.apiRotatedToast);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   const runLiveTest = async (endpoint: '/balance' | '/products') => {
-    if (!agent.api_key) return;
-    setApiTesting(true);
+    if (!agent.api_key || apiTesting) return;
     try {
-      const data = await agentApi.testResellerApi(agent.api_key, endpoint);
+      const data = await testResellerMutation.mutateAsync({ apiKey: agent.api_key, endpoint });
       setApiOutput(JSON.stringify(data, null, 2));
     } catch (err) {
       setApiOutput(JSON.stringify({ error: err instanceof Error ? err.message : 'Request failed' }, null, 2));
-    } finally {
-      setApiTesting(false);
     }
   };
 
@@ -101,9 +114,16 @@ export function AgentApiTab({
           <button
             type="button"
             onClick={async () => {
-              await navigator.clipboard.writeText(agent.api_key);
-              setCopiedKey(true);
-              setTimeout(() => setCopiedKey(false), 1800);
+              try {
+                await navigator.clipboard.writeText(agent.api_key);
+                setCopiedKey(true);
+                if (copyTimerRef.current !== null) {
+                  window.clearTimeout(copyTimerRef.current);
+                }
+                copyTimerRef.current = window.setTimeout(() => setCopiedKey(false), 1800);
+              } catch {
+                onToast(agent.api_key);
+              }
             }}
             className="px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
             style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
@@ -117,11 +137,12 @@ export function AgentApiTab({
           </button>
           <button
             type="button"
+            disabled={rotatingKey}
             onClick={() => void handleRotateKey()}
-            className="px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
+            className="px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
             style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${rotatingKey ? 'animate-spin' : ''}`} />
             {ag.apiRotateBtn}
           </button>
         </div>
@@ -203,10 +224,10 @@ export function AgentApiTab({
           type="button"
           disabled={savingWhitelist}
           onClick={async () => {
-            setSavingWhitelist(true);
+            if (savingWhitelist) return;
             onError('');
             try {
-              const res = await agentApi.updateIpWhitelist(ipWhitelist);
+              const res = await updateWhitelistMutation.mutateAsync(ipWhitelist);
               setIpWhitelist(res.api_ip_whitelist);
               onToast(
                 res.count > 0
@@ -215,11 +236,9 @@ export function AgentApiTab({
               );
             } catch (err) {
               onError(err instanceof Error ? err.message : ag.apiWhitelistFailErr);
-            } finally {
-              setSavingWhitelist(false);
             }
           }}
-          className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+          className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
         >
           {savingWhitelist ? (

@@ -5,15 +5,17 @@
 import { Banknote, Loader2, Wallet } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
-import { type AgentMeResponse, agentApi } from '../../api/agent.api';
+import type { AgentMeResponse } from '../../api/agent.api';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
+import { useAgentWithdrawalsQuery, useCreateAgentWithdrawalMutation } from '../../queries/agent-ops.queries';
 
 interface AgentWithdrawalSectionProps {
   balance: number;
+  receivableAmount?: number;
   withdrawalFeePct: number;
   withdrawals: AgentMeResponse['withdrawals'];
-  onRefresh: () => Promise<void>;
+  onRefresh?: () => Promise<void>;
   onRefreshUser: () => void;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
@@ -21,44 +23,62 @@ interface AgentWithdrawalSectionProps {
 
 export function AgentWithdrawalSection({
   balance,
+  receivableAmount = 0,
   withdrawalFeePct,
   withdrawals,
-  onRefresh,
   onRefreshUser,
   onToast,
   onError,
 }: AgentWithdrawalSectionProps) {
   const ag = useAgentI18n();
-  const [wdAmount, setWdAmount] = useState<number>(50);
+  const withdrawalsQuery = useAgentWithdrawalsQuery(true);
+  const createWithdrawalMutation = useCreateAgentWithdrawalMutation();
+  const [wdAmountInput, setWdAmountInput] = useState('50');
   const [wdChannel, setWdChannel] = useState<'alipay' | 'wechat' | 'usdt_trc20'>('alipay');
   const [wdAccount, setWdAccount] = useState('');
   const [wdName, setWdName] = useState('');
-  const [wdSubmitting, setWdSubmitting] = useState(false);
 
-  const safeAmt = Number.isFinite(wdAmount) && wdAmount > 0 ? wdAmount : 0;
+  const effectiveBalance = withdrawalsQuery.data?.balance ?? balance;
+  const effectiveReceivable = withdrawalsQuery.data?.receivable_amount ?? receivableAmount;
+  const effectiveWithdrawals = withdrawalsQuery.data?.withdrawals ?? withdrawals;
+  const maxWithdrawable = Math.max(0, Number((effectiveBalance - effectiveReceivable).toFixed(2)));
+  const parsedAmt = Number(wdAmountInput);
+  const safeAmt = Number.isFinite(parsedAmt) && parsedAmt > 0 ? parsedAmt : 0;
   const estFee = withdrawalFeePct > 0 ? Number(((safeAmt * withdrawalFeePct) / 100).toFixed(2)) : 0;
   const estNet = Number(Math.max(0, safeAmt - estFee).toFixed(2));
+  const wdSubmitting = createWithdrawalMutation.isPending;
 
   const handleSubmitWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
-    setWdSubmitting(true);
+    if (wdSubmitting) return;
+    if (!Number.isFinite(parsedAmt) || parsedAmt < 10) {
+      onError(ag.ovWdFailErr);
+      return;
+    }
     onError('');
     try {
-      await agentApi.createWithdrawal({
-        amount: wdAmount,
+      const res = await createWithdrawalMutation.mutateAsync({
+        amount: parsedAmt,
         channel: wdChannel,
         account_info: wdAccount,
         account_name: wdName,
       });
       setWdAccount('');
       setWdName('');
-      await onRefresh();
       onRefreshUser();
-      onToast(fmt(ag.ovWdSuccessToast, { amount: wdAmount.toFixed(2) }));
+      const offsetAmt = Number(res.offset_amount || 0);
+      if (offsetAmt > 0) {
+        onToast(
+          fmt(ag.ovWdOffsetSuccessToast, {
+            offset: offsetAmt.toFixed(2),
+            amount: parsedAmt.toFixed(2),
+          })
+        );
+      } else {
+        onToast(fmt(ag.ovWdSuccessToast, { amount: parsedAmt.toFixed(2) }));
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : ag.ovWdFailErr);
-    } finally {
-      setWdSubmitting(false);
     }
   };
 
@@ -70,17 +90,40 @@ export function AgentWithdrawalSection({
           <h2 className="font-editorial text-xl font-semibold">{ag.ovWdFormTitle}</h2>
         </div>
 
+        {effectiveReceivable > 0 && (
+          <div
+            role="status"
+            className="px-3 py-2 rounded-xl border text-xs"
+            style={{
+              borderColor: 'var(--warning)',
+              backgroundColor: 'var(--warning-soft)',
+              color: 'var(--warning)',
+            }}
+          >
+            {fmt(ag.ovWdReceivableNotice, {
+              receivable: effectiveReceivable.toFixed(2),
+              max: maxWithdrawable.toFixed(2),
+            })}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="block text-xs font-semibold mb-1">{ag.ovWdAmountLabel}</div>
             <input
               type="number"
               min={10}
-              max={Math.max(10, balance)}
+              max={maxWithdrawable > 0 ? maxWithdrawable : undefined}
               step="0.01"
               required
-              value={wdAmount}
-              onChange={(e) => setWdAmount(Number(e.target.value))}
+              value={wdAmountInput}
+              onChange={(e) => setWdAmountInput(e.target.value)}
+              onBlur={() => {
+                const n = Number(wdAmountInput);
+                if (wdAmountInput.trim() === '' || !Number.isFinite(n)) {
+                  setWdAmountInput('10');
+                }
+              }}
               className="acct-input font-mono-num"
             />
           </div>
@@ -139,7 +182,7 @@ export function AgentWithdrawalSection({
 
         <button
           type="submit"
-          disabled={wdSubmitting || balance < 10}
+          disabled={wdSubmitting || maxWithdrawable < 10}
           className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
         >
@@ -148,7 +191,7 @@ export function AgentWithdrawalSection({
           ) : (
             <Wallet className="w-3.5 h-3.5" />
           )}
-          {fmt(ag.ovWdSubmitBtn, { balance: balance.toFixed(2) })}
+          {fmt(ag.ovWdSubmitBtn, { balance: maxWithdrawable.toFixed(2) })}
         </button>
       </form>
 
@@ -162,7 +205,7 @@ export function AgentWithdrawalSection({
             {ag.ovWdHistoryHint}
           </span>
         </div>
-        {withdrawals.length === 0 ? (
+        {effectiveWithdrawals.length === 0 ? (
           <p className="text-xs py-10 text-center" style={{ color: 'var(--ink-muted)' }}>
             {ag.ovWdHistoryEmpty}
           </p>
@@ -181,7 +224,7 @@ export function AgentWithdrawalSection({
                 </tr>
               </thead>
               <tbody>
-                {withdrawals.map((w) => {
+                {effectiveWithdrawals.map((w) => {
                   const fee = Number(w.fee_amount || 0);
                   const net = Number(w.net_amount ?? w.amount - fee);
                   return (

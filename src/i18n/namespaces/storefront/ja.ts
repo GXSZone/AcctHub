@@ -171,4 +171,6 @@ export const storefrontJa: StorefrontDict = {
   guestLoginRequiredToast: 'ログインしてからご注文ください',
   couponAppliedToast: 'クーポン「{name}」を適用しました（-¥{amount}）',
   restockDoneToast: '{email} への再入荷通知を登録しました',
+  restockEmailInvalid: '正しいメールアドレスを入力してください。',
+  copyFailToast: 'コピーに失敗しました。手動でコピーしてください',
 };

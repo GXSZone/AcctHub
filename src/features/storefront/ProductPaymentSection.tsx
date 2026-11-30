@@ -15,6 +15,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
+import { useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
@@ -72,6 +73,7 @@ export function ProductPaymentSection({
   paymentFeeAmount = 0,
   payableWithFee,
   balanceInsufficient,
+  submitError,
   guestRequiresLogin = false,
   guestLoginReason,
   activeSpecStock,
@@ -89,6 +91,8 @@ export function ProductPaymentSection({
   const sf = useStorefrontI18n();
   const rf = useRiskControlI18n();
   const { formatMoneyFixed } = useDisplayCurrency();
+  const restockInputRef = useRef<HTMLInputElement>(null);
+  const [restockEmailErr, setRestockEmailErr] = useState('');
   const finalPayAmount = payableWithFee ?? totalAmount;
   return (
     <>
@@ -247,6 +251,20 @@ export function ProductPaymentSection({
         )}
       </div>
 
+      {submitError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl border text-xs font-medium leading-relaxed"
+          style={{
+            borderColor: 'var(--danger)',
+            backgroundColor: 'var(--danger-soft)',
+            color: 'var(--danger)',
+          }}
+        >
+          {submitError}
+        </div>
+      )}
+
       {activeSpecStock <= 0 ? (
         <div
           className="p-4 rounded-xl border space-y-2.5 text-xs"
@@ -259,23 +277,44 @@ export function ProductPaymentSection({
           {restockDoneMsg ? (
             <div style={{ color: 'var(--success)' }}>{restockDoneMsg}</div>
           ) : (
-            <div className="flex gap-2">
-              <input
-                type="email"
-                value={restockEmail}
-                onChange={(e) => onRestockEmailChange(e.target.value)}
-                placeholder={sf.restockPlaceholder}
-                className="acct-input h-9 text-xs flex-1"
-              />
-              <button
-                type="button"
-                disabled={restockLoading || !restockEmail.trim()}
-                onClick={onRestockSubscribe}
-                className="h-9 px-3.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap"
-                style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-              >
-                {restockLoading ? sf.restockLoading : sf.restockBtn}
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex gap-2">
+                <input
+                  ref={restockInputRef}
+                  type="email"
+                  value={restockEmail}
+                  onChange={(e) => {
+                    onRestockEmailChange(e.target.value);
+                    if (restockEmailErr) setRestockEmailErr('');
+                  }}
+                  placeholder={sf.restockPlaceholder}
+                  aria-label={sf.restockTitle}
+                  className="acct-input h-9 text-xs flex-1"
+                />
+                <button
+                  type="button"
+                  disabled={restockLoading || !restockEmail.trim()}
+                  onClick={() => {
+                    const trimmed = restockEmail.trim();
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+                      setRestockEmailErr(sf.restockEmailInvalid);
+                      restockInputRef.current?.focus();
+                      return;
+                    }
+                    setRestockEmailErr('');
+                    onRestockSubscribe();
+                  }}
+                  className="h-9 px-3.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
+                >
+                  {restockLoading ? sf.restockLoading : sf.restockBtn}
+                </button>
+              </div>
+              {restockEmailErr && (
+                <div role="alert" className="text-[11px] font-medium" style={{ color: 'var(--danger)' }}>
+                  {restockEmailErr}
+                </div>
+              )}
             </div>
           )}
         </div>

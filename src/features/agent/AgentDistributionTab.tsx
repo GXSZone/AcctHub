@@ -20,7 +20,6 @@ interface AgentDistributionTabProps {
   subAgents: AgentMeResponse['sub_agents'];
   directSubCount: number;
   totalDownlineCount: number;
-  onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -32,7 +31,6 @@ export function AgentDistributionTab({
   subAgents,
   directSubCount,
   totalDownlineCount,
-  onRefresh,
   onToast,
   onError,
 }: AgentDistributionTabProps) {
@@ -101,7 +99,6 @@ export function AgentDistributionTab({
           myDownlineTiers={myDownlineTiers}
           directSubCount={directSubCount}
           totalDownlineCount={totalDownlineCount}
-          onRefresh={onRefresh}
           onToast={onToast}
           onError={onError}
         />
@@ -111,7 +108,6 @@ export function AgentDistributionTab({
         <AgentTiersTab
           myDownlineTiers={myDownlineTiers}
           myDiscountFloor={myDiscountFloor}
-          onRefresh={onRefresh}
           onToast={onToast}
           onError={onError}
         />

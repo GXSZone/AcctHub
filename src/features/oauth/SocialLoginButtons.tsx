@@ -1,8 +1,9 @@
 import type { OAuthProvider, PublicOAuthProviderDto } from '@shared/contracts/oauth.contract';
 import { Loader2 } from 'lucide-react';
 import { useState } from 'react';
-import { oauthApi } from '../../api/oauth.api';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
+import { isSafeNavigateUrl, sanitizeSafeRedirectPath } from '../../lib/uiHelpers';
+import { useStartOAuthMutation } from '../../queries/oauth.queries';
 
 interface SocialLoginButtonsProps {
   providers?: PublicOAuthProviderDto[];
@@ -58,6 +59,7 @@ function ProviderIcon({ provider }: { provider: OAuthProvider }) {
 
 export function SocialLoginButtons({ providers = [], referralCode, onError }: SocialLoginButtonsProps) {
   const oa = useOAuthI18n();
+  const startOAuthMutation = useStartOAuthMutation();
   const [starting, setStarting] = useState<OAuthProvider | null>(null);
 
   const rawProviders = providers.filter((p) => p.enabled).map((p) => p.provider);
@@ -82,12 +84,18 @@ export function SocialLoginButtons({ providers = [], referralCode, onError }: So
     try {
       const currentPath =
         typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/';
-      const res = await oauthApi.startAuthorize({
+      const safeRedirect = currentPath.startsWith('/oauth/')
+        ? '/'
+        : sanitizeSafeRedirectPath(currentPath, '/');
+      const res = await startOAuthMutation.mutateAsync({
         provider,
         mode: 'login',
-        redirect_path: currentPath.startsWith('/oauth/') ? '/' : currentPath,
+        redirect_path: safeRedirect,
         referral_code: referralCode || undefined,
       });
+      if (!isSafeNavigateUrl(res.authorize_url)) {
+        throw new Error(oa.startFailed);
+      }
       window.location.href = res.authorize_url;
     } catch (err) {
       onError(err instanceof Error ? err.message : oa.startFailed);

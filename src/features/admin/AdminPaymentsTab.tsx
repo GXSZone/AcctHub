@@ -4,10 +4,14 @@
 
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import {
+  useSyncAdminPaymentFxMutation,
+  useUpdateAdminPaymentPluginMutation,
+} from '../../queries/admin.queries';
 
 interface PaymentPluginRow {
   id: string;
@@ -26,7 +30,6 @@ interface AdminPaymentsTabProps {
     updated_at: string;
     source: string;
   };
-  onReload: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -34,14 +37,17 @@ interface AdminPaymentsTabProps {
 export function AdminPaymentsTab({
   plugins,
   fxSnapshot,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: AdminPaymentsTabProps) {
   const ac = useAdminCoreI18n();
+  const aa = useAdminAgentsI18n();
   const rf = useRiskControlI18n();
+  const syncFxMutation = useSyncAdminPaymentFxMutation();
+  const updatePluginMutation = useUpdateAdminPaymentPluginMutation();
   const [pluginDrafts, setPluginDrafts] = useState<Record<string, Record<string, string>>>({});
-  const [syncingFx, setSyncingFx] = useState(false);
+  const syncingFx = syncFxMutation.isPending;
+  const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
 
   useEffect(() => {
     const next: Record<string, Record<string, string>> = {};
@@ -62,10 +68,9 @@ export function AdminPaymentsTab({
   }, [plugins]);
 
   const handleSyncFx = async () => {
-    setSyncingFx(true);
+    if (syncingFx) return;
     try {
-      const res = await adminApi.syncPaymentFx();
-      await onReload();
+      const res = await syncFxMutation.mutateAsync();
       if (res.ok) {
         showToast(
           fmt(ac.payFxSyncOkToast, {
@@ -79,8 +84,6 @@ export function AdminPaymentsTab({
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : ac.payFxFailErr);
-    } finally {
-      setSyncingFx(false);
     }
   };
 
@@ -188,36 +191,55 @@ export function AdminPaymentsTab({
                 <div className="flex items-center gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={busyPluginId === pl.id}
                     onClick={async () => {
-                      const patch = Object.fromEntries(
-                        Object.entries(cfg).filter(
-                          ([key, value]) => !Object.hasOwn(pl.secrets_configured ?? {}, key) || value.trim()
-                        )
-                      );
-                      await adminApi.updatePaymentPlugin(pl.id, { config: patch });
-                      await onReload();
-                      onStorefrontUpdated();
-                      showToast(fmt(ac.payConfigSavedToast, { name: pl.name }));
+                      if (busyPluginId !== null) return;
+                      setBusyPluginId(pl.id);
+                      try {
+                        const patch = Object.fromEntries(
+                          Object.entries(cfg).filter(
+                            ([key, value]) => !Object.hasOwn(pl.secrets_configured ?? {}, key) || value.trim()
+                          )
+                        );
+                        await updatePluginMutation.mutateAsync({ id: pl.id, payload: { config: patch } });
+                        onStorefrontUpdated();
+                        showToast(fmt(ac.payConfigSavedToast, { name: pl.name }));
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                      } finally {
+                        setBusyPluginId(null);
+                      }
                     }}
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer disabled:opacity-50"
                     style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
                   >
                     {ac.paySaveBtn}
                   </button>
                   <button
                     type="button"
+                    disabled={busyPluginId === pl.id}
                     onClick={async () => {
-                      await adminApi.updatePaymentPlugin(pl.id, { enabled: !pl.enabled });
-                      await onReload();
-                      onStorefrontUpdated();
-                      showToast(
-                        fmt(ac.payPluginToggledToast, {
-                          name: pl.name,
-                          state: pl.enabled ? ac.payStateDisabled : ac.payStateEnabled,
-                        })
-                      );
+                      if (busyPluginId !== null) return;
+                      setBusyPluginId(pl.id);
+                      try {
+                        await updatePluginMutation.mutateAsync({
+                          id: pl.id,
+                          payload: { enabled: !pl.enabled },
+                        });
+                        onStorefrontUpdated();
+                        showToast(
+                          fmt(ac.payPluginToggledToast, {
+                            name: pl.name,
+                            state: pl.enabled ? ac.payStateDisabled : ac.payStateEnabled,
+                          })
+                        );
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                      } finally {
+                        setBusyPluginId(null);
+                      }
                     }}
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-medium border cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-medium border cursor-pointer disabled:opacity-50"
                     style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
                   >
                     {pl.enabled ? ac.payActionDisable : ac.payActionEnable}

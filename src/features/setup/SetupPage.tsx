@@ -1,12 +1,11 @@
-import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { setAuthToken } from '../../api/http';
-import { setupApi } from '../../api/setup.api';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { toast } from '../../lib/toast';
+import { useInitializeSetupMutation, useSetupStatusQuery } from '../../queries/setup.queries';
 
 interface SetupPageProps {
   onInitialized: () => Promise<void> | void;
@@ -18,10 +17,8 @@ interface SetupPageProps {
 export function SetupPage({ onInitialized }: SetupPageProps) {
   const m = useCommonModalsI18n();
   const navigate = useNavigate();
-  const statusQuery = useQuery({
-    queryKey: ['setup', 'status'],
-    queryFn: () => setupApi.status(),
-  });
+  const statusQuery = useSetupStatusQuery(true, 1);
+  const initMutation = useInitializeSetupMutation();
 
   const [setupSecret, setSetupSecret] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
@@ -29,7 +26,7 @@ export function SetupPage({ onInitialized }: SetupPageProps) {
   const [displayName, setDisplayName] = useState(() => m.stpDefaultName);
   const [brandName, setBrandName] = useState('AcctHub');
   const [brandTagline, setBrandTagline] = useState(() => m.stpDefaultTagline);
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = initMutation.isPending;
 
   if (statusQuery.isLoading) {
     return (
@@ -76,10 +73,10 @@ export function SetupPage({ onInitialized }: SetupPageProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     toast.clearErrors();
-    setSubmitting(true);
     try {
-      const res = await setupApi.initialize({
+      const res = await initMutation.mutateAsync({
         setup_secret: setupSecret,
         admin_email: adminEmail,
         admin_password: adminPassword,
@@ -92,8 +89,6 @@ export function SetupPage({ onInitialized }: SetupPageProps) {
       navigate('/admin', { replace: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : m.stpInitErr);
-    } finally {
-      setSubmitting(false);
     }
   };
 

@@ -3,12 +3,15 @@
  */
 
 import type {
+  AgentMeDto,
+  AgentWithdrawalCreateResultDto,
+  AgentWithdrawalListDto,
+} from '@shared/contracts/agent.contract';
+import type {
   AgentInfo,
   AgentTierInfo,
-  AgentWithdrawalRecord,
   Announcement,
   EmailDeliveryLogRow,
-  OrderRecord,
   PaymentIntentInfo,
   SiteMailConfigPublic,
   SupportTicketRecord,
@@ -46,73 +49,7 @@ export interface AgentPricingProductRow {
   specs: AgentPricingSpecRow[];
 }
 
-export interface AgentMeResponse {
-  agent: AgentInfo | null;
-  tier: AgentTierInfo | null;
-  next_tier: AgentTierInfo | null;
-  all_tiers: AgentTierInfo[];
-  my_downline_tiers: AgentTierInfo[];
-  total_recharged: number;
-  balance: number;
-  sub_agents: Array<{
-    id: number;
-    parent_agent_id: number | null;
-    depth: number;
-    slug: string;
-    brand_name: string;
-    primary_domain: string | null;
-    status: string;
-    tier_id: number | null;
-    owner_email: string;
-    total_recharged: number;
-    tier_name: string | null;
-    discount_rate: number | null;
-    total_revenue: number;
-    total_commission: number;
-    sub_count: number;
-    created_at: string;
-  }>;
-  direct_sub_count: number;
-  total_downline_count: number;
-  commission_ledger: Array<{
-    id: number;
-    order_no: string;
-    hop_distance: number;
-    reward_type: string;
-    amount: number;
-    note: string;
-    source_slug: string | null;
-    source_brand: string | null;
-    created_at: string;
-  }>;
-  withdrawals: AgentWithdrawalRecord[];
-  recharge_records: Array<{
-    id: number;
-    amount: number;
-    payment_method: string;
-    unlocked_tier_name: string;
-    created_at: string;
-  }>;
-  recent_orders: Array<
-    Pick<
-      OrderRecord,
-      | 'order_no'
-      | 'public_order_no'
-      | 'product_title'
-      | 'contact_email'
-      | 'quantity'
-      | 'total_amount'
-      | 'commission_amount'
-      | 'status'
-    > & { mail_status?: 'pending' | 'sent' | 'disabled' | 'failed' | null }
-  >;
-  withdrawal_fee_pct?: number;
-  domain_config: {
-    neutral_base_domain: string;
-    saas_cname_target: string;
-    cf_saas_enabled: boolean;
-  };
-}
+export type AgentMeResponse = AgentMeDto;
 
 export const agentApi = {
   getTiers: () =>
@@ -341,13 +278,15 @@ export const agentApi = {
       body: JSON.stringify(payload),
     }),
 
+  listWithdrawals: () => apiRequest<AgentWithdrawalListDto>('/api/agent/withdrawals'),
+
   createWithdrawal: (payload: {
     amount: number;
     channel: 'alipay' | 'wechat' | 'usdt_trc20';
     account_info: string;
     account_name?: string;
   }) =>
-    apiRequest<{ ok: boolean; id: number; balance: number }>('/api/agent/withdrawals', {
+    apiRequest<AgentWithdrawalCreateResultDto>('/api/agent/withdrawals', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

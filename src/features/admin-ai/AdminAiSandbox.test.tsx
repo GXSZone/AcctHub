@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { AdminAiSandbox } from './AdminAiSandbox';
@@ -48,14 +49,16 @@ function markup(selection: number) {
     risk_notice: '',
   };
   return renderToStaticMarkup(
-    <AdminAiSandbox
-      products={[
-        { ...settings, id: 1, title: '实际商品甲' },
-        { ...settings, id: 2, title: '实际商品乙' },
-      ]}
-      onAppliedToProduct={vi.fn()}
-      showToast={vi.fn()}
-    />
+    <QueryClientProvider client={new QueryClient()}>
+      <AdminAiSandbox
+        products={[
+          { ...settings, id: 1, title: '实际商品甲' },
+          { ...settings, id: 2, title: '实际商品乙' },
+        ]}
+        onAppliedToProduct={vi.fn()}
+        showToast={vi.fn()}
+      />
+    </QueryClientProvider>
   );
 }
 

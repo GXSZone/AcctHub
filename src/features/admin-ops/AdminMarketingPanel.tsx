@@ -4,12 +4,19 @@
 
 import { Check, Copy, Gift, Plus, Tag, Ticket, Trash2 } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
-import { adminApi } from '../../api/admin.api';
+import { useEffect, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
+import {
+  useCreateAdminCouponMutation,
+  useDeleteAdminCdkMutation,
+  useDeleteAdminCouponMutation,
+  useGenerateAdminCdksMutation,
+  useToggleAdminCouponMutation,
+} from '../../queries/admin-ops.queries';
 import type { CouponRecord, RechargeCdkRecord } from '../../types';
 import { AdminAffiliateSettingsCard } from './AdminAffiliateSettingsCard';
 
@@ -20,7 +27,6 @@ export function AdminMarketingPanel({
   cdks,
   settingsDraft,
   setSettingsDraft,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: {
@@ -28,26 +34,42 @@ export function AdminMarketingPanel({
   cdks: RechargeCdkRecord[];
   settingsDraft?: Record<string, string>;
   setSettingsDraft?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  onReload: () => Promise<void>;
   onStorefrontUpdated?: () => void;
   showToast: (msg: string) => void;
 }) {
   const ao = useAdminOpsI18n();
   const ac = useAdminCoreI18n();
+  const aa = useAdminAgentsI18n();
+  const createCouponMutation = useCreateAdminCouponMutation();
+  const toggleCouponMutation = useToggleAdminCouponMutation();
+  const deleteCouponMutation = useDeleteAdminCouponMutation();
+  const generateCdksMutation = useGenerateAdminCdksMutation();
+  const deleteCdkMutation = useDeleteAdminCdkMutation();
   const [subTab, setSubTab] = useState<MarketingSubTab>('coupons');
 
   const [cpnCode, setCpnCode] = useState('');
   const [cpnName, setCpnName] = useState('');
   const [cpnType, setCpnType] = useState<'fixed' | 'percent'>('fixed');
-  const [cpnVal, setCpnVal] = useState(10);
-  const [cpnMin, setCpnMin] = useState(50);
-  const [cpnMax, setCpnMax] = useState(100);
+  const [cpnVal, setCpnVal] = useState('10');
+  const [cpnMin, setCpnMin] = useState('50');
+  const [cpnMax, setCpnMax] = useState('100');
+  const creatingCoupon = createCouponMutation.isPending;
+  const [busyCouponId, setBusyCouponId] = useState<number | null>(null);
 
-  const [cdkAmt, setCdkAmt] = useState(100);
-  const [cdkCount, setCdkCount] = useState(5);
+  const [cdkAmt, setCdkAmt] = useState('100');
+  const [cdkCount, setCdkCount] = useState('5');
   const [cdkNote, setCdkNote] = useState('');
+  const generatingCdk = generateCdksMutation.isPending;
+  const [deletingCdkId, setDeletingCdkId] = useState<number | null>(null);
   const [lastBatch, setLastBatch] = useState<string[]>([]);
   const [copiedBatch, setCopiedBatch] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const tabs: Array<{
     id: MarketingSubTab;
@@ -106,18 +128,29 @@ export function AdminMarketingPanel({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const res = await adminApi.createCoupon({
-                code: cpnCode || undefined,
-                name: cpnName || ao.mktCouponDefaultName,
-                discount_type: cpnType,
-                discount_value: cpnVal,
-                min_order_amount: cpnMin,
-                max_uses: cpnMax,
-              });
-              setCpnCode('');
-              setCpnName('');
-              await onReload();
-              showToast(fmt(ao.mktCouponCreatedToast, { code: res.code }));
+              if (creatingCoupon) return;
+              const valNum = Number(cpnVal);
+              const minNum = Number(cpnMin || 0);
+              const maxNum = Number(cpnMax || 0);
+              if (!Number.isFinite(valNum) || valNum <= 0) {
+                showToast(aa.domActionFailErr);
+                return;
+              }
+              try {
+                const res = await createCouponMutation.mutateAsync({
+                  code: cpnCode || undefined,
+                  name: cpnName || ao.mktCouponDefaultName,
+                  discount_type: cpnType,
+                  discount_value: valNum,
+                  min_order_amount: Number.isFinite(minNum) && minNum >= 0 ? minNum : 0,
+                  max_uses: Number.isFinite(maxNum) && maxNum >= 0 ? maxNum : 0,
+                });
+                setCpnCode('');
+                setCpnName('');
+                showToast(fmt(ao.mktCouponCreatedToast, { code: res.code }));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+              }
             }}
             className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs"
           >
@@ -143,10 +176,11 @@ export function AdminMarketingPanel({
             </select>
             <input
               type="number"
-              min={1}
+              min={0.01}
+              step="any"
               required
               value={cpnVal}
-              onChange={(e) => setCpnVal(Number(e.target.value))}
+              onChange={(e) => setCpnVal(e.target.value)}
               placeholder={cpnType === 'percent' ? ao.mktValPercentPh : ao.mktValFixedPh}
               className="acct-input font-mono-num"
             />
@@ -154,7 +188,7 @@ export function AdminMarketingPanel({
               type="number"
               min={0}
               value={cpnMin}
-              onChange={(e) => setCpnMin(Number(e.target.value))}
+              onChange={(e) => setCpnMin(e.target.value)}
               placeholder={ao.mktMinPh}
               className="acct-input font-mono-num"
             />
@@ -162,13 +196,14 @@ export function AdminMarketingPanel({
               type="number"
               min={0}
               value={cpnMax}
-              onChange={(e) => setCpnMax(Number(e.target.value))}
+              onChange={(e) => setCpnMax(e.target.value)}
               placeholder={ao.mktMaxPh}
               className="acct-input font-mono-num"
             />
             <button
               type="submit"
-              className="sm:col-span-2 lg:col-span-6 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
+              disabled={creatingCoupon}
+              className="sm:col-span-2 lg:col-span-6 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
             >
               <Plus className="w-3.5 h-3.5" />
@@ -205,11 +240,22 @@ export function AdminMarketingPanel({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
+                    disabled={busyCouponId === c.id}
                     onClick={async () => {
-                      await adminApi.toggleCoupon(c.id, c.is_active ? 0 : 1);
-                      await onReload();
+                      if (busyCouponId !== null) return;
+                      setBusyCouponId(c.id);
+                      try {
+                        await toggleCouponMutation.mutateAsync({
+                          id: c.id,
+                          isActive: c.is_active ? 0 : 1,
+                        });
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                      } finally {
+                        setBusyCouponId(null);
+                      }
                     }}
-                    className="px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+                    className="px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer disabled:opacity-50"
                     style={{
                       backgroundColor: c.is_active ? 'var(--success-soft)' : 'var(--bg-subtle)',
                       color: c.is_active ? 'var(--success)' : 'var(--ink-muted)',
@@ -219,7 +265,10 @@ export function AdminMarketingPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={busyCouponId === c.id}
+                    aria-label={ao.mktDeleteCouponTitle}
                     onClick={async () => {
+                      if (busyCouponId !== null) return;
                       const ok = await openConfirm({
                         title: ao.mktDeleteCouponTitle,
                         description: fmt(ao.mktDeleteCouponDesc, { code: c.code }),
@@ -227,10 +276,16 @@ export function AdminMarketingPanel({
                         tone: 'danger',
                       });
                       if (!ok) return;
-                      await adminApi.deleteCoupon(c.id);
-                      await onReload();
+                      setBusyCouponId(c.id);
+                      try {
+                        await deleteCouponMutation.mutateAsync(c.id);
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                      } finally {
+                        setBusyCouponId(null);
+                      }
                     }}
-                    className="p-1.5 rounded-lg cursor-pointer"
+                    className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                     style={{ color: 'var(--danger)' }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -256,15 +311,25 @@ export function AdminMarketingPanel({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const res = await adminApi.generateCdks({
-                amount: cdkAmt,
-                count: cdkCount,
-                batch_note: cdkNote,
-              });
-              setLastBatch(res.generated);
-              setCdkNote('');
-              await onReload();
-              showToast(fmt(ao.mktCdkGeneratedToast, { count: res.count, amount: cdkAmt }));
+              if (generatingCdk) return;
+              const amtNum = Number(cdkAmt);
+              const countNum = Number(cdkCount);
+              if (!Number.isFinite(amtNum) || amtNum <= 0 || !Number.isFinite(countNum) || countNum < 1) {
+                showToast(aa.domActionFailErr);
+                return;
+              }
+              try {
+                const res = await generateCdksMutation.mutateAsync({
+                  amount: amtNum,
+                  count: countNum,
+                  batch_note: cdkNote,
+                });
+                setLastBatch(res.generated);
+                setCdkNote('');
+                showToast(fmt(ao.mktCdkGeneratedToast, { count: res.count, amount: amtNum }));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+              }
             }}
             className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs"
           >
@@ -277,7 +342,7 @@ export function AdminMarketingPanel({
                 min={1}
                 required
                 value={cdkAmt}
-                onChange={(e) => setCdkAmt(Number(e.target.value))}
+                onChange={(e) => setCdkAmt(e.target.value)}
                 className="acct-input font-mono-num"
               />
             </div>
@@ -291,7 +356,7 @@ export function AdminMarketingPanel({
                 max={50}
                 required
                 value={cdkCount}
-                onChange={(e) => setCdkCount(Number(e.target.value))}
+                onChange={(e) => setCdkCount(e.target.value)}
                 className="acct-input font-mono-num"
               />
             </div>
@@ -308,7 +373,8 @@ export function AdminMarketingPanel({
             </div>
             <button
               type="submit"
-              className="sm:col-span-3 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1"
+              disabled={generatingCdk}
+              className="sm:col-span-3 py-2 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1 disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
             >
               <Plus className="w-3.5 h-3.5" />
@@ -328,9 +394,14 @@ export function AdminMarketingPanel({
                 <button
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(lastBatch.join('\n'));
-                    setCopiedBatch(true);
-                    setTimeout(() => setCopiedBatch(false), 1600);
+                    try {
+                      await navigator.clipboard.writeText(lastBatch.join('\n'));
+                      setCopiedBatch(true);
+                      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopiedBatch(false), 1600);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                    }
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 text-[11px] font-medium cursor-pointer"
                   style={{ color: 'var(--ink-primary)' }}
@@ -374,11 +445,20 @@ export function AdminMarketingPanel({
                   {k.status === 'available' && (
                     <button
                       type="button"
+                      disabled={deletingCdkId === k.id}
+                      aria-label={ao.mktDeleteConfirmBtn}
                       onClick={async () => {
-                        await adminApi.deleteCdk(k.id);
-                        await onReload();
+                        if (deletingCdkId !== null) return;
+                        setDeletingCdkId(k.id);
+                        try {
+                          await deleteCdkMutation.mutateAsync(k.id);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                        } finally {
+                          setDeletingCdkId(null);
+                        }
                       }}
-                      className="p-1 rounded cursor-pointer"
+                      className="p-1 rounded cursor-pointer disabled:opacity-50"
                       style={{ color: 'var(--danger)' }}
                     >
                       <Trash2 className="w-3 h-3" />
@@ -396,7 +476,6 @@ export function AdminMarketingPanel({
         <AdminAffiliateSettingsCard
           settingsDraft={settingsDraft}
           setSettingsDraft={setSettingsDraft}
-          onReload={onReload}
           onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />

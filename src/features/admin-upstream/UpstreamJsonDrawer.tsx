@@ -6,6 +6,8 @@ import { Check, Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { UpstreamItemRecord } from '../../api/upstream.api';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
+import { toast } from '../../lib/toast';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
 
 interface UpstreamJsonDrawerProps {
@@ -15,8 +17,16 @@ interface UpstreamJsonDrawerProps {
 
 export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerProps) {
   const au = useAdminUpstreamI18n();
+  const m = useCommonModalsI18n();
   const drawerRef = useRef<HTMLDialogElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const dlg = drawerRef.current;
@@ -52,7 +62,12 @@ export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerP
               </div>
               <h3 className="font-semibold text-sm truncate max-w-md">{inspectItem.raw_title}</h3>
             </div>
-            <button type="button" onClick={handleClose} className="p-1.5 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={handleClose}
+              className="p-1.5 rounded-lg cursor-pointer"
+              aria-label={m.closeBtnAria}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -61,9 +76,14 @@ export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerP
               <button
                 type="button"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(JSON.stringify(inspectItem.raw_payload, null, 2));
-                  setCopiedJson(true);
-                  setTimeout(() => setCopiedJson(false), 1500);
+                  try {
+                    await navigator.clipboard.writeText(JSON.stringify(inspectItem.raw_payload, null, 2));
+                    setCopiedJson(true);
+                    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = window.setTimeout(() => setCopiedJson(false), 1500);
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : au.opFailedFallback);
+                  }
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs cursor-pointer"
                 style={{ borderColor: 'var(--border-color)' }}

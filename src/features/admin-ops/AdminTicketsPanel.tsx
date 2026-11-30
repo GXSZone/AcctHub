@@ -2,46 +2,54 @@
  * 全站售后工单总控中心（含上游一键换新补采）
  */
 
-import { Headphones, Send } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { upstreamApi } from '../../api/upstream.api';
+import { Headphones, Loader2, Send } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
-import type { SupportTicketRecord, TicketMessageRecord } from '../../types';
+import {
+  useAdminTicketDetailQuery,
+  useReplaceTicketViaUpstreamMutation,
+  useReplyAdminTicketMutation,
+  useRetryReplacementEmailMutation,
+  useUpdateAdminTicketStatusMutation,
+} from '../../queries/admin-ops.queries';
+import type { SupportTicketRecord } from '../../types';
 
 export function AdminTicketsPanel({
   tickets,
-  onReload,
   showToast,
 }: {
   tickets: SupportTicketRecord[];
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }) {
   const ao = useAdminOpsI18n();
-  const [active, setActive] = useState<{
-    ticket: SupportTicketRecord;
-    messages: TicketMessageRecord[];
-    replacementMailStatus: string | null;
-  } | null>(null);
+  const aa = useAdminAgentsI18n();
+  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const detailQuery = useAdminTicketDetailQuery(selectedTicketId);
+  const replyMutation = useReplyAdminTicketMutation();
+  const statusMutation = useUpdateAdminTicketStatusMutation();
+  const replaceUpstreamMutation = useReplaceTicketViaUpstreamMutation();
+  const retryEmailMutation = useRetryReplacementEmailMutation();
+  const active = selectedTicketId !== null ? (detailQuery.data ?? null) : null;
   const [drafts, setDrafts] = useState<Record<number, string>>({});
-  const selectedTicket = useRef<number | null>(null);
-  const detailRequest = useRef(0);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
   const activeId = active?.ticket.id;
   const reply = activeId === undefined ? '' : (drafts[activeId] ?? '');
-  const [sending, setSending] = useState(false);
-  const [replacingUpstream, setReplacingUpstream] = useState(false);
+  const replacingUpstream = replaceUpstreamMutation.isPending;
+  const retryingEmail = retryEmailMutation.isPending;
+  const sending = replyMutation.isPending;
+  const updatingStatus = statusMutation.isPending;
 
-  const openDetail = async (id: number, select = false) => {
-    if (select) selectedTicket.current = id;
-    if (selectedTicket.current !== id) return;
-    const requestId = ++detailRequest.current;
-    const res = await adminApi.getTicket(id);
-    if (requestId === detailRequest.current && selectedTicket.current === res.ticket.id) setActive(res);
-  };
+  useEffect(() => {
+    if (!detailQuery.error) return;
+    showToastRef.current(
+      detailQuery.error instanceof Error ? detailQuery.error.message : aa.domActionFailErr
+    );
+  }, [detailQuery.error, aa.domActionFailErr]);
 
   return (
     <div className="paper-card rounded-2xl p-6 space-y-4">
@@ -58,7 +66,22 @@ export function AdminTicketsPanel({
         </span>
       </div>
 
-      {active ? (
+      {selectedTicketId !== null && !active ? (
+        <div className="py-10 flex flex-col items-center justify-center gap-3 text-xs">
+          {detailQuery.isLoading ? (
+            <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSelectedTicketId(null)}
+              className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--border-strong)' }}
+            >
+              {ao.tkBackBtn}
+            </button>
+          )}
+        </div>
+      ) : active ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -76,24 +99,24 @@ export function AdminTicketsPanel({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={updatingStatus}
                 onClick={async () => {
-                  await adminApi.updateTicketStatus(active.ticket.id, 'resolved');
-                  await openDetail(active.ticket.id);
-                  await onReload();
-                  showToast(ao.tkResolvedToast);
+                  if (updatingStatus) return;
+                  try {
+                    await statusMutation.mutateAsync({ id: active.ticket.id, status: 'resolved' });
+                    showToast(ao.tkResolvedToast);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                  }
                 }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
                 style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
               >
                 {ao.tkMarkResolvedBtn}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  selectedTicket.current = null;
-                  detailRequest.current += 1;
-                  setActive(null);
-                }}
+                onClick={() => setSelectedTicketId(null)}
                 className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
@@ -119,9 +142,11 @@ export function AdminTicketsPanel({
                   tone: 'accent',
                 });
                 if (!ok) return;
-                setReplacingUpstream(true);
                 try {
-                  const res = await upstreamApi.replaceTicketViaUpstream(active.ticket.id, { quantity: 1 });
+                  const res = await replaceUpstreamMutation.mutateAsync({
+                    ticketId: active.ticket.id,
+                    payload: { quantity: 1 },
+                  });
                   if (res.status !== 'delivered' && !['pending', 'timeout_unknown'].includes(res.status)) {
                     throw new Error(res.errorMessage || ao.tkReplaceFailErr);
                   }
@@ -136,12 +161,8 @@ export function AdminTicketsPanel({
                           res.mailStatus === 'sent' ? ao.tkReplaceMailSent : ao.tkReplaceMailUnconfirmed,
                         ].join(' ')
                   );
-                  await openDetail(active.ticket.id);
-                  await onReload();
                 } catch (err) {
                   showToast(err instanceof Error ? err.message : ao.tkReplaceFailErr);
-                } finally {
-                  setReplacingUpstream(false);
                 }
               }}
             />
@@ -163,14 +184,15 @@ export function AdminTicketsPanel({
           {active.replacementMailStatus && active.replacementMailStatus !== 'sent' && (
             <button
               type="button"
-              className="text-xs underline"
+              disabled={retryingEmail}
+              className="text-xs underline cursor-pointer disabled:opacity-50"
               onClick={async () => {
+                if (retryingEmail) return;
                 try {
-                  const result = await upstreamApi.retryReplacementEmail(active.ticket.id);
+                  const result = await retryEmailMutation.mutateAsync(active.ticket.id);
                   showToast(
                     result.mailStatus === 'sent' ? ao.tkReplaceMailSent : ao.tkReplaceMailUnconfirmed
                   );
-                  await openDetail(active.ticket.id);
                 } catch (err) {
                   showToast(err instanceof Error ? err.message : ao.tkReplaceMailUnconfirmed);
                 }
@@ -206,18 +228,19 @@ export function AdminTicketsPanel({
             onSubmit={async (e) => {
               e.preventDefault();
               const ticketId = active.ticket.id;
-              if (ticketId !== selectedTicket.current || !reply.trim()) return;
-              setSending(true);
+              if (ticketId !== selectedTicketId || !reply.trim() || sending) return;
               try {
-                await adminApi.replyTicket(ticketId, reply, 'admin_replied');
+                await replyMutation.mutateAsync({
+                  id: ticketId,
+                  content: reply,
+                  status: 'admin_replied',
+                });
                 setDrafts((previous) =>
                   previous[ticketId] === reply ? { ...previous, [ticketId]: '' } : previous
                 );
-                await openDetail(ticketId);
-                await onReload();
                 showToast(ao.tkRepliedToast);
-              } finally {
-                setSending(false);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : aa.domActionFailErr);
               }
             }}
             className="flex gap-2"
@@ -253,7 +276,7 @@ export function AdminTicketsPanel({
             <button
               key={tk.id}
               type="button"
-              onClick={() => void openDetail(tk.id, true)}
+              onClick={() => setSelectedTicketId(tk.id)}
               className="w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer"
               style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
             >

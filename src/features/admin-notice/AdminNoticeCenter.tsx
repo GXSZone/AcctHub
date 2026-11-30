@@ -4,19 +4,50 @@
 
 import { BellRing, BookOpen, Megaphone, Newspaper, Users } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { agentApi } from '../../api/agent.api';
-import { tenantAgentApi } from '../../api/tenant-agent.api';
+import { useEffect, useMemo, useState } from 'react';
 import { WelcomePopupModal } from '../../components/WelcomePopupModal';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
+import { useUpdateAdminSettingsMutation } from '../../queries/admin.queries';
+import {
+  useCreateAdminAnnouncementMutation,
+  useDeleteAdminAnnouncementMutation,
+  useDeleteAdminDownlinePopupHistoryMutation,
+  useUpdateAdminAnnouncementMutation,
+} from '../../queries/admin-ops.queries';
+import {
+  useAgentHelpQuery,
+  useCreateAgentAnnouncementMutation,
+  useDeleteAgentAnnouncementMutation,
+  useDeleteAgentDownlinePopupHistoryMutation,
+  useUpdateAgentAnnouncementMutation,
+  useUpdateAgentNoticeSettingsMutation,
+} from '../../queries/agent-ops.queries';
 import type { Announcement } from '../../types';
 import { AdminHelpTab, type HelpArticleRow } from '../admin/AdminHelpTab';
 import { NoticeDownlinesSection } from './NoticeDownlinesSection';
 import { NoticeListSection } from './NoticeListSection';
 import { NoticePopupSection } from './NoticePopupSection';
 import { NoticeTickerSection } from './NoticeTickerSection';
+
+const NOTICE_SETTING_KEYS = [
+  'ticker_enabled',
+  'ticker_mode',
+  'ticker_include_notices',
+  'announcement_banner',
+  'popup_enabled',
+  'popup_frequency',
+  'popup_title',
+  'popup_content',
+  'popup_version',
+  'downline_popup_enabled',
+  'downline_popup_frequency',
+  'downline_popup_title',
+  'downline_popup_content',
+  'downline_popup_version',
+  'downline_popup_history',
+] as const;
 
 export type NoticeSubTab = 'ticker' | 'popup' | 'notices' | 'downlines' | 'help';
 
@@ -27,8 +58,7 @@ interface AdminNoticeCenterProps {
   setSettingsDraft: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   announcements: Announcement[];
   helpArticles?: HelpArticleRow[];
-  onReload: () => Promise<void>;
-  onStorefrontUpdated: () => void;
+  onStorefrontUpdated?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -39,13 +69,12 @@ export function AdminNoticeCenter({
   setSettingsDraft,
   announcements,
   helpArticles,
-  onReload,
   onStorefrontUpdated,
   showToast,
 }: AdminNoticeCenterProps) {
   const an = useAdminNoticeI18n();
+  const aa = useAdminAgentsI18n();
   const [subTab, setSubTab] = useState<NoticeSubTab>(initialSubTab);
-  const [agentHelpArticles, setAgentHelpArticles] = useState<HelpArticleRow[]>([]);
   const [previewPopupOpen, setPreviewPopupOpen] = useState(false);
   const [previewDownlinePopup, setPreviewDownlinePopup] = useState<{
     open: boolean;
@@ -55,20 +84,20 @@ export function AdminNoticeCenter({
 
   const isAgent = mode === 'agent';
   const siteLabel = isAgent ? an.siteLabelAgent : an.siteLabelAdmin;
+  const agentHelpQuery = useAgentHelpQuery(isAgent);
+  const agentHelpArticles: HelpArticleRow[] = agentHelpQuery.data?.items ?? [];
 
-  const loadAgentHelp = useCallback(async () => {
-    if (!isAgent) return;
-    try {
-      const res = await tenantAgentApi.listHelp();
-      setAgentHelpArticles(res.items || []);
-    } catch {
-      /* 忽略加载异常，列表保持当前态 */
-    }
-  }, [isAgent]);
+  const updateAdminSettingsMutation = useUpdateAdminSettingsMutation();
+  const createAdminAnnouncementMutation = useCreateAdminAnnouncementMutation();
+  const updateAdminAnnouncementMutation = useUpdateAdminAnnouncementMutation();
+  const deleteAdminAnnouncementMutation = useDeleteAdminAnnouncementMutation();
+  const deleteAdminPopupHistoryMutation = useDeleteAdminDownlinePopupHistoryMutation();
 
-  useEffect(() => {
-    void loadAgentHelp();
-  }, [loadAgentHelp]);
+  const updateAgentNoticeSettingsMutation = useUpdateAgentNoticeSettingsMutation();
+  const createAgentAnnouncementMutation = useCreateAgentAnnouncementMutation();
+  const updateAgentAnnouncementMutation = useUpdateAgentAnnouncementMutation();
+  const deleteAgentAnnouncementMutation = useDeleteAgentAnnouncementMutation();
+  const deleteAgentPopupHistoryMutation = useDeleteAgentDownlinePopupHistoryMutation();
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -86,17 +115,27 @@ export function AdminNoticeCenter({
   );
 
   const persistSettings = async (nextDraft: Record<string, string>, toastMsg: string) => {
-    if (isAgent) await agentApi.updateNoticeSettings(nextDraft);
-    else await adminApi.updateSettings(nextDraft);
-    await onReload();
-    onStorefrontUpdated();
-    showToast(toastMsg);
+    try {
+      if (isAgent) {
+        await updateAgentNoticeSettingsMutation.mutateAsync(nextDraft);
+      } else {
+        const noticeOnlyPatch: Record<string, string> = {};
+        for (const key of NOTICE_SETTING_KEYS) {
+          const val = nextDraft[key];
+          if (typeof val === 'string') noticeOnlyPatch[key] = val;
+        }
+        await updateAdminSettingsMutation.mutateAsync(noticeOnlyPatch);
+      }
+      onStorefrontUpdated?.();
+      showToast(toastMsg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    }
   };
 
   const deleteDownlinePopupHistory = async (historyId: string) => {
-    if (isAgent) await agentApi.deleteDownlinePopupHistory(historyId);
-    else await adminApi.deleteDownlinePopupHistory(historyId);
-    await onReload();
+    if (isAgent) await deleteAgentPopupHistoryMutation.mutateAsync(historyId);
+    else await deleteAdminPopupHistoryMutation.mutateAsync(historyId);
   };
 
   const createAnnouncement = async (payload: {
@@ -106,8 +145,9 @@ export function AdminNoticeCenter({
     audience: 'storefront' | 'direct_downlines';
     is_pinned: boolean;
   }) => {
-    if (isAgent) await agentApi.createAnnouncement(payload);
-    else await adminApi.createAnnouncement(payload);
+    if (isAgent) await createAgentAnnouncementMutation.mutateAsync(payload);
+    else await createAdminAnnouncementMutation.mutateAsync(payload);
+    onStorefrontUpdated?.();
   };
 
   const updateAnnouncement = async (
@@ -120,13 +160,15 @@ export function AdminNoticeCenter({
       is_pinned?: boolean;
     }
   ) => {
-    if (isAgent) await agentApi.updateAnnouncement(id, payload);
-    else await adminApi.updateAnnouncement(id, payload);
+    if (isAgent) await updateAgentAnnouncementMutation.mutateAsync({ id, payload });
+    else await updateAdminAnnouncementMutation.mutateAsync({ id, payload });
+    onStorefrontUpdated?.();
   };
 
   const deleteAnnouncement = async (id: number) => {
-    if (isAgent) await agentApi.deleteAnnouncement(id);
-    else await adminApi.deleteAnnouncement(id);
+    if (isAgent) await deleteAgentAnnouncementMutation.mutateAsync(id);
+    else await deleteAdminAnnouncementMutation.mutateAsync(id);
+    onStorefrontUpdated?.();
   };
 
   const tickerEnabled = (settingsDraft.ticker_enabled ?? 'true') !== 'false';
@@ -259,8 +301,6 @@ export function AdminNoticeCenter({
           onCreate={createAnnouncement}
           onUpdate={updateAnnouncement}
           onDelete={deleteAnnouncement}
-          onReload={onReload}
-          onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />
       )}
@@ -283,7 +323,6 @@ export function AdminNoticeCenter({
           onCreate={createAnnouncement}
           onUpdate={updateAnnouncement}
           onDelete={deleteAnnouncement}
-          onReload={onReload}
           showToast={showToast}
         />
       )}
@@ -292,11 +331,7 @@ export function AdminNoticeCenter({
         <AdminHelpTab
           mode={mode}
           articles={activeHelpArticles}
-          onReload={async () => {
-            if (isAgent) await loadAgentHelp();
-            else await onReload();
-            onStorefrontUpdated();
-          }}
+          onStorefrontUpdated={onStorefrontUpdated}
           showToast={showToast}
         />
       )}

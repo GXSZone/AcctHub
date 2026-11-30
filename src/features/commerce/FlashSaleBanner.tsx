@@ -25,12 +25,21 @@ export function FlashSaleBanner({ flashSale }: { flashSale?: FlashSaleSnapshot }
   const activeOrUpcoming =
     flashSale &&
     (flashSale.status === 'active' || flashSale.status === 'upcoming' || flashSale.status === 'sold_out');
+  const countdownTargetIso = flashSale?.status === 'upcoming' ? flashSale.start_at : flashSale?.end_at;
 
   useEffect(() => {
-    if (!activeOrUpcoming || flashSale.status === 'sold_out') return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    if (!activeOrUpcoming || flashSale.status === 'sold_out' || !countdownTargetIso) return;
+    const targetMs = Date.parse(countdownTargetIso);
+    if (!Number.isFinite(targetMs) || targetMs <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      if (now >= targetMs) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeOrUpcoming, flashSale?.status]);
+  }, [activeOrUpcoming, countdownTargetIso, flashSale?.status]);
 
   if (!activeOrUpcoming || !flashSale) return null;
 

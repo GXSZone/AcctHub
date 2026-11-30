@@ -5,6 +5,7 @@
 import { Loader2, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef } from 'react';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useTotpI18n } from '../../i18n/namespaces/totp';
 import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
 
@@ -38,6 +39,7 @@ export function TotpModals({
   onCloseBatch,
 }: TotpModalsProps) {
   const tp = useTotpI18n();
+  const m = useCommonModalsI18n();
   const zoomDialogRef = useRef<HTMLDialogElement>(null);
   const batchDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -83,6 +85,7 @@ export function TotpModals({
               onClick={() => void closeDialogSmoothly(zoomDialogRef.current).then(onCloseQrZoom)}
               className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
+              aria-label={m.closeBtnAria}
             >
               <X className="w-4 h-4" />
             </button>
@@ -114,6 +117,7 @@ export function TotpModals({
               onClick={() => void closeDialogSmoothly(batchDialogRef.current).then(onCloseBatch)}
               className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
+              aria-label={m.closeBtnAria}
             >
               <X className="w-4 h-4" />
             </button>
@@ -128,6 +132,7 @@ export function TotpModals({
           <textarea
             rows={7}
             required
+            aria-label={tp.modalBatchTitle}
             value={batchText}
             onChange={(e) => onBatchTextChange(e.target.value)}
             placeholder={`Claude----alice@gmail.com----JBSWY3DPEHPK3PXP\notpauth://totp/OpenAI:bob@gmail.com?secret=NB2W45DFOIZA`}

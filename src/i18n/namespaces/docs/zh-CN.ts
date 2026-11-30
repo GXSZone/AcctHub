@@ -23,9 +23,6 @@ export const docsZhCN = {
   authCardDescPart2: '；会员用登录 JWT；敏感公开入口预留 ',
   authCardDescPart3: ' 验签。',
   tenantCardTitle: '多店铺上下文路由',
-  tenantCardDescPart1: '传 ',
-  tenantCardDescPart2: ' 或 Header ',
-  tenantCardDescPart3: ' 即按代理加价率返回价格。',
   sandboxTitlePrefix: '在线调试沙盒参数（',
   sandboxModeAuthed: '已认证代理/总管 · 支持真实联调，3s 防刷冷却',
   sandboxModeGuest: '游客模式 · 仅本地静态试跑，不消耗后端配额',
@@ -34,8 +31,6 @@ export const docsZhCN = {
     '防 CC 保护已启用：游客点击「本地模拟试跑」仅在浏览器展示静态示例响应，不触发后端 D1 查询；登录认证代理账号后即可使用本人真实 API Key 联调。',
   apiKeyLabel: '对接 API 密钥（登录后自动带入您的专属密钥，绝不预置公共密钥）',
   apiKeyPlaceholder: '请先登录认证代理，或粘贴您的 ah_agent_... 密钥',
-  tenantSlugLabel: '可选店铺标识 Slug（选填，用于生成分站请求示例）',
-  tenantSlugPlaceholder: '留空为主站原价，填入您的分站标识（如 my-shop）',
   errGuestMockNote:
     '当前为游客静态模拟模式，未向后端发起真实请求。登录认证代理账号即可启用真实联调（带 3 秒防刷冷却）。',
   errWriteProtectedNote:
@@ -78,7 +73,7 @@ export const docsZhCN = {
 
   epResellerBalTitle: '查询代理余额与分润状态',
   epResellerBalSum:
-    '使用 B2B 批发 API Key 鉴权，实时返回当前代理可用消费余额、默认返佣率与累计分润收益。建议在自动拉货前校验余额。',
+    '使用 B2B 批发 API Key 鉴权，实时返回当前代理可用余额、等级名称与拿货折扣率（tier_discount_rate）、累计充值与累计分润收益。建议在自动拉货前校验余额。',
   epResellerBalP1: '固定格式：Bearer ah_agent_...',
   epResellerProdTitle: '拉取全量实时价目表与批发库存',
   epResellerProdSum:
@@ -87,6 +82,7 @@ export const docsZhCN = {
   epResellerOrderTitle: 'B2B 批采下单与交付',
   epResellerOrderSum: '余额扣款后，delivered 返回凭证。upstream_pending 已扣款，cards 为空，请查询原订单。',
   epResellerOrderP6: '同一采购使用稳定的幂等键，最长 64 字符',
+  epResellerOrderOutTrade: '外部业务幂等单号兼容别名（与 idempotency_key 等效）',
   epResellerOrderStatusTitle: '查询批采订单状态',
   epResellerOrderStatusSum: '使用同一代理密钥并提供原订单号或幂等键。状态查询不会创建新订单。',
   epResellerOrderP1: 'Bearer ah_agent_...',
@@ -101,9 +97,9 @@ export const docsZhCN = {
 
   epSfBootTitle: '获取站点初始化配置与店铺上下文',
   epSfBootSum:
-    '边缘自动识别请求域名 `Host` 或 `?tenant=<slug>` / `X-Tenant-Slug`，返回品牌配置、侧边栏可分组分类树、各分类商品数、公告与已启用支付通道。',
-  epSfBootP1: '可选代理分站标识（如 studio），触发分站品牌与自动加价',
-  epSfBootP2: '与 tenant 参数等效，适合前端 SPA 统一透传',
+    '边缘严格基于请求域名 `Host` 自动识别主站或代理分站上下文，返回品牌配置、侧边栏可分组分类树、各分类商品数、公告与已启用支付通道（不解析 ?tenant= 参数）。',
+  epSfBootP1: '请求域名 Host（如 studio.example.com），边缘据此路由对应站点与加价策略',
+  epSfBootP2: '仅用于文档示例，实际租户由请求 Host 唯一决定',
   epSfProdTitle: '查询商品目录与实时库存列表',
   epSfProdSum:
     '支持按分类 Slug（`featured` / `all` / 任意自定义分类）、关键词搜索及标签过滤，价格自动适配当前分站加价策略。',
@@ -114,6 +110,7 @@ export const docsZhCN = {
   epSfDetailSum:
     '返回完整 Markdown 详情、风控须知、多规格价格与按规格拆分的实时余卡数（`spec_stock`）、合租车位占用矩阵、自定义收集字段与 FAQ。',
   epSfDetailP1: '商品数字 ID（如 1）或 Slug（如 claude-pro-official-topup）',
+  epSfDetailP2: '口令加密商品访问口令（可选，支持 access_code 查询参数或 X-Product-Access-Code 请求头）',
   epSfConciergeTitle: 'Claude 自然语言意图选品',
   epSfConciergeSum:
     '接收用户自然语言描述（如「写代码用 Claude + 看 Netflix」），实时从库存中打分筛选高匹配组合并给出理由与总价估算。',
@@ -128,6 +125,8 @@ export const docsZhCN = {
   epOrdCreateP4: '收货及查单电子邮箱',
   epOrdCreateP5: 'balance | 后台启用的插件 ID',
   epOrdCreateP6: '自定义表单键值（如代充目标邮箱、企业名）',
+  epOrdCreateOpt:
+    '可选参数：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
   epOrdLookupTitle: '订单查询与卡密凭证提取',
   epOrdLookupSum: '游客凭公开查单号查看订单。登录后留空 `q`，可按页读取本站本人的订单，每页最多 50 条。',
   epOrdLookupP1: '结账时获得的公开查单号（AHQ-…）',
@@ -141,14 +140,14 @@ export const docsZhCN = {
   epAuthLoginP1: '注册邮箱',
   epAuthLoginP2: '登录密码',
   epAuthLoginP3: '生产开启 Cloudflare Turnstile 后必填的人机验签令牌',
+  epAuthLoginTotp: '账号已启用 2FA 时传入 6 位动态验证码（可选）',
   epAgentApplyTitle: '更新有效代理的分站品牌配置',
   epAgentApplySum:
-    '登录会员先通过 POST /api/agent/recharge 开通代理等级，可用 GET /api/agent/me 查看状态。有效代理用 PUT /api/agent/brand 更新分站标识、品牌、域名和加价率。POST /api/agent/apply 与品牌更新等效，POST /api/agent/rotate-key 也要求有效代理。',
+    '登录会员先通过 POST /api/agent/recharge 开通代理等级（开通时可指定 desired_slug），可用 GET /api/agent/me 查看状态。有效代理通过 PUT /api/agent/brand 更新品牌名称、标语、客服、加价率与主题外观；二级域名前缀 slug 在开通后永久锁定，若传入不同 slug 将返回 403。',
   epAgentApplyP1: '有效代理的登录 JWT：Bearer <jwt>',
-  epAgentApplyP2: '3–24 位小写字母/数字/短横线',
+  epAgentApplyP2: '分站前缀（开通后锁定不可更改，仅可省略或传原值）',
   epAgentApplyP3: '独立分站品牌名称',
   epAgentApplyP4: '自主加价百分比（0–200）',
-  epAgentApplyP5: 'Cloudflare for SaaS 绑定域名',
 
   epAdminOverviewTitle: '总控运营全量数据与实时 CMS 端点族',
   epAdminOverviewSum:
@@ -166,6 +165,16 @@ export const docsZhCN = {
   demoConciergePrompt: '我需要写代码用 Claude 和 Cursor，顺便看 4K Netflix',
   demoConciergeReason: '已根据你的意图精选 4 项高匹配席位...',
   demoAgentBrand: '极光算力社',
+  epOrdCreateQueryPwd: '可选查单保护口令（最多 64 字符）',
+  epOrdCreateCoupon: '可选优惠券码',
+  epOrdCreateUsePromo: '是否勾选 1:1 抵扣推广消费金',
+  epOrdCreateAccessCode: '口令加密商品的访问口令',
+  epOrdCreateCardId: '自选卡密模式指定的卡密 ID',
+  epOrdCreateGbMode: '拼团模式：start（开团）或 join（参团）',
+  epOrdCreateGbCode: '参团团号（group_buy_mode 为 join 时填写）',
+  epOrdCreateIdemKey: '客户端幂等键（建议 ord_<uuid>，最长 64 字符）',
+  epOrdCreateSecret: '64 位十六进制恢复密钥（与 idempotency_key 配对）',
+  epOrdCreateTurnstile: 'Cloudflare Turnstile 人机验签令牌（游客下单启用时必填）',
 } as const;
 
 export type DocsDict = Record<keyof typeof docsZhCN, string>;

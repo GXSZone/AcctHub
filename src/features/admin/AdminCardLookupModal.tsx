@@ -4,9 +4,12 @@
 
 import { Loader2, Search, X } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
-import { adminRiskApi, type CardLookupMatch } from '../../api/admin-risk.api';
+import { useEffect, useState } from 'react';
+import type { CardLookupMatch } from '../../api/admin-risk.api';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useAdminCardLookupMutation } from '../../queries/admin-ops.queries';
 
 export function AdminCardLookupModal({
   open,
@@ -18,23 +21,30 @@ export function AdminCardLookupModal({
   showToast: (msg: string) => void;
 }) {
   const rf = useRiskControlI18n();
+  const aa = useAdminAgentsI18n();
+  const m = useCommonModalsI18n();
+  const lookupMutation = useAdminCardLookupMutation();
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(false);
   const [matches, setMatches] = useState<CardLookupMatch[] | null>(null);
+  const loading = lookupMutation.isPending;
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setMatches(null);
+    }
+  }, [open]);
 
   if (!open) return null;
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (query.trim().length < 3) return;
-    setLoading(true);
+    if (query.trim().length < 3 || loading) return;
     try {
-      const res = await adminRiskApi.lookupCards(query.trim());
+      const res = await lookupMutation.mutateAsync(query.trim());
       setMatches(res.matches);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setLoading(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -46,7 +56,12 @@ export function AdminCardLookupModal({
           style={{ borderColor: 'var(--border-color)' }}
         >
           <h3 className="font-editorial text-lg font-semibold">{rf.cardLookupTitle}</h3>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={m.closeBtnAria}
+            className="p-1.5 rounded-lg cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>

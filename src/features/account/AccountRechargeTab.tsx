@@ -6,12 +6,16 @@ import { ASYNC_PAYMENT_PROVIDERS, type AsyncPaymentProvider } from '@shared/cons
 import { DEFAULT_MIN_TOPUP_AMOUNT, MAX_TOPUP_AMOUNT } from '@shared/domain/payment-plugin-settings';
 import { ExternalLink, KeyRound, Loader2, Sparkles, Ticket, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { accountApi } from '../../api/account.api';
 import { AsyncCashierModal } from '../../components/AsyncCashierModal';
 import { TurnstileWidget } from '../../components/TurnstileWidget';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
-import { useAccountRechargeIntentMutation, useInvalidateAccount } from '../../queries/account.queries';
+import { isSafeNavigateUrl } from '../../lib/uiHelpers';
+import {
+  useAccountRechargeIntentMutation,
+  useInvalidateAccount,
+  useRedeemCdkMutation,
+} from '../../queries/account.queries';
 import type { BootstrapPayload, PaymentIntentInfo, UserProfile } from '../../types';
 
 interface AccountRechargeTabProps {
@@ -32,9 +36,11 @@ export function AccountRechargeTab({
   const acc = useAccountI18n();
   const invalidateAccount = useInvalidateAccount();
   const rechargeIntent = useAccountRechargeIntentMutation();
+  const redeemCdkMutation = useRedeemCdkMutation();
   const minTopup = bootstrap?.recharge?.min_topup ?? DEFAULT_MIN_TOPUP_AMOUNT;
   const maxTopup = bootstrap?.recharge?.max_topup ?? MAX_TOPUP_AMOUNT;
-  const cdkPurchaseUrl = bootstrap?.recharge?.cdk_purchase_url || '';
+  const rawCdkPurchaseUrl = bootstrap?.recharge?.cdk_purchase_url || '';
+  const cdkPurchaseUrl = isSafeNavigateUrl(rawCdkPurchaseUrl) ? rawCdkPurchaseUrl.trim() : '';
   const cdkPurchaseLabel = bootstrap?.recharge?.cdk_purchase_label || acc.cdkBuyExternalDefaultBtn;
   const [rechargeAmt, setRechargeAmt] = useState(() => Math.max(100, minTopup));
   const quickAmounts = useMemo(() => {
@@ -51,7 +57,7 @@ export function AccountRechargeTab({
   const [selectedProvider, setSelectedProvider] = useState<AsyncPaymentProvider>();
   const [activeIntent, setActiveIntent] = useState<PaymentIntentInfo | null>(null);
   const [cdkInput, setCdkInput] = useState('');
-  const [redeeming, setRedeeming] = useState(false);
+  const redeeming = redeemCdkMutation.isPending;
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
   const paymentMethods = ASYNC_PAYMENT_PROVIDERS.flatMap((id) => {
@@ -116,8 +122,11 @@ export function AccountRechargeTab({
             ))}
           </div>
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.rechargeCustomAmtLabel}</div>
+            <label htmlFor="recharge-custom-amt" className="block text-xs font-semibold mb-1">
+              {acc.rechargeCustomAmtLabel}
+            </label>
             <input
+              id="recharge-custom-amt"
               type="number"
               min={minTopup}
               max={maxTopup}
@@ -188,13 +197,17 @@ export function AccountRechargeTab({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            setRedeeming(true);
+            if (redeeming) return;
             onError('');
             try {
-              const res = await accountApi.redeemCdk(cdkInput, turnstileToken || undefined);
+              const res = await redeemCdkMutation.mutateAsync({
+                code: cdkInput,
+                turnstile_token: turnstileToken || undefined,
+              });
               setCdkInput('');
+              setTurnstileToken('');
+              setTurnstileReset((n) => n + 1);
               onRefreshUser();
-              void invalidateAccount();
               onToast(
                 fmt(acc.cdkSuccessToast, {
                   added: res.added.toFixed(2),
@@ -203,9 +216,8 @@ export function AccountRechargeTab({
               );
             } catch (err) {
               onError(err instanceof Error ? err.message : acc.cdkFailErr);
+              setTurnstileToken('');
               setTurnstileReset((n) => n + 1);
-            } finally {
-              setRedeeming(false);
             }
           }}
           className="paper-card rounded-2xl p-6 space-y-4"
@@ -241,8 +253,11 @@ export function AccountRechargeTab({
             </div>
           )}
           <div>
-            <div className="block text-xs font-semibold mb-1">{acc.cdkInputLabel}</div>
+            <label htmlFor="recharge-cdk-input" className="block text-xs font-semibold mb-1">
+              {acc.cdkInputLabel}
+            </label>
             <input
+              id="recharge-cdk-input"
               type="text"
               required
               value={cdkInput}

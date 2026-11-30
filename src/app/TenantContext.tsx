@@ -5,6 +5,7 @@
 import type { TenantCapabilitiesDto } from '@shared/index';
 import { createContext, type ReactNode, useContext, useMemo } from 'react';
 import { ApiRequestError, getCurrentHostScope } from '../api/http';
+import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import type { BootstrapPayload, TenantInfo } from '../types';
 
 const DEFAULT_CAPABILITIES: TenantCapabilitiesDto = {
@@ -51,6 +52,7 @@ export function TenantProvider({
   error: unknown;
   children: ReactNode;
 }) {
+  const m = useCommonModalsI18n();
   const host = getCurrentHostScope();
   const isUnauthorizedDomain = Boolean(
     (error instanceof ApiRequestError && (error.code === 'UNAUTHORIZED_DOMAIN' || error.status === 403)) ||
@@ -88,13 +90,13 @@ export function TenantProvider({
             <div className="text-4xl font-bold mb-2" style={{ color: 'var(--accent)' }}>
               403
             </div>
-            <h1 className="text-lg font-semibold mb-2">Domain Not Authorized</h1>
+            <h1 className="text-lg font-semibold mb-2">{m.tenantUnauthorizedTitle}</h1>
             <p className="text-xs leading-relaxed mb-4" style={{ color: 'var(--ink-secondary)' }}>
-              {unauthorizedMessage || 'This domain is not authorized or has been suspended.'}
+              {unauthorizedMessage || m.tenantUnauthorizedDesc}
             </p>
             <div
               className="inline-block px-3 py-1 rounded-full text-[11px] font-mono"
-              style={{ background: 'var(--bg-muted)', color: 'var(--ink-muted)' }}
+              style={{ background: 'var(--bg-subtle)', color: 'var(--ink-muted)' }}
             >
               {host}
             </div>

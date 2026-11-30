@@ -11,10 +11,11 @@ import {
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useEffect, useRef, useState } from 'react';
-import { ordersApi } from '../api/orders.api';
 import { fmt } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { toast } from '../lib/toast';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, isSafeNavigateUrl } from '../lib/uiHelpers';
+import { useCheckPaymentIntentMutation, useSimulateSandboxPayMutation } from '../queries/orders.queries';
 import {
   hasTerminalOrderFailure,
   isOrderAwaitingDelivery,
@@ -29,18 +30,73 @@ interface AsyncCashierModalProps {
   onPaid: (result: { order?: OrderRecord | null; balance?: number }) => void;
 }
 
+/** 判断已付款订单是否处于交付失败终态（统一供 UI 失败提示与回调拦截使用，消除边界状态不对称） */
+export function isCashierDeliveryFailed(
+  liveIntent: PaymentIntentInfo | null,
+  order?: OrderRecord | null
+): boolean {
+  return Boolean(
+    liveIntent &&
+      liveIntent.biz_type === 'order' &&
+      liveIntent.status === 'paid' &&
+      (hasTerminalOrderFailure(order) || liveIntent.fulfill_status === 'failed')
+  );
+}
+
+/** 判断异步收银台是否已完成交付/入账并可向宿主派发成功回调（订单处于风控挂单或交付终态失败时留在弹窗展示提示，不触发 onPaid） */
+export function shouldNotifyCashierPaid(
+  liveIntent: PaymentIntentInfo | null,
+  result: { order?: OrderRecord | null; balance?: number } | null | undefined,
+  alreadyNotifiedIntentNo: string | null
+): boolean {
+  if (!result || !liveIntent || liveIntent.status !== 'paid') return false;
+  if (alreadyNotifiedIntentNo === liveIntent.intent_no) return false;
+  if (isWalletRechargeAwaitingCredit(liveIntent)) return false;
+  if (isOrderAwaitingDelivery(liveIntent, result.order)) return false;
+  if (isCashierDeliveryFailed(liveIntent, result.order)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * 统一异步支付收银台弹窗（支持 易支付 / Stripe / USDT TRC20 扫码、跳转、自动轮询与沙盒联调模拟）
  */
 export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModalProps) {
   const m = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const query = usePaymentIntentQuery(intent);
+  const checkPaymentMutation = useCheckPaymentIntentMutation();
+  const simulateSandboxMutation = useSimulateSandboxPayMutation();
   const liveIntent = intent ? (query.data?.intent ?? intent) : null;
   const notifiedIntent = useRef<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [simulating, setSimulating] = useState(false);
+  const checking = checkPaymentMutation.isPending;
+  const simulating = simulateSandboxMutation.isPending;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (liveIntent && !dialog.open) {
+      dialog.showModal?.();
+    } else if (!liveIntent && dialog.open) {
+      void closeDialogSmoothly(dialog);
+    }
+  }, [liveIntent]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    return attachDialogLightDismissFallback(dialog, onClose);
+  }, [onClose]);
 
   useEffect(() => {
     if (!intent) {
@@ -59,28 +115,31 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
 
   useEffect(() => {
     const result = query.data;
-    if (
-      !result ||
-      liveIntent?.status !== 'paid' ||
-      isWalletRechargeAwaitingCredit(liveIntent) ||
-      isOrderAwaitingDelivery(liveIntent, result.order) ||
-      notifiedIntent.current === liveIntent.intent_no
-    ) {
+    if (!shouldNotifyCashierPaid(liveIntent, result, notifiedIntent.current) || !liveIntent || !result) {
       return;
     }
     notifiedIntent.current = liveIntent.intent_no;
     onPaid({ order: result.order, balance: result.balance });
   }, [liveIntent, onPaid, query.data]);
 
-  if (!liveIntent) return null;
+  const handleClose = () => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  };
+
+  if (!liveIntent) {
+    return (
+      <dialog
+        ref={dialogRef}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        aria-label={m.cshDialogAria}
+        className="acct-dialog"
+      />
+    );
+  }
 
   const awaitingCredit = isWalletRechargeAwaitingCredit(liveIntent);
   const awaitingDelivery = isOrderAwaitingDelivery(liveIntent, query.data?.order);
-  const deliveryFailed =
-    liveIntent.biz_type === 'order' &&
-    liveIntent.status === 'paid' &&
-    (hasTerminalOrderFailure(query.data?.order) ||
-      (awaitingDelivery && liveIntent.fulfill_status === 'failed'));
+  const deliveryFailed = isCashierDeliveryFailed(liveIntent, query.data?.order);
   const isUsdt = liveIntent.provider.startsWith('usdt_');
   const usdtNetworkLabel =
     liveIntent.provider === 'usdt_bep20'
@@ -89,52 +148,50 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
         ? 'ERC20 (Ethereum)'
         : 'TRC20 (TRON)';
   const copyVal = async (key: string, val: string) => {
-    await navigator.clipboard.writeText(val);
-    setCopiedField(key);
-    toast.success(m.cshCopied);
-    window.setTimeout(() => setCopiedField(null), 1600);
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedField(key);
+      toast.success(m.cshCopied);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 1600);
+    } catch {
+      toast.error(m.authOpFailed, { alertRole: false });
+    }
   };
 
   const handleManualCheck = async () => {
-    setChecking(true);
     toast.clearErrors();
     try {
-      await ordersApi.checkPaymentIntent(liveIntent.intent_no, intent?.view_token);
+      await checkPaymentMutation.mutateAsync({
+        intentNo: liveIntent.intent_no,
+        viewToken: intent?.view_token,
+      });
       await query.refetch({ throwOnError: true });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : m.cshCheckErr, { alertRole: false });
-    } finally {
-      setChecking(false);
     }
   };
 
   const handleSimulatePay = __ACCTHUB_SANDBOX__
     ? async () => {
-        setSimulating(true);
         toast.clearErrors();
         try {
-          await ordersApi.simulateSandboxPay?.(liveIntent.intent_no);
+          await simulateSandboxMutation.mutateAsync(liveIntent.intent_no);
           await query.refetch({ throwOnError: true });
         } catch (e) {
           toast.error(e instanceof Error ? e.message : (m.cshSandboxErr ?? ''), { alertRole: false });
-        } finally {
-          setSimulating(false);
         }
       }
     : undefined;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(18, 17, 16, 0.62)' }}
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
       aria-label={m.cshDialogAria}
+      className="acct-dialog"
     >
-      <div
-        className="paper-card rounded-2xl w-full max-w-md p-6 space-y-4 border"
-        style={{ borderColor: 'var(--border-strong)' }}
-      >
+      <div className="p-6 space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <div
@@ -159,7 +216,7 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
             style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
             aria-label={m.cshCloseAria}
@@ -285,7 +342,7 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
               </div>
             )}
 
-            {liveIntent.pay_url && (
+            {liveIntent.pay_url && isSafeNavigateUrl(liveIntent.pay_url) && (
               <a
                 href={liveIntent.pay_url}
                 target="_blank"
@@ -334,6 +391,6 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
           </div>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }

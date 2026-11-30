@@ -2,13 +2,12 @@
  * 分站独立运营策略卡：邀请有礼 · 推广消费金开关、比例与门槛配置
  */
 
-import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Gift, Loader2, Save } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { agentApi } from '../../api/agent.api';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useAgentAffiliateConfigQuery } from '../../queries/agent.queries';
+import { useAgentAffiliateConfigUpdateMutation } from '../../queries/agent-ops.queries';
 
 interface AgentAffiliateConfigCardProps {
   agentSlug?: string;
@@ -18,13 +17,13 @@ interface AgentAffiliateConfigCardProps {
 
 export function AgentAffiliateConfigCard({ agentSlug, onToast, onError }: AgentAffiliateConfigCardProps) {
   const ag = useAgentI18n();
-  const queryClient = useQueryClient();
   const cfgQuery = useAgentAffiliateConfigQuery(true);
+  const updateCfgMutation = useAgentAffiliateConfigUpdateMutation();
   const [enabled, setEnabled] = useState(false);
   const [commissionRate, setCommissionRate] = useState('0.05');
   const [minOrderAmount, setMinOrderAmount] = useState('10');
   const [maxReward, setMaxReward] = useState('0');
-  const [saving, setSaving] = useState(false);
+  const saving = updateCfgMutation.isPending;
 
   useEffect(() => {
     const data = cfgQuery.data;
@@ -36,24 +35,18 @@ export function AgentAffiliateConfigCard({ agentSlug, onToast, onError }: AgentA
   }, [cfgQuery.data]);
 
   const handleSave = async () => {
-    setSaving(true);
+    if (saving) return;
     onError('');
     try {
-      await agentApi.updateAffiliateConfig({
+      await updateCfgMutation.mutateAsync({
         enabled,
         commission_rate: Math.min(0.5, Math.max(0, Number(commissionRate) || 0)),
         min_order_amount: Math.max(0, Number(minOrderAmount) || 0),
         max_reward: Math.max(0, Number(maxReward) || 0),
       });
-      await Promise.all([
-        cfgQuery.refetch(),
-        queryClient.invalidateQueries({ queryKey: ['account', 'affiliate'] }),
-      ]);
       onToast(ag.affCfgSavedToast);
     } catch (err) {
       onError(err instanceof Error ? err.message : ag.affCfgSaveFailErr);
-    } finally {
-      setSaving(false);
     }
   };
 

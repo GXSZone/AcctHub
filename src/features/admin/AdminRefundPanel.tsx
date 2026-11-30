@@ -1,16 +1,20 @@
 import { ChevronDown, ChevronUp, Loader2, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
-import {
-  adminRefundApi,
-  type RefundCommand,
-  type RefundMode,
-  type RefundRoute,
-  type RefundStatus,
-  type RefundView,
+import { useEffect, useState } from 'react';
+import type {
+  RefundCommand,
+  RefundMode,
+  RefundRoute,
+  RefundStatus,
+  RefundView,
 } from '../../api/admin-refund.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import {
+  useAdminRefundPolicyQuery,
+  useRefundOrderMutation,
+  useSaveRefundPolicyMutation,
+} from '../../queries/admin-ops.queries';
 
 type AdminCopyKey = keyof ReturnType<typeof useAdminCoreI18n>;
 
@@ -37,21 +41,25 @@ export function AdminRefundPolicyButton({ title, subtitle }: { title?: string; s
   const ac = useAdminCoreI18n();
   const [expanded, setExpanded] = useState(false);
   const [mode, setMode] = useState<RefundMode>('manual');
-  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const policyQuery = useAdminRefundPolicyQuery(expanded);
+  const savePolicyMutation = useSaveRefundPolicyMutation();
+  const busy = policyQuery.isFetching || savePolicyMutation.isPending;
+
+  useEffect(() => {
+    if (policyQuery.data?.mode) setMode(policyQuery.data.mode);
+  }, [policyQuery.data?.mode]);
+
+  useEffect(() => {
+    if (policyQuery.error) {
+      setMessage(policyQuery.error instanceof Error ? policyQuery.error.message : ac.refPolicyLoadFailed);
+    }
+  }, [policyQuery.error, ac.refPolicyLoadFailed]);
 
   async function load() {
-    setBusy(true);
     setMessage('');
-    try {
-      const result = await adminRefundApi.getRefundPolicy();
-      setMode(result.mode);
-      setExpanded(true);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : ac.refPolicyLoadFailed);
-    } finally {
-      setBusy(false);
-    }
+    setExpanded(true);
+    await policyQuery.refetch();
   }
 
   return (
@@ -95,16 +103,14 @@ export function AdminRefundPolicyButton({ title, subtitle }: { title?: string; s
           style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
           onSubmit={async (event) => {
             event.preventDefault();
-            setBusy(true);
+            if (busy) return;
             setMessage('');
             try {
-              const saved = await adminRefundApi.saveRefundPolicy(mode);
+              const saved = await savePolicyMutation.mutateAsync(mode);
               setMode(saved.mode);
               setMessage(ac.refPolicySaved);
             } catch (error) {
               setMessage(error instanceof Error ? error.message : ac.refPolicySaveFailed);
-            } finally {
-              setBusy(false);
             }
           }}
         >
@@ -156,19 +162,20 @@ export function AdminRefundPolicyButton({ title, subtitle }: { title?: string; s
 interface RefundPanelProps {
   orderNo: string;
   view: RefundView;
-  onUpdate: (view: RefundView) => void;
+  onUpdate?: (view: RefundView) => void;
   onClose: () => void;
-  onComplete: () => Promise<void>;
+  onComplete?: () => Promise<void>;
 }
 
 export function AdminRefundPanel({ orderNo, view, onUpdate, onClose, onComplete }: RefundPanelProps) {
   const ac = useAdminCoreI18n();
-  const [busy, setBusy] = useState(false);
+  const refundMutation = useRefundOrderMutation();
   const [message, setMessage] = useState('');
   const [originalPayment, setOriginalPayment] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('');
   const [reference, setReference] = useState('');
+  const busy = refundMutation.isPending;
   const refund = view.refund;
   const route = refund?.route ?? view.route;
   const title = fmt(ac.refOrderTitle, { orderNo });
@@ -176,16 +183,14 @@ export function AdminRefundPanel({ orderNo, view, onUpdate, onClose, onComplete 
   const canConfirm = refund?.route === 'original_payment' && !['ready', 'succeeded'].includes(refund.status);
 
   async function execute(command: RefundCommand) {
-    setBusy(true);
+    if (busy) return;
     setMessage('');
     try {
-      const result = await adminRefundApi.refundOrder(orderNo, command);
-      onUpdate({ ...view, refund: result.refund });
-      if (result.refund.status === 'succeeded') await onComplete();
+      const result = await refundMutation.mutateAsync({ orderNo, command });
+      onUpdate?.({ ...view, refund: result.refund });
+      if (result.refund.status === 'succeeded') await onComplete?.();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : ac.refActionFailed);
-    } finally {
-      setBusy(false);
     }
   }
 

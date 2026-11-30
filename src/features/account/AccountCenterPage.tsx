@@ -2,16 +2,26 @@
  * 会员中心主壳页：侧栏导航与 7 大功能分栏容器
  */
 
-import { Gift, Headphones, Home, ReceiptText, ScrollText, ShieldCheck, Store, Wallet } from 'lucide-react';
+import {
+  Gift,
+  Headphones,
+  Home,
+  Loader2,
+  ReceiptText,
+  ScrollText,
+  ShieldCheck,
+  Store,
+  Wallet,
+} from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { authApi } from '../../api/auth.api';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import { toast } from '../../lib/toast';
+import { isSafeNavigateUrl } from '../../lib/uiHelpers';
+import { useIssueSsoMutation } from '../../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../../types';
-import { AgentPortalPage } from '../agent/AgentPortalPage';
 import { AccountAffiliateTab } from './AccountAffiliateTab';
 import { AccountBillingTab } from './AccountBillingTab';
 import { AccountHomeTab } from './AccountHomeTab';
@@ -19,6 +29,10 @@ import { AccountOrdersTab } from './AccountOrdersTab';
 import { AccountRechargeTab } from './AccountRechargeTab';
 import { AccountSecurityTab } from './AccountSecurityTab';
 import { AccountTicketsTab } from './AccountTicketsTab';
+
+const LazyAgentPortalPage = lazy(() =>
+  import('../agent/AgentPortalPage').then((m) => ({ default: m.AgentPortalPage }))
+);
 
 export type AccountSection =
   | 'home'
@@ -60,6 +74,7 @@ export function AccountCenterPage({
   const params = useParams<{ section?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const issueSsoMutation = useIssueSsoMutation();
   const isSubDomain = Boolean(bootstrap?.tenant?.isSubAgent);
   const isOwnerAgent = Boolean(
     isSubDomain && user?.agent?.id && user.agent.id === bootstrap?.tenant?.agentId
@@ -76,10 +91,12 @@ export function AccountCenterPage({
         if (isOwnerAgent) {
           navigate('/agent');
         } else {
-          void authApi
-            .issueSso('/agent')
+          void issueSsoMutation
+            .mutateAsync('/agent')
             .then((res) => {
-              window.location.assign(res.redirect_url);
+              if (isSafeNavigateUrl(res.redirect_url)) {
+                window.location.assign(res.redirect_url);
+              }
             })
             .catch((err: Error) => toast.error(err.message));
         }
@@ -87,7 +104,7 @@ export function AccountCenterPage({
       }
       navigate(`/account/${sec}`);
     },
-    [isOwnerAgent, navigate, user?.agent]
+    [isOwnerAgent, issueSsoMutation, navigate, user?.agent]
   );
 
   const [presetTicket, setPresetTicket] = useState<{
@@ -295,14 +312,22 @@ export function AccountCenterPage({
             <AccountAffiliateTab user={user} bootstrap={bootstrap} onToast={showToast} />
           )}
           {activeSection === 'store' && !isSuperAdmin && (
-            <AgentPortalPage
-              embedded
-              user={user}
-              bootstrap={bootstrap}
-              onOpenAuth={onOpenAuth}
-              onRefreshUser={onRefreshUser}
-              onStorefrontUpdated={onStorefrontUpdated}
-            />
+            <Suspense
+              fallback={
+                <div className="py-16 flex justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+                </div>
+              }
+            >
+              <LazyAgentPortalPage
+                embedded
+                user={user}
+                bootstrap={bootstrap}
+                onOpenAuth={onOpenAuth}
+                onRefreshUser={onRefreshUser}
+                onStorefrontUpdated={onStorefrontUpdated}
+              />
+            </Suspense>
           )}
           {activeSection === 'security' && (
             <AccountSecurityTab

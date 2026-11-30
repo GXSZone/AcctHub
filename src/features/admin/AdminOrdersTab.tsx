@@ -2,17 +2,18 @@
  * 总控后台订单流水、补发邮件和退款处理。
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { Eye, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { adminRefundApi, type RefundView } from '../../api/admin-refund.api';
-import { adminRiskApi } from '../../api/admin-risk.api';
-import { upstreamApi } from '../../api/upstream.api';
+import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { orderMailStatusText, useMailI18n } from '../../i18n/namespaces/mail';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import {
+  useAdminOrderRefundQuery,
+  useAdminOrdersQuery,
+  useManualFulfillOrderMutation,
+  useResendAdminOrderEmailMutation,
+} from '../../queries/admin-ops.queries';
 import { AdminCashflowTables } from './AdminCashflowTables';
 import { AdminOrderDetailDrawer } from './AdminOrderDetailDrawer';
 import { AdminRefundPanel, AdminRefundPolicyButton } from './AdminRefundPanel';
@@ -24,8 +25,8 @@ interface AdminOrdersTabProps {
   isSuperAdmin: boolean;
   onJumpToUpstreams: () => void;
   onEditProductById?: (productId: number) => void;
-  onReload: () => Promise<void>;
-  onStorefrontUpdated: () => void;
+  onReload?: () => Promise<void>;
+  onStorefrontUpdated?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -50,31 +51,39 @@ export function AdminOrdersTab({
   const [detailOrderNo, setDetailOrderNo] = useState<string | null>(null);
   const [manualOrderNo, setManualOrderNo] = useState<string | null>(null);
   const [manualCards, setManualCards] = useState('');
-  const [submittingDelivery, setSubmittingDelivery] = useState(false);
-  const [refundDetails, setRefundDetails] = useState<{ orderNo: string; view: RefundView } | null>(null);
-  const [loadingRefund, setLoadingRefund] = useState(false);
+  const [refundOrderNo, setRefundOrderNo] = useState<string | null>(null);
+  const [resendingOrderNo, setResendingOrderNo] = useState<string | null>(null);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  const refundQuery = useAdminOrderRefundQuery(refundOrderNo);
+  const manualFulfillMutation = useManualFulfillOrderMutation();
+  const resendEmailMutation = useResendAdminOrderEmailMutation();
+  const submittingDelivery = manualFulfillMutation.isPending;
 
   useEffect(() => {
     setStatusFilter(initialStatusFilter || 'all');
   }, [initialStatusFilter]);
 
-  const isFiltering = Boolean(appliedQ || statusFilter !== 'all' || payFilter !== 'all');
-  const searchQuery = useQuery({
-    queryKey: ['admin', 'orders-search', appliedQ, statusFilter, payFilter],
-    queryFn: () =>
-      adminRiskApi.searchOrders({
-        q: appliedQ || undefined,
-        status: statusFilter,
-        payment_method: payFilter,
-        page: 1,
-        page_size: 50,
-      }),
-    enabled: subTab === 'products' && isFiltering,
-  });
+  useEffect(() => {
+    if (!refundQuery.error) return;
+    showToastRef.current(refundQuery.error instanceof Error ? refundQuery.error.message : ac.refLoadFailed);
+    setRefundOrderNo(null);
+  }, [refundQuery.error, ac.refLoadFailed]);
 
-  const displayedOrders: AdminOrderRow[] = isFiltering
-    ? ((searchQuery.data?.items ?? []) as unknown as AdminOrderRow[])
-    : orders;
+  const isFiltering = Boolean(appliedQ || statusFilter !== 'all' || payFilter !== 'all');
+  const searchQuery = useAdminOrdersQuery(
+    {
+      q: appliedQ || undefined,
+      status: statusFilter,
+      payment_method: payFilter,
+      page: 1,
+      page_size: 50,
+    },
+    subTab === 'products' && isFiltering
+  );
+
+  const displayedOrders: AdminOrderRow[] = isFiltering ? (searchQuery.data?.items ?? []) : orders;
   return (
     <div className="paper-card rounded-2xl p-6 overflow-x-auto space-y-4">
       <AdminRefundPolicyButton title={ac.ordTitle} subtitle={ac.ordSubtitle} />
@@ -173,19 +182,17 @@ export function AdminOrdersTab({
               className="my-4 grid gap-2"
               onSubmit={async (event) => {
                 event.preventDefault();
-                setSubmittingDelivery(true);
+                if (submittingDelivery) return;
                 try {
-                  const result = await upstreamApi.manualFulfillOrder(manualOrderNo, {
-                    cards_text: manualCards,
+                  const result = await manualFulfillMutation.mutateAsync({
+                    orderNo: manualOrderNo,
+                    payload: { cards_text: manualCards },
                   });
                   setManualOrderNo(null);
                   setManualCards('');
                   showToast(`${mt.manualDeliveryCompleted} · ${orderMailStatusText(mt, result.mail_status)}`);
-                  await onReload();
                 } catch (error) {
                   showToast(error instanceof Error ? error.message : ac.ordStatusException);
-                } finally {
-                  setSubmittingDelivery(false);
                 }
               }}
             >
@@ -221,20 +228,14 @@ export function AdminOrdersTab({
               </div>
             </form>
           )}
-          {refundDetails && (
+          {refundOrderNo && refundQuery.data && (
             <AdminRefundPanel
-              key={refundDetails.orderNo}
-              orderNo={refundDetails.orderNo}
-              view={refundDetails.view}
-              onUpdate={(view) =>
-                setRefundDetails((current) =>
-                  current?.orderNo === refundDetails.orderNo ? { ...current, view } : current
-                )
-              }
-              onClose={() => setRefundDetails(null)}
+              key={refundOrderNo}
+              orderNo={refundOrderNo}
+              view={refundQuery.data}
+              onClose={() => setRefundOrderNo(null)}
               onComplete={async () => {
-                await onReload();
-                onStorefrontUpdated();
+                onStorefrontUpdated?.();
               }}
             />
           )}
@@ -419,16 +420,21 @@ export function AdminOrdersTab({
                             {o.status === 'delivered' && o.public_order_no && (
                               <button
                                 type="button"
+                                disabled={resendingOrderNo === o.order_no}
                                 onClick={async () => {
+                                  if (resendingOrderNo !== null) return;
+                                  setResendingOrderNo(o.order_no);
                                   try {
-                                    const res = await adminApi.resendOrderEmail(o.order_no);
+                                    const res = await resendEmailMutation.mutateAsync(o.order_no);
                                     showToast(orderMailStatusText(mt, res.mail_status));
-                                    await onReload();
+                                    await onReload?.();
                                   } catch (err) {
                                     showToast(err instanceof Error ? err.message : ac.ordResendFailErr);
+                                  } finally {
+                                    setResendingOrderNo(null);
                                   }
                                 }}
-                                className="px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
                                 style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
                               >
                                 {ac.ordResendBtn}
@@ -437,18 +443,8 @@ export function AdminOrdersTab({
                             {['paid', 'delivered', 'fulfillment_failed'].includes(o.status) && (
                               <button
                                 type="button"
-                                disabled={loadingRefund}
-                                onClick={async () => {
-                                  setLoadingRefund(true);
-                                  try {
-                                    const view = await adminRefundApi.getOrderRefund(o.order_no);
-                                    setRefundDetails({ orderNo: o.order_no, view });
-                                  } catch (error) {
-                                    showToast(error instanceof Error ? error.message : ac.refLoadFailed);
-                                  } finally {
-                                    setLoadingRefund(false);
-                                  }
-                                }}
+                                disabled={refundQuery.isFetching && refundOrderNo === o.order_no}
+                                onClick={() => setRefundOrderNo(o.order_no)}
                                 className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
                                 style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                               >
@@ -473,10 +469,6 @@ export function AdminOrdersTab({
       <AdminOrderDetailDrawer
         orderNo={detailOrderNo}
         onClose={() => setDetailOrderNo(null)}
-        onChanged={async () => {
-          await onReload();
-          if (isFiltering) await searchQuery.refetch();
-        }}
         showToast={showToast}
       />
     </div>

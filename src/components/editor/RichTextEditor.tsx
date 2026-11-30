@@ -73,7 +73,7 @@ export function RichTextEditor({ value, onChange, placeholder, minHeight = 260 }
     const isFreshMount = mountedElRef.current !== el;
     if (isFreshMount || (normalized !== lastHtmlRef.current && el.innerHTML !== normalized)) {
       if (el.innerHTML !== normalized) {
-        void safeSetHTML(el, normalized);
+        void safeSetHTML(el, normalized).catch(() => undefined);
       }
       lastHtmlRef.current = normalized;
       mountedElRef.current = el;

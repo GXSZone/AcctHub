@@ -2,11 +2,13 @@
  * 会员中心工单对话详情与回复子组件
  */
 
-import { Send } from 'lucide-react';
+import { Loader2, Send } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { accountApi } from '../../api/account.api';
+import { openConfirm } from '../../components/ConfirmDialog';
 import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
 import { useAccountI18n } from '../../i18n/namespaces/account';
+import { toast } from '../../lib/toast';
+import { useCloseTicketMutation, useReplyTicketMutation } from '../../queries/account.queries';
 import type { SupportTicketRecord, TicketMessageRecord } from '../../types';
 
 interface AccountTicketDetailProps {
@@ -15,6 +17,7 @@ interface AccountTicketDetailProps {
   onBack: () => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 export function AccountTicketDetail({
@@ -23,8 +26,11 @@ export function AccountTicketDetail({
   onBack,
   onRefresh,
   onToast,
+  onError,
 }: AccountTicketDetailProps) {
   const acc = useAccountI18n();
+  const closeTicketMutation = useCloseTicketMutation();
+  const replyTicketMutation = useReplyTicketMutation();
   const statusMeta = useMemo<Record<string, { label: string; bg: string; color: string }>>(
     () => ({
       open: { label: acc.tkStatusOpen, bg: 'var(--accent-soft)', color: 'var(--accent)' },
@@ -37,8 +43,30 @@ export function AccountTicketDetail({
     [acc]
   );
   const [replyText, setReplyText] = useState('');
-  const [replySending, setReplySending] = useState(false);
+  const closing = closeTicketMutation.isPending;
+  const replySending = replyTicketMutation.isPending;
   const st = statusMeta[ticket.status] || statusMeta.open;
+
+  const handleCloseTicket = async () => {
+    if (closing) return;
+    const confirmed = await openConfirm({
+      title: acc.tkDetailCloseConfirmTitle,
+      description: acc.tkDetailCloseConfirmDesc,
+      confirmLabel: acc.tkDetailCloseBtn,
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    onError?.('');
+    try {
+      await closeTicketMutation.mutateAsync(ticket.id);
+      await onRefresh();
+      onToast(acc.tkDetailClosedToast);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : acc.tkDetailCloseFailErr;
+      onError?.(msg);
+      toast.error(msg);
+    }
+  };
 
   return (
     <div className="paper-card rounded-2xl p-6 space-y-4">
@@ -63,15 +91,13 @@ export function AccountTicketDetail({
           {ticket.status !== 'closed' && (
             <button
               type="button"
-              onClick={async () => {
-                await accountApi.closeTicket(ticket.id);
-                await onRefresh();
-                onToast(acc.tkDetailClosedToast);
-              }}
-              className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
+              disabled={closing}
+              onClick={() => void handleCloseTicket()}
+              className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
               style={{ borderColor: 'var(--border-color)' }}
             >
-              {acc.tkDetailCloseBtn}
+              {closing && <Loader2 className="w-3 h-3 animate-spin" />}
+              {closing ? acc.tkDetailClosingBtn : acc.tkDetailCloseBtn}
             </button>
           )}
           <button
@@ -122,14 +148,16 @@ export function AccountTicketDetail({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!replyText.trim()) return;
-            setReplySending(true);
+            if (!replyText.trim() || replySending) return;
+            onError?.('');
             try {
-              await accountApi.replyTicket(ticket.id, replyText);
+              await replyTicketMutation.mutateAsync({ id: ticket.id, content: replyText });
               setReplyText('');
               await onRefresh();
-            } finally {
-              setReplySending(false);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : acc.tkDetailReplyFailErr;
+              onError?.(msg);
+              toast.error(msg);
             }
           }}
           className="flex gap-2 pt-2"

@@ -6,12 +6,13 @@ import type { AdminMemberItemDto } from '@shared/index';
 import { Loader2, X } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
-import { adminApi } from '../../api/admin.api';
-import { adminRiskApi } from '../../api/admin-risk.api';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
-import { useAdminMemberTransactionsQuery } from '../../queries/admin.queries';
+import { useAdjustMemberBalanceMutation, useAdminMemberTransactionsQuery } from '../../queries/admin.queries';
+import { useAdminResetMemberPasswordMutation } from '../../queries/admin-ops.queries';
 
 interface AdjustBalanceModalProps {
   target: AdminMemberItemDto | null;
@@ -22,20 +23,23 @@ interface AdjustBalanceModalProps {
 
 export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: AdjustBalanceModalProps) {
   const ao = useAdminOpsI18n();
+  const cm = useCommonModalsI18n();
+  const adjustMutation = useAdjustMemberBalanceMutation();
   const [mode, setMode] = useState<'add' | 'sub'>('add');
   const [amount, setAmount] = useState('50');
   const [reason, setReason] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = adjustMutation.isPending;
 
   if (!target) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const raw = Number(amount);
     if (!Number.isFinite(raw) || raw < 0.01) return;
-    setSubmitting(true);
     try {
-      const res = await adminApi.adjustMemberBalance(target.id, {
+      const res = await adjustMutation.mutateAsync({
+        userId: target.id,
         amount: mode === 'add' ? raw : -raw,
         reason: reason.trim(),
       });
@@ -45,8 +49,6 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
       showToast(fmt(ao.memAdjustOkToast, { refNo: res.ref_no, balance: res.balance.toFixed(2) }));
     } catch (err) {
       showToast(err instanceof Error ? err.message : ao.finLoadError);
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -60,6 +62,7 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
             onClick={onClose}
             className="p-1 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
+            aria-label={cm.closeBtnAria}
           >
             <X className="w-4 h-4" />
           </button>
@@ -143,6 +146,7 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
 
 export function AdminMemberTxModal({ userId, onClose }: { userId: number | null; onClose: () => void }) {
   const ao = useAdminOpsI18n();
+  const cm = useCommonModalsI18n();
   const txQuery = useAdminMemberTransactionsQuery(userId);
 
   if (userId === null) return null;
@@ -164,6 +168,7 @@ export function AdminMemberTxModal({ userId, onClose }: { userId: number | null;
             onClick={onClose}
             className="p-1 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
+            aria-label={cm.closeBtnAria}
           >
             <X className="w-4 h-4" />
           </button>
@@ -220,23 +225,23 @@ export function AdminMemberResetPwdModal({
   showToast: (msg: string) => void;
 }) {
   const rf = useRiskControlI18n();
+  const aa = useAdminAgentsI18n();
+  const m = useCommonModalsI18n();
+  const resetPwdMutation = useAdminResetMemberPasswordMutation();
   const [pwd, setPwd] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = resetPwdMutation.isPending;
   if (!target) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pwd.length < 8) return;
-    setSubmitting(true);
+    if (pwd.length < 8 || submitting) return;
     try {
-      await adminRiskApi.resetMemberPassword(target.id, pwd);
+      await resetPwdMutation.mutateAsync({ userId: target.id, newPassword: pwd });
       setPwd('');
       onClose();
       showToast(rf.memResetPwdToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed');
-    } finally {
-      setSubmitting(false);
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
     }
   };
 
@@ -245,7 +250,12 @@ export function AdminMemberResetPwdModal({
       <form onSubmit={handleSubmit} className="paper-card rounded-2xl w-full max-w-md p-6 space-y-4 text-xs">
         <div className="flex items-center justify-between">
           <h3 className="font-editorial text-lg font-semibold">{rf.memResetPwdTitle}</h3>
-          <button type="button" onClick={onClose} className="p-1 rounded-lg cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={m.closeBtnAria}
+            className="p-1 rounded-lg cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>

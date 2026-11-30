@@ -1,5 +1,7 @@
 // Dialog top-layer helpers & deferred form validation ARIA synchronization
 
+export { isSafeNavigateUrl, sanitizeSafeRedirectPath } from './navigation';
+
 let supportsDisplayTransitionCache: boolean | undefined;
 
 function canTransitionDisplay(): boolean {

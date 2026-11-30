@@ -7,7 +7,6 @@ import QRCode from 'qrcode';
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { accountApi } from '../../api/account.api';
 import { fmt } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useTotpI18n } from '../../i18n/namespaces/totp';
@@ -20,7 +19,12 @@ import {
   parseOtpAuthUri,
 } from '../../lib/totp';
 import { takeTotpHandoff } from '../../lib/totp-handoff';
-import { useTotpVaultQuery } from '../../queries/account.queries';
+import {
+  useTotpVaultAddMutation,
+  useTotpVaultBatchMutation,
+  useTotpVaultDeleteMutation,
+  useTotpVaultQuery,
+} from '../../queries/account.queries';
 import type { TotpVaultItem, UserProfile } from '../../types';
 import { TotpGeneratorCard } from './TotpGeneratorCard';
 import { TotpModals } from './TotpModals';
@@ -69,6 +73,9 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
 
   const [localItems, setLocalItems] = useState<TotpVaultItem[]>(() => loadLocalTotpVault());
   const cloudVaultQuery = useTotpVaultQuery(Boolean(user));
+  const vaultAddMutation = useTotpVaultAddMutation();
+  const vaultBatchMutation = useTotpVaultBatchMutation();
+  const vaultDeleteMutation = useTotpVaultDeleteMutation();
   const vaultItems = useMemo(
     () => (user ? (cloudVaultQuery.data?.items ?? []) : localItems),
     [user, cloudVaultQuery.data, localItems]
@@ -81,6 +88,14 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
   const [batchText, setBatchText] = useState('');
   const [batchImporting, setBatchImporting] = useState(false);
   const [batchError, setBatchError] = useState('');
+  const mainTotpCacheRef = useRef<{
+    sig: string;
+    counter: number;
+    code: string;
+    nextCode: string;
+    error: string;
+  } | null>(null);
+  const vaultTotpCacheRef = useRef<Map<string, { sig: string; counter: number; code: string }>>(new Map());
 
   const showToast = (msg: string) => {
     toast.auto(msg);
@@ -166,53 +181,113 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
     };
   }, [otpAuthUri]);
 
-  // 实时 500ms 刷新当前验证码及全部保存的密钥箱
+  // 1000ms 倒计时刷新，仅在跨越周期边界（counter 变化）或密钥配置变更时重算 WebCrypto
   useEffect(() => {
     let active = true;
     const tick = async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
       if (cleanedSecret.length >= 8) {
-        try {
-          const res = await generateTOTP(cleanedSecret, period, digits);
+        const mainCounter = Math.floor(nowSec / period);
+        const mainRemaining = period - (nowSec % period);
+        const mainProgress = mainRemaining / period;
+        const sig = `${cleanedSecret}|${period}|${digits}`;
+        const cached = mainTotpCacheRef.current;
+
+        if (cached && cached.sig === sig && cached.counter === mainCounter) {
           if (active) {
-            setCode(res.code);
-            setNextCode(res.nextCode);
-            setRemaining(res.remaining);
-            setProgress(res.progress);
-            setError('');
+            setCode(cached.code);
+            setNextCode(cached.nextCode);
+            setRemaining(mainRemaining);
+            setProgress(mainProgress);
+            setError(cached.error);
           }
-        } catch (err) {
-          if (active) {
-            setCode('------');
-            setNextCode('------');
+        } else {
+          try {
+            const res = await generateTOTP(cleanedSecret, period, digits);
+            const nextCache = {
+              sig,
+              counter: mainCounter,
+              code: res.code,
+              nextCode: res.nextCode,
+              error: '',
+            };
+            mainTotpCacheRef.current = nextCache;
+            if (active) {
+              setCode(res.code);
+              setNextCode(res.nextCode);
+              setRemaining(res.remaining);
+              setProgress(res.progress);
+              setError('');
+            }
+          } catch (err) {
             const rawMsg = err instanceof Error ? err.message : '';
-            setError(
-              rawMsg === 'INVALID_BASE32_SECRET' ? tp.minLengthSecretErr : rawMsg || tp.invalidSecretErr
-            );
+            const errMsg =
+              rawMsg === 'INVALID_BASE32_SECRET' ? tp.minLengthSecretErr : rawMsg || tp.invalidSecretErr;
+            mainTotpCacheRef.current = {
+              sig,
+              counter: mainCounter,
+              code: '------',
+              nextCode: '------',
+              error: errMsg,
+            };
+            if (active) {
+              setCode('------');
+              setNextCode('------');
+              setRemaining(mainRemaining);
+              setProgress(mainProgress);
+              setError(errMsg);
+            }
           }
         }
       } else {
+        mainTotpCacheRef.current = null;
         setCode('------');
         setNextCode('------');
         setError(secretInput.trim() ? tp.minLengthSecretErr : '');
       }
 
       if (vaultItems.length > 0) {
+        const activeIds = new Set(vaultItems.map((i) => i.id));
+        for (const cachedId of vaultTotpCacheRef.current.keys()) {
+          if (!activeIds.has(cachedId)) vaultTotpCacheRef.current.delete(cachedId);
+        }
         const nextMap: Record<string, { code: string; remaining: number }> = {};
         await Promise.all(
           vaultItems.map(async (item) => {
+            const rawPeriod = item.period || 30;
+            const safePeriod =
+              Number.isFinite(rawPeriod) && rawPeriod > 0 ? Math.min(300, Math.floor(rawPeriod)) : 30;
+            const safeDigits = item.digits === 8 ? 8 : 6;
+            const itemCounter = Math.floor(nowSec / safePeriod);
+            const itemRemaining = safePeriod - (nowSec % safePeriod);
+            const itemSig = `${item.secret}|${safePeriod}|${safeDigits}`;
+            const cached = vaultTotpCacheRef.current.get(item.id);
+            if (cached && cached.sig === itemSig && cached.counter === itemCounter) {
+              nextMap[item.id] = { code: cached.code, remaining: itemRemaining };
+              return;
+            }
             try {
-              const r = await generateTOTP(item.secret, item.period || 30, item.digits || 6);
+              const r = await generateTOTP(item.secret, safePeriod, safeDigits);
+              vaultTotpCacheRef.current.set(item.id, { sig: itemSig, counter: itemCounter, code: r.code });
               nextMap[item.id] = { code: r.code, remaining: r.remaining };
             } catch {
-              nextMap[item.id] = { code: '------', remaining: 30 };
+              vaultTotpCacheRef.current.set(item.id, {
+                sig: itemSig,
+                counter: itemCounter,
+                code: '------',
+              });
+              nextMap[item.id] = { code: '------', remaining: safePeriod };
             }
           })
         );
         if (active) setVaultCodes(nextMap);
+      } else {
+        vaultTotpCacheRef.current.clear();
+        setVaultCodes((prev) => (Object.keys(prev).length > 0 ? {} : prev));
       }
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), 500);
+    const timer = window.setInterval(() => void tick(), 1000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -227,14 +302,13 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
       const labelIssuer = issuer.trim() || tp.defaultAccountIssuer;
       const labelAccount = accountName.trim() || `${cleanedSecret.slice(0, 6)}...`;
       if (user) {
-        await accountApi.totpVaultAdd({
+        await vaultAddMutation.mutateAsync({
           issuer: labelIssuer,
           account_name: labelAccount,
           secret: cleanedSecret,
           digits,
           period,
         });
-        await cloudVaultQuery.refetch();
         showToast(tp.savedCloudToast);
       } else {
         const next: TotpVaultItem[] = [
@@ -264,8 +338,7 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
   const handleDeleteVault = async (id: string) => {
     try {
       if (user) {
-        await accountApi.totpVaultDelete(id);
-        await cloudVaultQuery.refetch();
+        await vaultDeleteMutation.mutateAsync(id);
       } else {
         const next = localItems.filter((x) => x.id !== id);
         saveLocalTotpVault(next);
@@ -291,8 +364,7 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
     setBatchImporting(true);
     try {
       if (user) {
-        const res = await accountApi.totpVaultBatch(parsedItems);
-        await cloudVaultQuery.refetch();
+        const res = await vaultBatchMutation.mutateAsync(parsedItems);
         showToast(fmt(tp.batchCloudSuccessToast, { count: res.imported }));
       } else {
         const existingSet = new Set(localItems.map((v) => v.secret));

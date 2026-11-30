@@ -7,8 +7,18 @@ import { useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { RichTextEditor } from '../../components/editor/RichTextEditor';
 import { fmt } from '../../i18n';
+import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
 import type { Announcement } from '../../types';
+
+function hasRichTextContent(html: string): boolean {
+  return (
+    html
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .trim().length > 0
+  );
+}
 
 interface NoticeListSectionProps {
   siteLabel: string;
@@ -31,8 +41,6 @@ interface NoticeListSectionProps {
     }
   ) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
-  onReload: () => Promise<void>;
-  onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -42,12 +50,13 @@ export function NoticeListSection({
   onCreate,
   onUpdate,
   onDelete,
-  onReload,
-  onStorefrontUpdated,
   showToast,
 }: NoticeListSectionProps) {
   const an = useAdminNoticeI18n();
+  const aa = useAdminAgentsI18n();
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState({ title: '', content: '', level: 'highlight', is_pinned: true });
   const [newNotice, setNewNotice] = useState({ title: '', content: '', level: 'highlight', is_pinned: true });
 
@@ -131,14 +140,25 @@ export function NoticeListSection({
                         </button>
                         <button
                           type="button"
+                          disabled={busyId === a.id}
                           onClick={async () => {
-                            await onUpdate(a.id, { ...draft, audience: 'storefront' });
-                            setEditingId(null);
-                            await onReload();
-                            onStorefrontUpdated();
-                            showToast(an.listUpdatedToast);
+                            if (busyId !== null) return;
+                            if (!draft.title.trim() || !hasRichTextContent(draft.content)) {
+                              showToast(an.listFormBodyPlaceholder);
+                              return;
+                            }
+                            setBusyId(a.id);
+                            try {
+                              await onUpdate(a.id, { ...draft, audience: 'storefront' });
+                              setEditingId(null);
+                              showToast(an.listUpdatedToast);
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                            } finally {
+                              setBusyId(null);
+                            }
                           }}
-                          className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer"
+                          className="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
                           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
                         >
                           {an.saveBtn}
@@ -207,12 +227,15 @@ export function NoticeListSection({
                         className="p-1.5 rounded-lg cursor-pointer"
                         style={{ color: 'var(--accent)' }}
                         title={an.listEditTooltip}
+                        aria-label={an.listEditTooltip}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={busyId === a.id}
                         onClick={async () => {
+                          if (busyId !== null) return;
                           const ok = await openConfirm({
                             title: an.listDeleteConfirmTitle,
                             description: fmt(an.listDeleteConfirmDesc, { title: a.title, siteLabel }),
@@ -220,14 +243,20 @@ export function NoticeListSection({
                             tone: 'danger',
                           });
                           if (!ok) return;
-                          await onDelete(a.id);
-                          await onReload();
-                          onStorefrontUpdated();
-                          showToast(an.listDeletedToast);
+                          setBusyId(a.id);
+                          try {
+                            await onDelete(a.id);
+                            showToast(an.listDeletedToast);
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+                          } finally {
+                            setBusyId(null);
+                          }
                         }}
-                        className="p-1.5 rounded-lg cursor-pointer"
+                        className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                         style={{ color: 'var(--danger)' }}
                         title={an.listDeleteTooltip}
+                        aria-label={an.listDeleteTooltip}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -243,11 +272,21 @@ export function NoticeListSection({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          await onCreate({ ...newNotice, audience: 'storefront' });
-          setNewNotice({ title: '', content: '', level: 'highlight', is_pinned: true });
-          await onReload();
-          onStorefrontUpdated();
-          showToast(fmt(an.listPublishedToast, { siteLabel }));
+          if (creating) return;
+          if (!newNotice.title.trim() || !hasRichTextContent(newNotice.content)) {
+            showToast(an.listFormBodyPlaceholder);
+            return;
+          }
+          setCreating(true);
+          try {
+            await onCreate({ ...newNotice, audience: 'storefront' });
+            setNewNotice({ title: '', content: '', level: 'highlight', is_pinned: true });
+            showToast(fmt(an.listPublishedToast, { siteLabel }));
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+          } finally {
+            setCreating(false);
+          }
         }}
         className="lg:col-span-6 paper-card rounded-2xl p-6 space-y-4"
       >
@@ -298,7 +337,8 @@ export function NoticeListSection({
 
         <button
           type="submit"
-          className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+          disabled={creating}
+          className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
         >
           <Sparkles className="w-3.5 h-3.5" />

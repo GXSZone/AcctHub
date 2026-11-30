@@ -15,16 +15,18 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
-import {
-  type UpstreamNormalizedPreview,
-  type UpstreamSourceRecord,
-  upstreamApi,
-} from '../../api/upstream.api';
+import { useEffect, useRef, useState } from 'react';
+import type { UpstreamNormalizedPreview, UpstreamSourceRecord } from '../../api/upstream.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
 import { useAdminUpstreamDrawerI18n } from '../../i18n/namespaces/admin-upstream-drawer';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
+import {
+  useCheckUpstreamBalanceMutation,
+  useDeleteUpstreamSourceMutation,
+  useTestUpstreamSourceMutation,
+} from '../../queries/upstream.queries';
 import { buildAdapterLabelMap } from './upstream-constants';
 
 interface UpstreamSourcesTabProps {
@@ -32,7 +34,6 @@ interface UpstreamSourcesTabProps {
   syncingId: number | null;
   onEditSource: (src: UpstreamSourceRecord) => void;
   onSyncSource: (src: UpstreamSourceRecord) => Promise<void>;
-  onReloadSources: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -41,15 +42,20 @@ export function UpstreamSourcesTab({
   syncingId,
   onEditSource,
   onSyncSource,
-  onReloadSources,
   showToast,
 }: UpstreamSourcesTabProps) {
   const au = useAdminUpstreamI18n();
   const drawerDict = useAdminUpstreamDrawerI18n();
+  const m = useCommonModalsI18n();
+  const testSourceMutation = useTestUpstreamSourceMutation();
+  const checkBalanceMutation = useCheckUpstreamBalanceMutation();
+  const deleteSourceMutation = useDeleteUpstreamSourceMutation();
   const adapterLabelMap = buildAdapterLabelMap(drawerDict);
   const [testingId, setTestingId] = useState<number | null>(null);
   const [checkingBalId, setCheckingBalId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [copiedWebhookId, setCopiedWebhookId] = useState<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [testPreview, setTestPreview] = useState<{
     sourceName: string;
     count: number;
@@ -57,12 +63,18 @@ export function UpstreamSourcesTab({
     preview: UpstreamNormalizedPreview[];
   } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const webhookBaseOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
   const handleTestSource = async (src: UpstreamSourceRecord) => {
     setTestingId(src.id);
     try {
-      const res = await upstreamApi.testSource(src.id);
+      const res = await testSourceMutation.mutateAsync(src.id);
       setTestPreview({ sourceName: src.name, count: res.count, balance: res.balance, preview: res.preview });
       showToast(
         fmt(au.testSuccessToast, {
@@ -83,7 +95,7 @@ export function UpstreamSourcesTab({
   const handleCheckBalance = async (src: UpstreamSourceRecord) => {
     setCheckingBalId(src.id);
     try {
-      const res = await upstreamApi.checkBalance(src.id);
+      const res = await checkBalanceMutation.mutateAsync(src.id);
       if (res.error) {
         showToast(fmt(au.balErrToast, { error: res.error }));
       } else if (res.balance !== null) {
@@ -94,7 +106,6 @@ export function UpstreamSourcesTab({
             lowPart: res.low_balance ? au.balLowPart : '',
           })
         );
-        await onReloadSources();
       } else {
         showToast(au.balMissingToast);
       }
@@ -170,7 +181,9 @@ export function UpstreamSourcesTab({
                   </button>
                   <button
                     type="button"
+                    disabled={deletingId === src.id}
                     onClick={async () => {
+                      if (deletingId !== null) return;
                       const ok = await openConfirm({
                         title: au.deleteConfirmTitle,
                         description: fmt(au.deleteConfirmDesc, { name: src.name }),
@@ -178,13 +191,20 @@ export function UpstreamSourcesTab({
                         tone: 'danger',
                       });
                       if (!ok) return;
-                      await upstreamApi.deleteSource(src.id);
-                      showToast(fmt(au.deleteSuccessToast, { name: src.name }));
-                      await onReloadSources();
+                      setDeletingId(src.id);
+                      try {
+                        await deleteSourceMutation.mutateAsync(src.id);
+                        showToast(fmt(au.deleteSuccessToast, { name: src.name }));
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : au.opFailedFallback);
+                      } finally {
+                        setDeletingId(null);
+                      }
                     }}
-                    className="p-1.5 rounded-lg cursor-pointer"
+                    className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
                     style={{ color: 'var(--danger)' }}
                     title={au.deleteSourceTooltip}
+                    aria-label={au.deleteSourceTooltip}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -278,10 +298,15 @@ export function UpstreamSourcesTab({
                 <button
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(webhookUrl);
-                    setCopiedWebhookId(src.id);
-                    showToast(au.webhookCopiedToast);
-                    setTimeout(() => setCopiedWebhookId(null), 1500);
+                    try {
+                      await navigator.clipboard.writeText(webhookUrl);
+                      setCopiedWebhookId(src.id);
+                      showToast(au.webhookCopiedToast);
+                      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopiedWebhookId(null), 1500);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : au.opFailedFallback);
+                    }
                   }}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer"
                   style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--ink-secondary)' }}
@@ -367,7 +392,12 @@ export function UpstreamSourcesTab({
                 : ''}
               {au.previewTitleClose}
             </div>
-            <button type="button" onClick={() => setTestPreview(null)} className="p-1 rounded cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setTestPreview(null)}
+              className="p-1 rounded cursor-pointer"
+              aria-label={m.closeBtnAria}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>

@@ -4,12 +4,12 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { Check, ExternalLink, Loader2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { adminApi } from '../../api/admin.api';
+import { useEffect, useRef, useState } from 'react';
 import type { SaasConfigState } from '../../components/AdminAgentOpsExtras';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import { useUpdateAdminAgentMutation } from '../../queries/admin.queries';
 import type { AdminAgentRow, AdminAgentTierRow } from './admin.types';
 
 interface AdminAgentsListTableProps {
@@ -18,7 +18,6 @@ interface AdminAgentsListTableProps {
   saasConfig?: SaasConfigState;
   ownPayGlobalOn: boolean;
   privateGlobalOn: boolean;
-  onReload: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -28,16 +27,26 @@ export function AdminAgentsListTable({
   saasConfig,
   ownPayGlobalOn,
   privateGlobalOn,
-  onReload,
   showToast,
 }: AdminAgentsListTableProps) {
   const aa = useAdminAgentsI18n();
   const ss = useSaasI18n();
+  const updateAgentMutation = useUpdateAdminAgentMutation();
   const [agentRates, setAgentRates] = useState<
     Record<number, { commission: number; markup: number; tier_id: number }>
   >({});
   const [savingAgentId, setSavingAgentId] = useState<number | null>(null);
   const [savedAgentIds, setSavedAgentIds] = useState<Record<number, boolean>>({});
+  const savedTimersRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    return () => {
+      for (const id of Object.values(savedTimersRef.current)) {
+        window.clearTimeout(id);
+      }
+      savedTimersRef.current = {};
+    };
+  }, []);
 
   useEffect(() => {
     const next: Record<number, { commission: number; markup: number; tier_id: number }> = {};
@@ -53,7 +62,24 @@ export function AdminAgentsListTable({
 
   const markAgentSaved = (id: number) => {
     setSavedAgentIds((p) => ({ ...p, [id]: true }));
-    setTimeout(() => setSavedAgentIds((p) => ({ ...p, [id]: false })), 1800);
+    if (savedTimersRef.current[id]) window.clearTimeout(savedTimersRef.current[id]);
+    savedTimersRef.current[id] = window.setTimeout(() => {
+      setSavedAgentIds((p) => ({ ...p, [id]: false }));
+      delete savedTimersRef.current[id];
+    }, 1800);
+  };
+
+  const handleAgentPatch = async (agentId: number, patch: Record<string, unknown>, toastMsg: string) => {
+    if (savingAgentId !== null) return;
+    setSavingAgentId(agentId);
+    try {
+      await updateAgentMutation.mutateAsync({ id: agentId, payload: patch });
+      showToast(toastMsg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      setSavingAgentId(null);
+    }
   };
 
   return (
@@ -176,21 +202,23 @@ export function AdminAgentsListTable({
                         </span>
                         <select
                           aria-label={ss.tierAllowOwnPayLabel}
-                          disabled={!ownPayGlobalOn}
+                          disabled={!ownPayGlobalOn || isSaving}
                           value={ownPayGlobalOn ? ownPayVal : '0'}
-                          onChange={async (e) => {
+                          onChange={(e) => {
                             const v = e.target.value;
                             const nextOwnPay = v === 'inherit' ? null : Number(v);
-                            await adminApi.updateAgent(a.id, {
-                              allow_own_payment_override: nextOwnPay,
-                              ...(nextOwnPay === 0
-                                ? { allow_private_products_override: 0 }
-                                : nextOwnPay === 1 && privateGlobalOn
-                                  ? { allow_private_products_override: 1 }
-                                  : {}),
-                            });
-                            await onReload();
-                            showToast(aa.agentsStatusUpdatedToast);
+                            void handleAgentPatch(
+                              a.id,
+                              {
+                                allow_own_payment_override: nextOwnPay,
+                                ...(nextOwnPay === 0
+                                  ? { allow_private_products_override: 0 }
+                                  : nextOwnPay === 1 && privateGlobalOn
+                                    ? { allow_private_products_override: 1 }
+                                    : {}),
+                              },
+                              aa.agentsStatusUpdatedToast
+                            );
                           }}
                           className="rounded-lg border px-2 py-0.5 text-[11px] outline-none disabled:cursor-not-allowed"
                           style={{
@@ -220,17 +248,19 @@ export function AdminAgentsListTable({
                         </span>
                         <select
                           aria-label={ss.tierAllowPrivateLabel}
-                          disabled={!privateGlobalOn}
+                          disabled={!privateGlobalOn || isSaving}
                           value={privateGlobalOn ? privVal : '0'}
-                          onChange={async (e) => {
+                          onChange={(e) => {
                             const v = e.target.value;
                             const nextPriv = v === 'inherit' ? null : Number(v);
-                            await adminApi.updateAgent(a.id, {
-                              allow_private_products_override: nextPriv,
-                              ...(nextPriv === 1 ? { allow_own_payment_override: 1 } : {}),
-                            });
-                            await onReload();
-                            showToast(aa.agentsStatusUpdatedToast);
+                            void handleAgentPatch(
+                              a.id,
+                              {
+                                allow_private_products_override: nextPriv,
+                                ...(nextPriv === 1 ? { allow_own_payment_override: 1 } : {}),
+                              },
+                              aa.agentsStatusUpdatedToast
+                            );
                           }}
                           className="rounded-lg border px-2 py-0.5 text-[11px] outline-none disabled:cursor-not-allowed"
                           style={{
@@ -305,8 +335,10 @@ export function AdminAgentsListTable({
                           if (!isDirty) return;
                           setSavingAgentId(a.id);
                           try {
-                            await adminApi.updateAgent(a.id, { tier_id: rate.tier_id });
-                            await onReload();
+                            await updateAgentMutation.mutateAsync({
+                              id: a.id,
+                              payload: { tier_id: rate.tier_id },
+                            });
                             markAgentSaved(a.id);
                             showToast(fmt(aa.agentsTierSavedToast, { brand: a.brand_name }));
                           } catch (err) {
@@ -343,14 +375,15 @@ export function AdminAgentsListTable({
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await adminApi.updateAgent(a.id, {
-                            status: a.status === 'active' ? 'suspended' : 'active',
-                          });
-                          await onReload();
-                          showToast(aa.agentsStatusUpdatedToast);
-                        }}
-                        className="px-2.5 py-1 rounded-lg font-medium cursor-pointer"
+                        disabled={isSaving}
+                        onClick={() =>
+                          void handleAgentPatch(
+                            a.id,
+                            { status: a.status === 'active' ? 'suspended' : 'active' },
+                            aa.agentsStatusUpdatedToast
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg font-medium cursor-pointer disabled:opacity-50"
                         style={{
                           backgroundColor:
                             a.status === 'active' ? 'var(--success-soft)' : 'var(--danger-soft)',

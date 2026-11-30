@@ -2,11 +2,10 @@
  * 总控后台管理员登录入口
  */
 
-import { useQuery } from '@tanstack/react-query';
 import { ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { setupApi } from '../../api/setup.api';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useSetupStatusQuery } from '../../queries/setup.queries';
 
 interface AdminAuthGateProps {
   authError: string;
@@ -15,11 +14,7 @@ interface AdminAuthGateProps {
 
 export function AdminAuthGate({ authError, onOpenAuth }: AdminAuthGateProps) {
   const ac = useAdminCoreI18n();
-  const setupQuery = useQuery({
-    queryKey: ['setup', 'status'],
-    queryFn: () => setupApi.status(),
-    retry: false,
-  });
+  const setupQuery = useSetupStatusQuery(true, false);
 
   return (
     <div className="max-w-md mx-auto px-4 py-16">

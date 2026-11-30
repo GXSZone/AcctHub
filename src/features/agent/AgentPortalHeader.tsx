@@ -4,7 +4,7 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { Award, BellRing, Check, ChevronDown, ChevronUp, Copy, ExternalLink } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
@@ -41,8 +41,17 @@ export function AgentPortalHeader({
   const ag = useAgentI18n();
   const m = useCommonModalsI18n();
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [noticeIndex, setNoticeIndex] = useState(0);
   const [noticePaused, setNoticePaused] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (upstreamNotices.length <= 1 || noticePaused) return;
@@ -76,9 +85,16 @@ export function AgentPortalHeader({
             <button
               type="button"
               onClick={async () => {
-                await navigator.clipboard.writeText(storefrontPublicUrl);
-                setCopiedUrl(true);
-                setTimeout(() => setCopiedUrl(false), 1800);
+                try {
+                  await navigator.clipboard.writeText(storefrontPublicUrl);
+                  setCopiedUrl(true);
+                  if (copyTimerRef.current !== null) {
+                    window.clearTimeout(copyTimerRef.current);
+                  }
+                  copyTimerRef.current = window.setTimeout(() => setCopiedUrl(false), 1800);
+                } catch {
+                  // 忽略剪贴板权限拒绝异常
+                }
               }}
               className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-mono-num cursor-pointer"
               style={{

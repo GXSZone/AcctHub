@@ -4,9 +4,10 @@
 
 import { Eye, EyeOff, Loader2, Lock, PackageX, RefreshCw, Search, Unlock } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { type UpstreamItemRecord, type UpstreamSourceRecord, upstreamApi } from '../../api/upstream.api';
+import type { UpstreamItemRecord, UpstreamSourceRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
+import { useUpdateUpstreamItemMutation } from '../../queries/upstream.queries';
 import { previewCalculatedPrice } from './upstream-constants';
 
 interface UpstreamItemsTableProps {
@@ -20,7 +21,6 @@ interface UpstreamItemsTableProps {
   onSyncSource: (src: UpstreamSourceRecord) => Promise<void>;
   onInspectItem: (item: UpstreamItemRecord) => void;
   onOpenBindModal: (item: UpstreamItemRecord) => void;
-  onReloadAfterItemUpdate: () => Promise<void>;
   onStorefrontUpdated: () => void;
   showToast: (msg: string) => void;
 }
@@ -36,11 +36,11 @@ export function UpstreamItemsTable({
   onSyncSource,
   onInspectItem,
   onOpenBindModal,
-  onReloadAfterItemUpdate,
   onStorefrontUpdated,
   showToast,
 }: UpstreamItemsTableProps) {
   const au = useAdminUpstreamI18n();
+  const updateItemMutation = useUpdateUpstreamItemMutation();
   const [itemFilter, setItemFilter] = useState<'all' | 'pending' | 'collected' | 'ignored' | 'sold_out'>(
     'all'
   );
@@ -84,10 +84,9 @@ export function UpstreamItemsTable({
   ) => {
     setBusyItemId(item.id);
     try {
-      const res = await upstreamApi.updateItem(item.id, patch);
+      const res = await updateItemMutation.mutateAsync({ itemId: item.id, payload: patch });
       if (res.alerts && res.alerts.length > 0) showToast(res.alerts[0]);
       else showToast(successMsg);
-      await onReloadAfterItemUpdate();
       onStorefrontUpdated();
     } catch (err) {
       showToast(err instanceof Error ? err.message : au.opFailedFallback);
