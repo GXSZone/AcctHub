@@ -34,7 +34,7 @@ wallet_drifts AS (
 ),
 duplicates AS (
   SELECT 'cash-' || type AS channel FROM wallet_transactions
-    WHERE type IN ('recharge', 'cdk', 'order_pay', 'refund', 'commission_clawback', 'withdraw', 'withdraw_refund')
+    WHERE type IN ('recharge', 'cdk', 'order_pay', 'refund', 'refund_compensation', 'commission_clawback', 'withdraw', 'withdraw_refund')
       AND trim(ref_no) <> '' AND amount <> 0
     GROUP BY CASE WHEN type = 'cdk' THEN 0 ELSE user_id END, type, ref_no HAVING count(*) > 1
   UNION ALL

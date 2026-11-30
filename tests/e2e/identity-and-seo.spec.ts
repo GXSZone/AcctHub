@@ -112,6 +112,7 @@ test('同一标签页切换会员，旧密钥、表单与迟到的云同步响�
 test('[B55] 独立构建的 Worker 为真实分站子域商品详情路径输出分站原始 HTML SEO', async ({ page }) => {
   const studio = '星尘 AI 研选社';
   const studioUrl = tenantOrigin('studio');
+  await page.addInitScript(() => sessionStorage.setItem('accthub_popup_seen_1', '1'));
   await page.goto(`${studioUrl}/`);
   const productLink = page.locator('a[href^="/item/"]').first();
   await expect(productLink).toBeVisible();

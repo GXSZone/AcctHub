@@ -84,7 +84,7 @@ jobs:
             CLOUDFLARE_ENV="$TARGET_ENVIRONMENT" pnpm run build
           fi
       - name: 部署 Cloudflare Worker 与静态资产
-        run: pnpm exec wrangler deploy
+        run: pnpm exec wrangler deploy --env "$TARGET_ENVIRONMENT"
       - name: 线上健康与沙盒隔离探活
         if: ${{ needs.check_credentials.outputs.target != 'demo' && vars.PUBLIC_SITE_URL != '' }}
         env:

@@ -1,5 +1,10 @@
 import { dismissStoreWelcome, expect, test } from './browser-fixture';
 
+// 该用例故意注入 Turnstile 脚本加载失败 (ERR_FAILED) 与 400 查单错误响应（单元素数组规避 Playwright 二元组 option 解包）
+test.use({
+  expectedConsoleErrorPatterns: [/Failed to load resource: net::ERR_FAILED|status of 400/],
+});
+
 test('[B30][B32] 游客查单的挑战脚本失败后同页重试，查单错误与无匹配独立显示', async ({ page }) => {
   await page.route('**/api/storefront/bootstrap*', async (route) => {
     const response = await route.fetch();

@@ -6,7 +6,19 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-/** 生成 Worker 优先路由，并从发布配置移除本地绑定。 */
+/** 规范化非沙盒发布构建的运行时环境变量：保留合法 APP_ENV 与非密自定义变量，剔除本地开发敏感变量并强制关闭沙盒。 */
+export function normalizeReleaseWorkerVars(vars: Record<string, string> | undefined): Record<string, string> {
+  const nextVars: Record<string, string> = { ...(vars ?? {}) };
+  delete nextVars.ADMIN_SECRET;
+  delete nextVars.JWT_SECRET;
+  delete nextVars.PUBLIC_DEMO_MODE;
+  const appEnv = nextVars.APP_ENV;
+  nextVars.APP_ENV = appEnv === 'production' || appEnv === 'staging' ? appEnv : 'production';
+  nextVars.SANDBOX_MODE = 'false';
+  return nextVars;
+}
+
+/** 生成 Worker 优先路由，并在非沙盒发布构建中规范化运行时环境变量。 */
 function prepareWorkerBuildConfig(sandbox: boolean): Plugin {
   return {
     name: 'accthub-prod-edge-seo',
@@ -22,7 +34,9 @@ function prepareWorkerBuildConfig(sandbox: boolean): Plugin {
         raw.assets.binding = 'ASSETS';
         raw.assets.run_worker_first = ['/api/*', '/', '/item/*', '/orders', '/help', '/agent'];
       }
-      if (!sandbox) raw.vars = { APP_ENV: 'production', SANDBOX_MODE: 'false' };
+      if (!sandbox) {
+        raw.vars = normalizeReleaseWorkerVars(raw.vars);
+      }
       writeFileSync(targetPath, JSON.stringify(raw));
     },
   };

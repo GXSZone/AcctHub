@@ -127,11 +127,20 @@ function main() {
         passes.push('SANDBOX_MODE 沙盒模式已安全禁用');
       }
 
-      const plainJwt = readTomlStringValue(varsSection, 'JWT_SECRET');
-      const plainAdmin = readTomlStringValue(varsSection, 'ADMIN_SECRET');
-      if (plainJwt || plainAdmin) {
+      const forbiddenPlainKeys = [
+        'JWT_SECRET',
+        'ADMIN_SECRET',
+        'DATA_ENCRYPTION_KEYS',
+        'DATA_FINGERPRINT_KEY',
+        'TURNSTILE_SECRET',
+        'LEGACY_VAULT_SECRET',
+      ];
+      const leakedPlainKeys = forbiddenPlainKeys.filter((key) =>
+        Boolean(readTomlStringValue(varsSection, key))
+      );
+      if (leakedPlainKeys.length > 0) {
         errors.push(
-          `[env.${opts.env}.vars] 禁止明文写入 JWT_SECRET / ADMIN_SECRET，请改用 wrangler secret put --env ${opts.env}。`
+          `[env.${opts.env}.vars] 禁止明文写入敏感密钥（${leakedPlainKeys.join(' / ')}），请改用 wrangler secret put --env ${opts.env}。`
         );
       } else {
         passes.push('wrangler.toml 未明文泄露密钥');

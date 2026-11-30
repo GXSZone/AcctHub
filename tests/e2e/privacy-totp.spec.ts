@@ -131,11 +131,14 @@ test('[B49] 开发者文档说明会员先开通代理等级，品牌接口要�
   await preparePage(page);
   await page.goto('/docs');
   await expect(page.getByText('Update an Active Partner Store', { exact: true })).toBeVisible();
-  await expect(page.getByText(/POST \/api\/agent\/recharge/)).toContainText('active partner');
+  await expect(page.getByText(/POST \/api\/agent\/recharge/)).toContainText(/active partner/i);
 });
 
 test('[S33] 订单凭证只经页面内存交给验证码生成器', async ({ page }) => {
   await preparePage(page, true);
+  await page.route('**/api/account/totp-vault', async (route) => {
+    await route.fulfill({ json: { items: [] } });
+  });
   await page.route('**/api/orders/lookup**', async (route) => {
     await route.fulfill({
       json: {

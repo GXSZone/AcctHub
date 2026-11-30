@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { dismissStoreWelcome, expect, seededSession, test } from './browser-fixture';
 
+// 该用例第 55 行主动 route.abort() 首笔 POST /api/orders 模拟网络中断
+test.use({
+  expectedConsoleErrorPatterns: [/Failed to load resource: net::ERR_FAILED/],
+});
+
 test('[B07][S43] 结账响应丢失后刷新仍能恢复原收银台，确认新结账才生成新订单', async ({ page, request }) => {
   const nonce = randomUUID();
   const email = `buyer-${nonce}@example.test`;

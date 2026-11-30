@@ -7,7 +7,10 @@ test('[S11] 未登录与普通会员访问 /admin 显示 404，管理员登录�
     data: { email: memberEmail, password: memberPassword },
   });
   expect(register.ok()).toBeTruthy();
-  await page.addInitScript(() => localStorage.setItem('accthub_lang', 'zh-CN'));
+  await page.addInitScript(() => {
+    localStorage.setItem('accthub_lang', 'zh-CN');
+    sessionStorage.setItem('accthub_popup_seen_1', '1');
+  });
   await page.goto('/');
   await page.evaluate(() => localStorage.setItem('accthub_admin_secret', 'legacy-browser-fixture'));
   await page.goto('/admin');

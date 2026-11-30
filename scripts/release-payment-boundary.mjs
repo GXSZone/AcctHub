@@ -40,10 +40,36 @@ const sandboxImplementation = [
   'up_live_demo_token_2026',
 ];
 
-export function auditReleasePaymentBuild(dist) {
+const FORBIDDEN_RELEASE_VARS = [
+  'ADMIN_SECRET',
+  'JWT_SECRET',
+  'PUBLIC_DEMO_MODE',
+  'DATA_ENCRYPTION_KEYS',
+  'DATA_FINGERPRINT_KEY',
+  'TURNSTILE_SECRET',
+  'LEGACY_VAULT_SECRET',
+];
+
+export function auditReleasePaymentBuild(dist, expectedEnv) {
   const flags = JSON.parse(readFileSync(join(dist, 'accthub/wrangler.json'), 'utf8'));
   assert.notEqual(flags.upload_source_maps, true, '发布 Worker 不得上传源码映射');
-  assert.deepEqual(flags.vars, { APP_ENV: 'production', SANDBOX_MODE: 'false' }, '发布构建配置含开发变量');
+  const vars = flags.vars ?? {};
+  assert.equal(vars.SANDBOX_MODE, 'false', '发布构建配置必须强制关闭 SANDBOX_MODE');
+  if (expectedEnv) {
+    assert.equal(
+      vars.APP_ENV,
+      expectedEnv,
+      `发布构建配置 APP_ENV 不匹配：预期 ${expectedEnv}，实际 ${vars.APP_ENV}`
+    );
+  } else {
+    assert.ok(
+      vars.APP_ENV === 'production' || vars.APP_ENV === 'staging',
+      `发布构建配置 APP_ENV 必须为 production 或 staging（当前：${vars.APP_ENV}）`
+    );
+  }
+  for (const key of FORBIDDEN_RELEASE_VARS) {
+    assert.ok(!(key in vars), `发布构建配置 vars 不得包含敏感或开发变量：${key}`);
+  }
   for (const path of readdirSync(dist, { recursive: true })) {
     assert.ok(!/\.map$/i.test(path), `发布包包含源码映射：${path}`);
     if (!/\.(?:m?js|cjs|html|json|css)$/i.test(path)) continue;

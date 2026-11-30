@@ -15,14 +15,12 @@ async function loadAdminOrderNo(request: APIRequestContext, publicOrderNo: strin
 }
 
 test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言回归验收', () => {
-  test('1. 主站首页与按域懒加载 5 语种实时无缝切换（含 2FA 与订单页懒加载字典）', async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+  test.beforeEach(async ({ page }) => {
+    // 抑制进站欢迎弹窗的 showModal() inert 竞态，控制台零报错由 browser-fixture 全局 auto-fixture 统一断言
+    await page.addInitScript(() => sessionStorage.setItem('accthub_popup_seen_1', '1'));
+  });
 
+  test('1. 主站首页与按域懒加载 5 语种实时无缝切换（含 2FA 与订单页懒加载字典）', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('header')).toBeVisible();
 
@@ -57,9 +55,6 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     // 切回简体中文
     await langSelect.selectOption('zh-CN');
     await expect(page.locator('header')).toContainText('购物');
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('2. 游客异步收银台（易支付）沙盒模拟回调全链路发卡 + 财务对账守恒验收', async ({ request }) => {
@@ -156,13 +151,6 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
   });
 
   test('3. 核心页面（2FA 工具 / API 文档 / 代理引导 / 订单查询）加载渲染零报错', async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     await page.goto('/2fa');
     await expect(page.locator('body')).toContainText(/2FA|TOTP|验证码/);
 
@@ -174,19 +162,9 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
 
     await page.goto('/orders');
     await expect(page.locator('body')).toContainText(/订单/);
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('4. 运营总控后台解锁、财务对账、商品编辑器与上游中枢全链路切换零报错', async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     const token = seededSession('admin');
 
     await page.goto('/');
@@ -195,7 +173,9 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     }, token);
 
     await page.goto('/admin');
-    await expect(page.getByRole('heading', { name: '运营概览' })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('main').getByRole('heading', { name: '运营概览', exact: true })).toBeVisible({
+      timeout: 15000,
+    });
 
     for (const label of [
       '商品与卡密',
@@ -207,27 +187,20 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
       '操作审计',
     ]) {
       await page
+        .locator('aside')
         .getByRole('button', { name: new RegExp(label) })
         .first()
         .click();
-      await expect(page.getByRole('heading', { name: label })).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('main').getByRole('heading', { name: label, exact: true })).toBeVisible({
+        timeout: 10000,
+      });
     }
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('5. 会员注册→CDK充值→钱包余额下单发卡→会员中心查单→售后工单与总控回复闭环', async ({
     page,
     request,
   }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     // 1) 总控签发一张 ¥500 充值卡密 CDK
     const adminToken = seededSession('admin');
 
@@ -319,22 +292,12 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     await expect(page.locator('body')).toContainText(`订单 ${orderNo} 售后回归核验`, {
       timeout: 15000,
     });
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('6. 多级代理白标分站（studio.localhost）品牌展示、跨站 SSO 自治工作台与分站下单分润守恒闭环', async ({
     page,
     request,
   }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     const studioUrl = tenantOrigin('studio');
 
     // 1) 真实浏览器访问白标分站独立子域 studio.localhost，确认独立分站品牌渲染
@@ -410,22 +373,12 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     for (const chk of fin.integrity_checks) {
       expect(chk.passed).toBe(true);
     }
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('7. 增长基建闭环：推广链接 ?ref= 自动归因、会员邀请中心、分站自定义主题色与页脚生效', async ({
     page,
     request,
   }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     // 1) 创建会员 A 并获取专属推荐码
     const emailA = `m3_ref_${Date.now()}@accthub.dev`;
     const regARes = await request.post('/api/auth/register', {
@@ -448,45 +401,70 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     // 3) 在分站独立域名下通过 SSO 免登配置示例代理分站 studio 自定义主题色与页脚文案并验证实时 CSS 变量注入
     const studioUrl = tenantOrigin('studio');
     const agentToken = seededSession('agent');
-    const ssoRes = await request.post('/api/auth/sso/issue', {
+    const agentMeRes = await request.get('/api/agent/me', {
       headers: { Authorization: `Bearer ${agentToken}` },
-      data: { redirect_path: '/agent' },
     });
-    expect(ssoRes.ok()).toBe(true);
-    const { redirect_url: ssoUrl } = (await ssoRes.json()) as { redirect_url: string };
-    await page.goto(ssoUrl);
-    await expect(page).toHaveURL(new RegExp(`^${studioUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/agent`), {
-      timeout: 15000,
-    });
-    const updOk = await page.evaluate(async () => {
-      const token = localStorage.getItem('accthub_token') || '';
-      const r = await fetch('/api/agent/brand', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          theme_accent: '#2D6A57',
-          seo_title: '星尘独立SEO测试标题',
-          footer_text: '© 2026 星尘M3白标页脚',
-        }),
+    await expect(agentMeRes).toBeOK();
+    const agentMeJson = (await agentMeRes.json()) as {
+      agent: { theme_accent?: string; seo_title?: string; footer_text?: string } | null;
+    };
+    const origBrand = {
+      theme_accent: agentMeJson.agent?.theme_accent ?? '',
+      seo_title: agentMeJson.agent?.seo_title ?? '',
+      footer_text: agentMeJson.agent?.footer_text ?? '',
+    };
+
+    try {
+      const ssoRes = await request.post('/api/auth/sso/issue', {
+        headers: { Authorization: `Bearer ${agentToken}` },
+        data: { redirect_path: '/agent' },
       });
-      return r.ok;
-    });
-    expect(updOk).toBe(true);
+      expect(ssoRes.ok()).toBe(true);
+      const { redirect_url: ssoUrl } = (await ssoRes.json()) as { redirect_url: string };
+      await page.goto(ssoUrl);
+      await expect(page).toHaveURL(new RegExp(`^${studioUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/agent`), {
+        timeout: 15000,
+      });
+      const updOk = await page.evaluate(async () => {
+        const token = localStorage.getItem('accthub_token') || '';
+        const r = await fetch('/api/agent/brand', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            theme_accent: '#2D6A57',
+            seo_title: '星尘独立SEO测试标题',
+            footer_text: '© 2026 星尘M3白标页脚',
+          }),
+        });
+        return r.ok;
+      });
+      expect(updOk).toBe(true);
 
-    await page.goto(`${studioUrl}/`);
-    await expect(page).toHaveTitle(/星尘独立SEO测试标题/);
-    await expect(page.locator('footer')).toContainText('© 2026 星尘M3白标页脚');
-    const accentVal = await page.evaluate(() =>
-      document.documentElement.style.getPropertyValue('--accent').trim().toUpperCase()
-    );
-    expect(accentVal).toBe('#2D6A57');
+      await page.goto(`${studioUrl}/`);
+      await expect(page).toHaveTitle(/星尘独立SEO测试标题/);
+      await expect(page.locator('footer')).toContainText('© 2026 星尘M3白标页脚');
+      const accentVal = await page.evaluate(() =>
+        document.documentElement.style.getPropertyValue('--accent').trim().toUpperCase()
+      );
+      expect(accentVal).toBe('#2D6A57');
 
-    // 恢复主站访问以确认主题色变量正常清理回默认赤陶色
-    await page.goto('/');
-    const mainAccentVal = await page.evaluate(() =>
-      document.documentElement.style.getPropertyValue('--accent').trim()
-    );
-    expect(mainAccentVal).toBe('');
+      // 恢复主站访问以确认主题色变量正常清理回默认赤陶色
+      await page.goto('/');
+      const mainAccentVal = await page.evaluate(() =>
+        document.documentElement.style.getPropertyValue('--accent').trim()
+      );
+      expect(mainAccentVal).toBe('');
+    } finally {
+      // 使用 baseURL 环回地址 + 显式 Host 头直连分站上下文还原 brand，摆脱对 page 生命周期及系统 DNS *.localhost 解析的依赖
+      const restoreRes = await request.put('/api/agent/brand', {
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          Host: new URL(studioUrl).host,
+        },
+        data: origBrand,
+      });
+      expect(restoreRes.ok(), `还原 studio 分站 brand 失败 (${restoreRes.status()})`).toBe(true);
+    }
 
     // 4) 注册下级受邀会员 B 触发首单推广返利 -> 会员 A 使用推广消费金抵扣下单 -> 管理员退款追缴与资金守恒
     const emailB = `m3_invitee_${Date.now()}@accthub.dev`;
@@ -600,21 +578,11 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
     for (const chk of finCheck.integrity_checks) {
       expect(chk.passed).toBe(true);
     }
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 
   test('8. 全站 5 语种按域懒加载总控巡检：切换 English/日本語 解锁 /admin 遍历核心模块零报错', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-
     const token = seededSession('admin');
 
     await page.goto('/');
@@ -664,8 +632,5 @@ test.describe('AcctHub v3.0 端到端全站 6 大核心商业闭环与多语言�
         .getByRole('button', { name: /运营概览/ })
         .first()
     ).toBeVisible({ timeout: 10000 });
-
-    expect(consoleErrors).toEqual([]);
-    expect(pageErrors).toEqual([]);
   });
 });

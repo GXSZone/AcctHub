@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { dismissStoreWelcome, expect, seededSession, test } from './browser-fixture';
+import { dismissStoreWelcome, expect, prepareIsolatedContext, seededSession, test } from './browser-fixture';
 
 type Message = { to: string; scene: string; text: string };
 
@@ -99,6 +99,10 @@ for (const { name, password } of [
     expect(new URL(lookupUrl).origin).toBe(baseURL);
 
     const fresh = await browser.newContext({ baseURL, locale: 'zh-CN' });
+    const assertFreshClean = await prepareIsolatedContext(fresh, {
+      // 仅在有口令场景会故意用错误口令 '111111' 验证拒绝访问 (403)，无口令正常分支保持严格空列表
+      expectedConsoleErrorPatterns: password ? [/status of 403/] : [],
+    });
     try {
       const guest = await fresh.newPage();
       await guest.goto(lookupUrl);
@@ -125,6 +129,7 @@ for (const { name, password } of [
       await expect(guest.getByRole('heading', { name: title })).toBeVisible();
       await expect(guest.getByText('已自动交付', { exact: true })).toBeVisible();
       await expect(guest.getByText(card, { exact: true })).toBeVisible();
+      assertFreshClean();
     } finally {
       await fresh.close();
     }

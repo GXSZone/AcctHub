@@ -10,6 +10,12 @@ import { verifySandboxRoutesAbsent } from './release-payment-boundary.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const mailEndpoint = 'https://mail-fixture.accthub.test/inbox';
+const githubOAuthEndpoints = {
+  token: 'https://github.com/login/oauth/access_token',
+  user: 'https://api.github.com/user',
+  emails: 'https://api.github.com/user/emails',
+};
+const githubFixtureToken = 'e2e-gh-access-token';
 
 async function loginFixture(url, email, password) {
   const response = await fetch(new URL('/api/auth/login', url), {
@@ -72,10 +78,59 @@ async function startInbox() {
   return {
     origin: `http://127.0.0.1:${inbox.address().port}`,
     async receive(request) {
-      if (request.url !== mailEndpoint || request.method !== 'POST')
-        return new Response(null, { status: 502 });
-      messages.push(await request.json());
-      return new Response(null, { status: 202 });
+      if (request.url === mailEndpoint && request.method === 'POST') {
+        messages.push(await request.json());
+        return new Response(null, { status: 202 });
+      }
+      // 受控 GitHub OAuth 测试桩：仅响应约定测试凭据与固定端点，其余未知外链仍拦截为 502
+      if (request.url === githubOAuthEndpoints.token && request.method === 'POST') {
+        const payload = await request.json().catch(() => ({}));
+        if (payload?.client_id !== 'e2e-gh-client' || payload?.code !== 'e2e-gh-code') {
+          return new Response(JSON.stringify({ error: 'invalid_e2e_oauth_request' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: githubFixtureToken,
+            token_type: 'bearer',
+            scope: 'read:user user:email',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (request.url === githubOAuthEndpoints.user && request.method === 'GET') {
+        if (request.headers.get('authorization') !== `Bearer ${githubFixtureToken}`) {
+          return new Response(JSON.stringify({ message: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 99001,
+            login: 'e2e-octocat',
+            name: 'E2E GitHub',
+            email: 'gh-e2e@example.test',
+            avatar_url: '',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (request.url === githubOAuthEndpoints.emails && request.method === 'GET') {
+        if (request.headers.get('authorization') !== `Bearer ${githubFixtureToken}`) {
+          return new Response(JSON.stringify({ message: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([{ email: 'gh-e2e@example.test', primary: true, verified: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(null, { status: 502 });
     },
     close: () =>
       new Promise((resolve, reject) => {
