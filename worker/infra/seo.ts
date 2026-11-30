@@ -37,11 +37,20 @@ export function sanitizeHexColor(raw: unknown): string {
   return '';
 }
 
+function hasControlOrBackslash(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) return true;
+  }
+  return false;
+}
+
 /** 校验并清洗图片/图标 URL（仅允许 https:// / http:// / 站内根相对路径 /...） */
 export function sanitizeSafeMediaUrl(raw: unknown): string {
   const s = String(raw ?? '').trim();
   if (!s || s.length > 500) return '';
-  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  // 拒绝反斜杠与 ASCII 控制字符，防止浏览器路径标准化绕过或响应头/属性异常
+  if (s.startsWith('/') && !s.startsWith('//') && !hasControlOrBackslash(s)) return s;
   try {
     const parsed = new URL(s);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -109,9 +118,9 @@ function upsertOrReplaceMetaTag(
   const tagRegex = new RegExp(`<meta\\s+[^>]*${attrName}=["']${safeKey}["'][^>]*>`, 'i');
   const replacement = `<meta ${attrName}="${key}" content="${safeContent}" />`;
   if (tagRegex.test(html)) {
-    return html.replace(tagRegex, replacement);
+    return html.replace(tagRegex, () => replacement);
   }
-  return html.replace(/<\/head>/i, `    ${replacement}\n  </head>`);
+  return html.replace(/<\/head>/i, () => `    ${replacement}\n  </head>`);
 }
 
 /** 在边缘响应中将 HTML <head> 的标题、Meta 描述、OG 卡片与 Favicon 重写为当前分站配置 */
@@ -119,9 +128,9 @@ export function rewriteHtmlWithTenantSeo(html: string, seo: TenantSeoPayload): s
   let out = html;
   const safeTitle = escapeHtmlText(seo.title);
   if (/<title>[\s\S]*?<\/title>/i.test(out)) {
-    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);
   } else {
-    out = out.replace(/<\/head>/i, `    <title>${safeTitle}</title>\n  </head>`);
+    out = out.replace(/<\/head>/i, () => `    <title>${safeTitle}</title>\n  </head>`);
   }
 
   out = upsertOrReplaceMetaTag(out, 'name', 'description', seo.description);
@@ -140,9 +149,9 @@ export function rewriteHtmlWithTenantSeo(html: string, seo: TenantSeoPayload): s
     const safeFav = escapeHtmlAttr(seo.faviconUrl);
     const favTag = `<link rel="icon" href="${safeFav}" />`;
     if (/<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["'][^>]*>/i.test(out)) {
-      out = out.replace(/<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["'][^>]*>/i, favTag);
+      out = out.replace(/<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["'][^>]*>/i, () => favTag);
     } else {
-      out = out.replace(/<\/head>/i, `    ${favTag}\n  </head>`);
+      out = out.replace(/<\/head>/i, () => `    ${favTag}\n  </head>`);
     }
   }
   if (seo.themeAccent) {

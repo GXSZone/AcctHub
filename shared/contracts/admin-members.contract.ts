@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { WalletTxType } from '../constants/enums';
 
 export const USER_ACCOUNT_STATUSES = ['active', 'blacklisted'] as const;
 export type UserAccountStatus = (typeof USER_ACCOUNT_STATUSES)[number];
@@ -63,4 +64,25 @@ export interface AdminMembersSummaryDto {
   normal_users: number;
   total_balance: number;
   total_promo_balance: number;
+}
+
+/** 总控后台会员列表分页响应 DTO */
+export interface AdminMembersResponseDto {
+  items: AdminMemberItemDto[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: AdminMembersSummaryDto;
+}
+
+/** 总控后台单个会员钱包变动流水 DTO */
+export interface AdminMemberTransactionDto {
+  id: number;
+  user_id: number;
+  type: WalletTxType | string;
+  amount: number;
+  balance_after: number;
+  ref_no: string;
+  note: string;
+  created_at: string;
 }

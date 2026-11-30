@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OrderChannel, OrderStatus, WithdrawalStatus } from '../constants/enums';
 import { BUSINESS_LIMITS } from '../constants/limits';
 
 export const agentTierUpsertSchema = z.object({
@@ -144,3 +145,182 @@ export type AgentAnnouncementUpdateInput = z.infer<typeof agentAnnouncementUpdat
 export type AgentDownlineUpdateInput = z.infer<typeof agentDownlineUpdateSchema>;
 export type AgentTicketReplyInput = z.infer<typeof agentTicketReplySchema>;
 export type AgentTicketEscalateInput = z.infer<typeof agentTicketEscalateSchema>;
+
+/** 代理等级只读 DTO */
+export interface AgentTierDto {
+  id: number;
+  owner_agent_id?: number;
+  code: string;
+  name: string;
+  level_rank: number;
+  min_recharge: number;
+  discount_rate: number;
+  commission_rate: number;
+  sub_override_rate: number;
+  max_sub_agents: number;
+  badge_color: string;
+  perks: string[];
+  allow_custom_domain?: number;
+  max_custom_domains?: number;
+  allow_private_products?: number;
+  allow_own_payment?: number;
+}
+
+/** 代理分站基础信息只读 DTO */
+export interface AgentInfoDto {
+  id: number;
+  user_id: number;
+  tier_id?: number | null;
+  parent_agent_id?: number | null;
+  depth?: number;
+  slug: string;
+  brand_name: string;
+  brand_tagline: string;
+  support_label?: string;
+  support_url?: string;
+  support_note?: string;
+  support_media_json?: string;
+  support_links_json?: string;
+  announcement_banner?: string;
+  ticker_enabled?: number;
+  ticker_mode?: string;
+  ticker_include_notices?: number;
+  popup_enabled?: number;
+  popup_title?: string;
+  popup_content?: string;
+  popup_frequency?: string;
+  popup_version?: string;
+  downline_popup_enabled?: number;
+  downline_popup_title?: string;
+  downline_popup_content?: string;
+  downline_popup_frequency?: string;
+  downline_popup_version?: string;
+  api_ip_whitelist?: string;
+  markup_percent: number;
+  commission_rate: number;
+  api_key: string;
+  status: string;
+  theme_accent?: string;
+  favicon_url?: string;
+  og_image_url?: string;
+  seo_title?: string;
+  seo_description?: string;
+  footer_text?: string;
+  total_revenue: number;
+  total_commission: number;
+  allow_private_products_override?: number | null;
+  allow_own_payment_override?: number | null;
+  created_at: string;
+}
+
+/** 代理提现记录只读 DTO */
+export interface AgentWithdrawalRecordDto {
+  id: number;
+  agent_id: number;
+  user_id: number;
+  amount: number;
+  fee_rate?: number;
+  fee_amount?: number;
+  net_amount?: number;
+  channel: 'alipay' | 'wechat' | 'usdt_trc20' | string;
+  account_info: string;
+  account_name: string;
+  status: WithdrawalStatus | string;
+  admin_note: string;
+  created_at: string;
+  processed_at: string | null;
+  agent_slug?: string;
+  agent_brand?: string;
+  owner_email?: string;
+}
+
+/** 代理提交提现响应 DTO（含优先抵扣欠款与手续费核算） */
+export interface AgentWithdrawalCreateResultDto {
+  ok: boolean;
+  id: number;
+  balance: number;
+  offset_amount: number;
+  fee_rate: number;
+  fee_amount: number;
+  net_amount: number;
+}
+
+/** 代理提现列表与待核销欠款汇总 DTO */
+export interface AgentWithdrawalListDto {
+  balance: number;
+  receivable_amount: number;
+  withdrawals: AgentWithdrawalRecordDto[];
+}
+
+/** 分站独立域名基础设施配置 DTO */
+export interface AgentDomainConfigDto {
+  neutral_base_domain: string;
+  saas_cname_target: string;
+  cf_saas_enabled: boolean;
+  provisioning_mode?: 'cloudflare_saas' | 'manual_review' | string;
+}
+
+/** 代理工作台启动聚合响应 DTO（GET /api/agent/me） */
+export interface AgentMeDto {
+  agent: AgentInfoDto | null;
+  tier: AgentTierDto | null;
+  next_tier: AgentTierDto | null;
+  all_tiers: AgentTierDto[];
+  my_downline_tiers: AgentTierDto[];
+  total_recharged: number;
+  balance: number;
+  receivable_amount: number;
+  sub_agents: Array<{
+    id: number;
+    parent_agent_id: number | null;
+    depth: number;
+    slug: string;
+    brand_name: string;
+    primary_domain: string | null;
+    status: string;
+    tier_id: number | null;
+    owner_email: string;
+    total_recharged: number;
+    tier_name: string | null;
+    discount_rate: number | null;
+    total_revenue: number;
+    total_commission: number;
+    sub_count: number;
+    created_at: string;
+  }>;
+  direct_sub_count: number;
+  total_downline_count: number;
+  commission_ledger: Array<{
+    id: number;
+    order_no: string;
+    hop_distance: number;
+    reward_type: string;
+    amount: number;
+    note: string;
+    source_slug: string | null;
+    source_brand: string | null;
+    created_at: string;
+  }>;
+  withdrawals: AgentWithdrawalRecordDto[];
+  recharge_records: Array<{
+    id: number;
+    amount: number;
+    payment_method: string;
+    unlocked_tier_name: string;
+    created_at: string;
+  }>;
+  recent_orders: Array<{
+    order_no: string;
+    public_order_no?: string | null;
+    product_title: string;
+    contact_email: string;
+    quantity: number;
+    total_amount: number;
+    commission_amount?: number;
+    channel?: OrderChannel | string;
+    status: OrderStatus | string;
+    mail_status?: 'pending' | 'sent' | 'disabled' | 'failed' | null;
+  }>;
+  withdrawal_fee_pct?: number;
+  domain_config: AgentDomainConfigDto;
+}

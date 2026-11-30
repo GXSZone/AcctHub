@@ -5,6 +5,7 @@ import {
 } from '@shared/constants/error-codes';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { ZodError } from 'zod';
 import { type AppBindings, isDevOrTestEnv } from '../env';
 import { AppError } from '../infra/errors';
 import { logger } from '../infra/logger';
@@ -13,6 +14,21 @@ export function handleGlobalError(err: Error, c: Context<AppBindings>) {
   const requestId = c.get('requestId') || crypto.randomUUID();
   const local = isDevOrTestEnv(c.env);
   const locale = resolveRequestLocale(c.req.raw.headers);
+
+  if (err instanceof ZodError) {
+    const firstMsg = err.issues[0]?.message || '请求参数校验失败';
+    const localizedMsg = translateApiErrorMessage(firstMsg, 'VALIDATION_ERROR', locale, 400);
+    return c.json(
+      {
+        ok: false,
+        error: localizedMsg,
+        code: 'VALIDATION_ERROR',
+        details: err.issues,
+        request_id: requestId,
+      },
+      400
+    );
+  }
 
   if (err instanceof AppError) {
     if (err.status >= 500) {

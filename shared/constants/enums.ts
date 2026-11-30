@@ -142,6 +142,7 @@ export const WALLET_TX_TYPES = [
   'order_pay',
   'refund',
   'order_refund',
+  'refund_compensation',
   'commission',
   'commission_clawback',
   'withdraw',

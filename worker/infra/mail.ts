@@ -1,6 +1,7 @@
 import type { Env } from '../env';
 import { decryptSecret, encryptSecret, maskSecret } from './crypto';
 import { createDb } from './db';
+import { Errors } from './errors';
 import { assertSafeMailEndpoint } from './mail.endpoint';
 import { enqueueMail, type QueuedMailResult, sendQueuedMail } from './mail.outbox';
 import { sendEmailViaProvider } from './mail.providers';
@@ -232,14 +233,14 @@ export async function saveSiteMailConfig(
     .slice(0, 300);
 
   if (fromEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromEmail)) {
-    throw new Error('发件人邮箱格式不正确');
+    throw Errors.validation('发件人邮箱格式不正确');
   }
   if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
-    throw new Error('回复邮箱 (Reply-To) 格式不正确');
+    throw Errors.validation('回复邮箱 (Reply-To) 格式不正确');
   }
   if (apiEndpoint) assertSafeMailEndpoint(apiEndpoint);
   if (mailgunDomain && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(mailgunDomain)) {
-    throw new Error('Mailgun 发信域名格式不正确');
+    throw Errors.validation('Mailgun 发信域名格式不正确');
   }
 
   let encryptedKey = existing?.apiKeyEncrypted || '';

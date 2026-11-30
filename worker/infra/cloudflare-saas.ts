@@ -2,6 +2,7 @@ import { inArray } from 'drizzle-orm';
 import { siteSettings } from '../db/schema/index';
 import type { Env } from '../env';
 import { createDb } from './db';
+import { isRedirectStatus } from './http';
 import { readSiteCredential } from './site-credential';
 
 export interface CloudflareSaasConfig {
@@ -86,14 +87,15 @@ export async function registerOrSyncCustomHostname(
       const checkRes = await fetch(
         `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(cfg.zoneId)}/custom_hostnames/${encodeURIComponent(existingCfHostnameId)}`,
         {
-          redirect: 'error',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
           headers: {
             Authorization: `Bearer ${cfg.apiToken}`,
             'Content-Type': 'application/json',
           },
         }
       );
-      if (checkRes.ok) {
+      if (!isRedirectStatus(checkRes.status) && checkRes.ok) {
         const data = (await checkRes.json()) as {
           success?: boolean;
           result?: { id?: string; hostname?: string; status?: string; ssl?: { status?: string } };
@@ -115,7 +117,8 @@ export async function registerOrSyncCustomHostname(
     const createRes = await fetch(
       `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(cfg.zoneId)}/custom_hostnames`,
       {
-        redirect: 'error',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
         method: 'POST',
         headers: {
           Authorization: `Bearer ${cfg.apiToken}`,
@@ -133,6 +136,16 @@ export async function registerOrSyncCustomHostname(
         }),
       }
     );
+
+    if (isRedirectStatus(createRes.status)) {
+      return {
+        mode: 'cloudflare_saas',
+        status: 'pending',
+        cfHostnameId: existingCfHostnameId || '',
+        error: `Cloudflare API 意外重定向 (${createRes.status})`,
+        message: '已保存域名，但调用 Cloudflare for SaaS 时发生异常重定向，已安全中止。',
+      };
+    }
 
     const payload = (await createRes.json().catch(() => ({}))) as {
       success?: boolean;
@@ -182,6 +195,8 @@ export async function deleteCloudflareCustomHostname(env: Env, cfHostnameId: str
       `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(cfg.zoneId)}/custom_hostnames/${encodeURIComponent(cfHostnameId)}`,
       {
         method: 'DELETE',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
         headers: {
           Authorization: `Bearer ${cfg.apiToken}`,
           'Content-Type': 'application/json',

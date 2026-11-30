@@ -1,5 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
+import { sha256Hex } from './crypto';
+import { isRedirectStatus } from './http';
 
 // =========================================================================
 // 1. 分层滑动窗口限流器（按 IP / API Key 维度防护，超限返回 HTTP 429）
@@ -11,6 +13,7 @@ interface RateRule {
   limit: number;
   windowMs: number;
   byApiKey?: boolean;
+  ipFallbackLimit?: number;
 }
 
 interface BucketEntry {
@@ -58,11 +61,23 @@ export function getClientIp(req: Request): string {
 function resolveRateRule(method: string, path: string): RateRule | null {
   if (method === 'OPTIONS' || path === '/api/health') return null;
 
+  if (method === 'POST' && path === '/api/setup/initialize') {
+    return { name: 'setup_init', limit: 10, windowMs: 60_000 };
+  }
   if (method === 'POST' && path === '/api/auth/login') {
     return { name: 'auth_login', limit: 12, windowMs: 60_000 };
   }
   if (method === 'POST' && path === '/api/auth/register') {
     return { name: 'auth_register', limit: 12, windowMs: 60_000 };
+  }
+  if (method === 'POST' && path === '/api/auth/forgot-password') {
+    return { name: 'auth_forgot_password', limit: 10, windowMs: 60_000 };
+  }
+  if (method === 'POST' && path === '/api/auth/reset-password') {
+    return { name: 'auth_reset_password', limit: 10, windowMs: 60_000 };
+  }
+  if (method === 'POST' && path === '/api/auth/sso/exchange') {
+    return { name: 'auth_sso_exchange', limit: 10, windowMs: 60_000 };
   }
   if (method === 'POST' && (path === '/api/orders' || path === '/api/v1/reseller/order')) {
     return {
@@ -70,6 +85,7 @@ function resolveRateRule(method: string, path: string): RateRule | null {
       limit: 15,
       windowMs: 60_000,
       byApiKey: path.startsWith('/api/v1/reseller'),
+      ipFallbackLimit: 60,
     };
   }
   if (method === 'POST' && (path === '/api/orders/lookup' || path === '/api/orders/recover')) {
@@ -85,32 +101,42 @@ function resolveRateRule(method: string, path: string): RateRule | null {
     return { name: 'concierge', limit: 20, windowMs: 60_000 };
   }
   if (path.startsWith('/api/v1/reseller/')) {
-    return { name: 'reseller_read', limit: 60, windowMs: 60_000, byApiKey: true };
+    return { name: 'reseller_read', limit: 60, windowMs: 60_000, byApiKey: true, ipFallbackLimit: 240 };
   }
   if (path.startsWith('/api/storefront/')) {
     return { name: 'public_read', limit: 180, windowMs: 60_000 };
   }
   if (path.startsWith('/api/admin/')) {
-    return { name: 'admin_api', limit: 300, windowMs: 60_000, byApiKey: true };
+    return { name: 'admin_api', limit: 300, windowMs: 60_000, byApiKey: true, ipFallbackLimit: 600 };
   }
   if (
     method === 'GET' &&
     (path === '/api/auth/me' || path.startsWith('/api/account/') || path.startsWith('/api/agent/'))
   ) {
-    return { name: 'portal_read', limit: 240, windowMs: 60_000, byApiKey: true };
+    return { name: 'portal_read', limit: 240, windowMs: 60_000, byApiKey: true, ipFallbackLimit: 480 };
   }
   return { name: 'api_default', limit: 120, windowMs: 60_000 };
 }
 
-function extractKeyFingerprint(req: Request): string {
+async function extractKeyDigest(req: Request): Promise<string> {
   const auth = req.headers.get('Authorization') || '';
   if (auth.startsWith('Bearer ')) {
     const raw = auth.slice(7).trim();
-    if (raw) return raw.length > 12 ? `${raw.slice(0, 6)}..${raw.slice(-4)}` : raw.slice(0, 6);
+    if (raw) return (await sha256Hex(raw)).slice(0, 16);
   }
   const apiKey = (req.headers.get('X-API-Key') || '').trim();
-  if (apiKey) return apiKey.length > 12 ? `${apiKey.slice(0, 6)}..${apiKey.slice(-4)}` : apiKey.slice(0, 6);
+  if (apiKey) return (await sha256Hex(apiKey)).slice(0, 16);
   return 'anon';
+}
+
+function hitRateBucket(bucketKey: string, now: number, windowMs: number): BucketEntry {
+  let entry = buckets.get(bucketKey);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + windowMs };
+    buckets.set(bucketKey, entry);
+  }
+  entry.count += 1;
+  return entry;
 }
 
 /** 创建全站分层滑动窗口限流中间件 */
@@ -127,25 +153,30 @@ export function createRateLimitMiddleware(): MiddlewareHandler<{ Bindings: Env }
     pruneExpiredBuckets(now);
 
     const ip = getClientIp(c.req.raw);
-    const keyPart = rule.byApiKey ? `:${extractKeyFingerprint(c.req.raw)}` : '';
+    const keyPart = rule.byApiKey ? `:${await extractKeyDigest(c.req.raw)}` : '';
     const bucketKey = `${rule.name}:${ip}${keyPart}`;
 
-    let entry = buckets.get(bucketKey);
-    if (!entry || entry.resetAt <= now) {
-      entry = { count: 0, resetAt: now + rule.windowMs };
-      buckets.set(bucketKey, entry);
+    // 按 API Key 细分时叠加同 IP 兜底总桶，防止攻击者伪造随机凭证绕过限流与驱逐内存桶
+    let ipEntry: BucketEntry | null = null;
+    if (rule.byApiKey) {
+      ipEntry = hitRateBucket(`${rule.name}:ip:${ip}`, now, rule.windowMs);
     }
 
-    entry.count += 1;
+    const entry = hitRateBucket(bucketKey, now, rule.windowMs);
+    const ipCap = rule.ipFallbackLimit ?? rule.limit * 4;
+    const ipExceeded = Boolean(ipEntry && ipEntry.count > ipCap);
+    const keyExceeded = entry.count > rule.limit;
+
     const remaining = Math.max(0, rule.limit - entry.count);
-    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    const activeResetAt = ipExceeded && ipEntry ? ipEntry.resetAt : entry.resetAt;
+    const retryAfterSec = Math.max(1, Math.ceil((activeResetAt - now) / 1000));
 
     c.header('X-RateLimit-Policy', `${rule.name};w=${Math.round(rule.windowMs / 1000)}`);
     c.header('X-RateLimit-Limit', String(rule.limit));
-    c.header('X-RateLimit-Remaining', String(remaining));
-    c.header('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
+    c.header('X-RateLimit-Remaining', String(ipExceeded ? 0 : remaining));
+    c.header('X-RateLimit-Reset', String(Math.ceil(activeResetAt / 1000)));
 
-    if (entry.count > rule.limit) {
+    if (ipExceeded || keyExceeded) {
       c.header('Retry-After', String(retryAfterSec));
       return c.json(
         {
@@ -194,6 +225,7 @@ export async function verifyTurnstileIfConfigured(
   try {
     const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       signal: AbortSignal.timeout(10_000),
       body: new URLSearchParams({
@@ -202,7 +234,7 @@ export async function verifyTurnstileIfConfigured(
         remoteip: getClientIp(req),
       }),
     });
-    if (!resp.ok) throw new Error(`siteverify HTTP ${resp.status}`);
+    if (isRedirectStatus(resp.status) || !resp.ok) throw new Error(`siteverify HTTP ${resp.status}`);
     result = (await resp.json()) as typeof result;
   } catch {
     return { ok: false, status: 403, error: '人机验证服务暂不可用，请刷新重试' };
@@ -230,6 +262,23 @@ export function bumpEdgeCacheVersion(): void {
   edgeCacheGeneration = Math.max(edgeCacheGeneration + 1, Date.now());
 }
 
+interface WorkersCacheStorage {
+  default?: Cache;
+}
+
+function hasWorkersDefaultCache(storage: CacheStorage | WorkersCacheStorage): storage is WorkersCacheStorage {
+  return typeof storage === 'object' && storage !== null && 'default' in storage;
+}
+
+function stripPortFromHost(rawHost: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const endBracket = trimmed.indexOf(']');
+    if (endBracket > 0) return trimmed.slice(0, endBracket + 1);
+  }
+  return trimmed.split(':')[0] ?? trimmed;
+}
+
 export async function withEdgeCache(
   c: Context,
   ttlSeconds: number,
@@ -237,7 +286,7 @@ export async function withEdgeCache(
 ): Promise<Response> {
   const reqUrl = new URL(c.req.url);
   const rawHost = (c.req.header('Host') || reqUrl.hostname || '').split(',')[0].trim();
-  const host = rawHost.split(':')[0].toLowerCase();
+  const host = stripPortFromHost(rawHost);
   const bypassCache = reqUrl.searchParams.get('nocache') === '1';
 
   const cacheUrl = new URL(reqUrl.toString());
@@ -246,7 +295,7 @@ export async function withEdgeCache(
   const cacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
 
   const edgeCache =
-    typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
+    typeof caches !== 'undefined' && hasWorkersDefaultCache(caches) ? caches.default : undefined;
 
   if (edgeCache && !bypassCache) {
     try {

@@ -3,6 +3,8 @@
  * 兼容 Google Authenticator / 1Password / Microsoft Authenticator，零第三方依赖。
  */
 
+import { timingSafeEqual } from './crypto';
+
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 /** 生成 20 字节（160 位）高熵 Base32 TOTP 密钥 */
@@ -77,20 +79,34 @@ export async function generateCurrentTotpCode(secretBase32: string, nowMs = Date
   return computeTotpCodeAtStep(secretBase32, step);
 }
 
+/** 校验 6 位 TOTP 动态码并返回命中的时间步长（常量时间比对，允许 ±1 个 30 秒窗口） */
+export async function verifyTotpCodeWithStep(
+  secretBase32: string,
+  inputCode: string,
+  nowMs = Date.now()
+): Promise<{ valid: boolean; step: number | null }> {
+  const clean = inputCode.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(clean)) return { valid: false, step: null };
+  const currentStep = Math.floor(nowMs / 30_000);
+  let matchedStep: number | null = null;
+  for (const delta of [-1, 0, 1]) {
+    const candidateStep = currentStep + delta;
+    const expected = await computeTotpCodeAtStep(secretBase32, candidateStep);
+    if (timingSafeEqual(expected, clean) && matchedStep === null) {
+      matchedStep = candidateStep;
+    }
+  }
+  return { valid: matchedStep !== null, step: matchedStep };
+}
+
 /** 校验 6 位 TOTP 动态码（允许 ±1 个 30 秒时间窗口时钟偏移） */
 export async function verifyTotpCode(
   secretBase32: string,
   inputCode: string,
   nowMs = Date.now()
 ): Promise<boolean> {
-  const clean = inputCode.replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(clean)) return false;
-  const currentStep = Math.floor(nowMs / 30_000);
-  for (const delta of [-1, 0, 1]) {
-    const expected = await computeTotpCodeAtStep(secretBase32, currentStep + delta);
-    if (expected === clean) return true;
-  }
-  return false;
+  const res = await verifyTotpCodeWithStep(secretBase32, inputCode, nowMs);
+  return res.valid;
 }
 
 /** 构建标准 otpauth:// 二维码 URI */

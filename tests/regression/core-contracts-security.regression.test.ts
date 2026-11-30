@@ -80,7 +80,9 @@ describe('AcctHub 42 项审计问题永久回归测试套件', () => {
     }
     expect(MAIL_PROVIDERS).toContain('brevo');
     expect(MAIL_PROVIDERS).toContain('custom_webhook');
-    expect(WALLET_TX_TYPES).toEqual(expect.arrayContaining(['cdk', 'refund', 'withdraw', 'withdraw_refund']));
+    expect(WALLET_TX_TYPES).toEqual(
+      expect.arrayContaining(['cdk', 'refund', 'refund_compensation', 'withdraw', 'withdraw_refund'])
+    );
 
     // 下单契约必须拒绝小数 quantity（如 1.01）、0、负数与超上限数量
     expect(

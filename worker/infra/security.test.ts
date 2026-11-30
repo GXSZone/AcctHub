@@ -82,4 +82,62 @@ describe('分层滑动窗口限流中间件', () => {
     );
     expect(keyBAllowed.status).toBe(200);
   });
+
+  it('伪造不同 Bearer 或 X-API-Key 无法绕过同 IP 总量兜底上限', async () => {
+    const app = createRateLimitApp();
+    const env = {} as Env;
+    const headersFor = (idx: number) => ({
+      'X-Forwarded-For': '198.51.100.77',
+      'X-API-Key': `forged-reseller-key-${idx}`,
+    });
+
+    // ipFallbackLimit 为 240，同一 IP 下更换 240 个不同伪造 key 应全部放行，第 241 次被拦截
+    for (let i = 0; i < 240; i++) {
+      const res = await app.request(
+        'http://127.0.0.1/api/v1/reseller/balance',
+        { headers: headersFor(i) },
+        env
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const blocked = await app.request(
+      'http://127.0.0.1/api/v1/reseller/balance',
+      { headers: headersFor(999) },
+      env
+    );
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  it('高危初始化、忘记密码、重置密码与 SSO 换票据接口均启用 10/60s 严格限流', async () => {
+    const app = createRateLimitApp();
+    const env = {} as Env;
+
+    const endpoints: Array<{ path: string; policy: string }> = [
+      { path: '/api/setup/initialize', policy: 'setup_init;w=60' },
+      { path: '/api/auth/forgot-password', policy: 'auth_forgot_password;w=60' },
+      { path: '/api/auth/reset-password', policy: 'auth_reset_password;w=60' },
+      { path: '/api/auth/sso/exchange', policy: 'auth_sso_exchange;w=60' },
+    ];
+
+    for (const [idx, ep] of endpoints.entries()) {
+      const ip = `203.0.113.${10 + idx}`;
+      for (let i = 0; i < 10; i++) {
+        const ok = await app.request(
+          `http://127.0.0.1${ep.path}`,
+          { method: 'POST', headers: { 'X-Forwarded-For': ip } },
+          env
+        );
+        expect(ok.status).toBe(200);
+      }
+      const blocked = await app.request(
+        `http://127.0.0.1${ep.path}`,
+        { method: 'POST', headers: { 'X-Forwarded-For': ip } },
+        env
+      );
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get('X-RateLimit-Policy')).toBe(ep.policy);
+    }
+  });
 });

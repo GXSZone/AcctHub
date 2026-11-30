@@ -34,6 +34,7 @@ import { webhooksAdminRoutes, webhooksInboundRoutes } from './domains/webhooks/w
 import { type AppBindings, type Env, isPublicDemoMode, isSandboxEnabled } from './env';
 import { rekeyStoredCredentials } from './infra/credential-rekey';
 import { createDb } from './infra/db';
+import { logger } from './infra/logger';
 import { drainMailOutbox } from './infra/mail.outbox';
 import { bumpEdgeCacheVersion, createRateLimitMiddleware } from './infra/security';
 import { buildTenantSeoPayload, rewriteHtmlWithTenantSeo } from './infra/seo';
@@ -71,7 +72,9 @@ app.use('*', async (c, next) => {
     );
   }
   if (
-    c.req.path.startsWith('/api/admin') &&
+    (c.req.path.startsWith('/api/admin') ||
+      c.req.path === '/api/setup' ||
+      c.req.path.startsWith('/api/setup/')) &&
     tenant.isSubAgent &&
     (tenant.resolvedVia === 'custom_domain' ||
       tenant.resolvedVia === 'neutral_subdomain' ||
@@ -135,6 +138,7 @@ app.get('/api/health', (c) =>
     ok: true,
     runtime: 'cloudflare-workers-edge',
     env: c.env.APP_ENV || 'development',
+    sandbox_mode: isSandboxEnabled(c.env),
     release_sha: c.env.ACCTHUB_RELEASE_SHA,
     release_digest: c.env.ACCTHUB_RELEASE_DIGEST,
     time: new Date().toISOString(),
@@ -174,6 +178,11 @@ app.route('/api/admin', adminRoutes);
 
 // 未注册的 API 不交给静态资源的 SPA 回退。
 app.all('/api/*', (c) => c.json({ ok: false, error: 'Not Found', code: 'NOT_FOUND' }, 404));
+app.notFound((c) =>
+  c.req.path.startsWith('/api/')
+    ? c.json({ ok: false, error: 'Not Found', code: 'NOT_FOUND' }, 404)
+    : c.text('Not Found', 404)
+);
 
 // Cloudflare Workers Assets 边缘 HTML SEO Meta 动态重写（支持分站独立标题、描述、OG 图与 Favicon）
 app.get('*', async (c) => {
@@ -200,32 +209,52 @@ app.get('*', async (c) => {
 
 app.onError(handleGlobalError);
 
+/** 隔离执行单个定时任务，避免单一子任务异常阻断后续关键维护任务 */
+export async function runIsolatedScheduledTask(name: string, fn: () => Promise<unknown>): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    logger.error('scheduled_task_failed', {
+      task: name,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
       (async () => {
         if (typeof __ACCTHUB_SANDBOX__ !== 'undefined' && __ACCTHUB_SANDBOX__ && isPublicDemoMode(env)) {
-          await maybeRunDailyDemoReset(env);
+          await runIsolatedScheduledTask('daily_demo_reset', () => maybeRunDailyDemoReset(env));
         }
-        await drainMailOutbox(env);
-        await recoverPendingAffiliateRewards(env);
-        await recoverImmediateOrderAborts(createDb(env.DB));
-        await recoverExpiredBalanceOrders(env);
-        await runScheduledRefundReconciliation(env);
+        await runIsolatedScheduledTask('drain_mail_outbox', () => drainMailOutbox(env));
+        await runIsolatedScheduledTask('recover_pending_affiliate_rewards', () =>
+          recoverPendingAffiliateRewards(env)
+        );
+        await runIsolatedScheduledTask('recover_immediate_order_aborts', () =>
+          recoverImmediateOrderAborts(createDb(env.DB))
+        );
+        await runIsolatedScheduledTask('recover_expired_balance_orders', () =>
+          recoverExpiredBalanceOrders(env)
+        );
+        await runIsolatedScheduledTask('refund_reconciliation', () => runScheduledRefundReconciliation(env));
         if (env.DATA_REKEY_ENABLED === 'true') {
-          const counts = await rekeyStoredCredentials(env);
-          console.info('数据密钥迁移', counts);
+          await runIsolatedScheduledTask('rekey_stored_credentials', async () => {
+            const counts = await rekeyStoredCredentials(env);
+            console.info('数据密钥迁移', counts);
+          });
         }
         if (typeof __ACCTHUB_SANDBOX__ !== 'undefined' && __ACCTHUB_SANDBOX__ && isSandboxEnabled(env)) {
-          await ensureDemoSeeded(env);
+          await runIsolatedScheduledTask('ensure_demo_seeded', () => ensureDemoSeeded(env));
         }
-        await runScheduledPaymentMaintenance(env);
-        await runScheduledUpstreamSync(env);
-        await runScheduledUpstreamOrderPoll(env);
-        await runScheduledFinanceSentinel(env).catch(() => undefined);
-        await runScheduledGroupBuyMaintenance(env).catch(() => undefined);
-        await runScheduledRenewalReminders(env).catch(() => undefined);
+        await runIsolatedScheduledTask('payment_maintenance', () => runScheduledPaymentMaintenance(env));
+        await runIsolatedScheduledTask('upstream_sync', () => runScheduledUpstreamSync(env));
+        await runIsolatedScheduledTask('upstream_order_poll', () => runScheduledUpstreamOrderPoll(env));
+        await runIsolatedScheduledTask('finance_sentinel', () => runScheduledFinanceSentinel(env));
+        await runIsolatedScheduledTask('group_buy_maintenance', () => runScheduledGroupBuyMaintenance(env));
+        await runIsolatedScheduledTask('renewal_reminders', () => runScheduledRenewalReminders(env));
       })()
     );
   },

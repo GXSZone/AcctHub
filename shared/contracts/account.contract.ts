@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ASYNC_PAYMENT_PROVIDERS } from '../constants/enums';
+import { ASYNC_PAYMENT_PROVIDERS, type WalletTxType } from '../constants/enums';
 
 /** 会员在线充值（异步收银台）入参（具体最低充值门槛由后台 balance 插件 min_topup 动态校验） */
 export const accountRechargeIntentSchema = z.object({
@@ -104,3 +104,15 @@ export type CreateTotpVaultInput = z.infer<typeof createTotpVaultInputSchema>;
 export type BatchTotpVaultInput = z.infer<typeof batchTotpVaultInputSchema>;
 export type SimulatePayInput = z.infer<typeof simulatePayInputSchema>;
 export type LookupOrdersInput = z.infer<typeof lookupOrdersInputSchema>;
+
+/** 会员站内钱包流水只读 DTO */
+export interface WalletTransactionDto {
+  id: number;
+  user_id: number;
+  type: WalletTxType | string;
+  amount: number;
+  balance_after: number;
+  ref_no: string;
+  note: string;
+  created_at: string;
+}

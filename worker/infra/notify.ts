@@ -2,6 +2,7 @@ import { inArray } from 'drizzle-orm';
 import { siteSettings } from '../db/schema/index';
 import type { Env } from '../env';
 import { createDb } from './db';
+import { assertSafeOutboundUrl, isRedirectStatus } from './http';
 import { readSiteCredential } from './site-credential';
 
 export type OpsNotifyEvent =
@@ -92,9 +93,9 @@ export async function dispatchOpsNotification(
         `https://api.telegram.org/bot${encodeURIComponent(cfg.tgBotToken)}/sendMessage`,
         {
           method: 'POST',
-          redirect: 'error',
+          redirect: 'manual',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
             chat_id: cfg.tgChatId,
             text,
@@ -102,7 +103,8 @@ export async function dispatchOpsNotification(
           }),
         }
       );
-      if (res.ok) sentTelegram = true;
+      if (isRedirectStatus(res.status)) errors.push('Telegram 拒绝重定向');
+      else if (res.ok) sentTelegram = true;
       else errors.push(`Telegram HTTP ${res.status}`);
     } catch {
       errors.push('Telegram 请求失败');
@@ -111,10 +113,12 @@ export async function dispatchOpsNotification(
 
   if (cfg.webhookUrl && /^https?:\/\//i.test(cfg.webhookUrl)) {
     try {
-      const res = await fetch(cfg.webhookUrl, {
+      const safeUrl = assertSafeOutboundUrl(cfg.webhookUrl).toString();
+      const res = await fetch(safeUrl, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           event,
           title,
@@ -123,7 +127,8 @@ export async function dispatchOpsNotification(
           timestamp: new Date().toISOString(),
         }),
       });
-      if (res.ok) sentWebhook = true;
+      if (isRedirectStatus(res.status)) errors.push('Webhook 拒绝重定向');
+      else if (res.ok) sentWebhook = true;
       else errors.push(`Webhook HTTP ${res.status}`);
     } catch (err) {
       errors.push(`Webhook: ${err instanceof Error ? err.message : 'failed'}`);

@@ -26,6 +26,7 @@ export type QueuedMailResult = MailResult & { mail_status: OutboxStatus };
 const LEASE_MS = 120_000;
 const BATCH_SIZE = 6;
 const MAX_BATCHES = 10;
+export const MAX_OUTBOX_ATTEMPTS = 12;
 
 export async function enqueueMail(env: Env, ownerAgentId: number, eventKey: string, message: MailMessage) {
   const payload = await encryptSecret(
@@ -75,6 +76,8 @@ async function buildOrderMail(env: Env, row: OutboxRow): Promise<MailMessage | u
     totalAmount: order.totalAmount,
     warrantySummary: order.warrantySummary,
     footerNote: cfg.footer_note,
+    customSubjectTpl: cfg.order_email_subject_tpl,
+    customBodyTpl: cfg.order_email_body_tpl,
   });
   return { ...template, ...destination, scene: row.scene };
 }
@@ -117,10 +120,12 @@ async function processMail(env: Env, row: OutboxRow): Promise<QueuedMailResult> 
         ...message,
         idempotencyKey: `accthub-mail-${row.id}`,
       });
-      result = { ...sent, mail_status: sent.ok ? 'sent' : 'pending' };
+      const failStatus: OutboxStatus = row.attempts >= MAX_OUTBOX_ATTEMPTS ? 'failed' : 'pending';
+      result = { ...sent, mail_status: sent.ok ? 'sent' : failStatus };
     }
   } catch {
-    result = mailResult('pending', '邮件暂时无法投递');
+    const failStatus: OutboxStatus = row.attempts >= MAX_OUTBOX_ATTEMPTS ? 'failed' : 'pending';
+    result = mailResult(failStatus, '邮件暂时无法投递');
   }
   const retryDelay = Math.min(6 * 60 * 60, 30 * 2 ** Math.min(10, row.attempts - 1)) * 1000;
   await finishMailOutboxRepo(

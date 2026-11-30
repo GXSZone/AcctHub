@@ -96,5 +96,6 @@ export const reorderIdsInputSchema = z.object({
 export type ProductSpecDto = z.infer<typeof productSpecSchema>;
 export type ProductCustomFieldDto = z.infer<typeof productCustomFieldSchema>;
 export type ProductFaqDto = z.infer<typeof productFaqSchema>;
+export type ProductTierPricingRuleDto = z.infer<typeof productTierPricingRuleSchema>;
 export type UpsertProductInput = z.infer<typeof upsertProductInputSchema>;
 export type ReorderIdsInput = z.infer<typeof reorderIdsInputSchema>;

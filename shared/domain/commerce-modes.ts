@@ -133,6 +133,15 @@ export function resolveFlashSaleSpecUnitPrice(params: {
   return roundCurrency(Math.min(specRetailPrice, Math.max(0.01, specRetailPrice * ratio)));
 }
 
+/** 将数据库时间字符串（含 SQLite `YYYY-MM-DD HH:MM:SS` UTC 格式与 ISO-8601）统一按 UTC 解析为毫秒时间戳 */
+export function parseUtcDateTimeMs(raw: string | null | undefined): number {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return Number.NaN;
+  const withT = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+  const hasTz = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(withT);
+  return Date.parse(hasTz ? withT : `${withT}Z`);
+}
+
 /** 评估已交付订阅订单是否即将到期或已过期（供续费提醒与一键复购共用） */
 export function evaluateSubscriptionRenewalHint(
   deliveredAt: string | null | undefined,
@@ -149,8 +158,7 @@ export function evaluateSubscriptionRenewalHint(
   if (!deliveredAt || days <= 0 || warrantyType === 'none' || warrantyType === 'first_login') {
     return { eligible: false, expiresAt: null, remainingDays: null, state: 'none' };
   }
-  const normalized = deliveredAt.includes('T') ? deliveredAt : `${deliveredAt.replace(' ', 'T')}Z`;
-  const startMs = Date.parse(normalized);
+  const startMs = parseUtcDateTimeMs(deliveredAt);
   if (!Number.isFinite(startMs)) {
     return { eligible: false, expiresAt: null, remainingDays: null, state: 'none' };
   }
