@@ -6,7 +6,14 @@
   </picture>
   <h1>AcctHub</h1>
   <p>运行在 <strong>Cloudflare Workers + D1</strong> 边缘计算栈上的全栈多级代理自动发卡与数字商品交易系统，覆盖零成本边缘部署、白牌分站分发、多渠道支付聚合、上游货源对接与金融级资金账本对账。</p>
-  <br />
+  <p align="center" style="display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; margin: 12px 0 16px;">
+    <a href="https://github.com/GXSZone/AcctHub/releases" title="Release v0.1.0-beta.1" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/Release-v0.1.0--beta.1-D97757?style=flat-square" alt="" width="138" height="20" style="width: 138px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+    <a href="https://accthub-demo.gxszone.workers.dev" title="Live Demo" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/Live%20Demo-Online-10B981?style=flat-square" alt="" width="114" height="20" style="width: 114px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+    <a href="./docs/deployment.md" title="Cloudflare Workers + D1" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="" width="169" height="20" style="width: 169px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+    <a href="./docs/architecture.md" title="TypeScript 5.8" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="" width="113" height="20" style="width: 113px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+    <a href="./LICENSE" title="Apache License 2.0" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/License-Apache%202.0-64748B?style=flat-square" alt="" width="124" height="20" style="width: 124px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+    <a href="https://linux.do/" title="LINUX DO 社区" style="display: inline-flex; align-items: center; line-height: 0;"><img src="https://img.shields.io/badge/LINUX%20DO-Community-FFB000?style=flat-square" alt="" width="138" height="20" style="width: 138px; height: 20px; margin: 0; vertical-align: middle; display: inline-block;" /></a>
+  </p>
   <img src="./docs/assets/hero-banner.png" alt="AcctHub 全栈与全场景全景横幅" width="100%" />
 </div>
 
