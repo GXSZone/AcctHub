@@ -110,6 +110,11 @@ export function signEpayParams(params: Record<string, string>, merchantKey: stri
   return md5Hex(`${base}${merchantKey}`).toLowerCase();
 }
 
+const MD5_HEX_RE = /^[0-9a-f]{32}$/;
+const STRIPE_TS_RE = /^\d{9,12}$/;
+const STRIPE_SIG_HEX_RE = /^[0-9a-f]{64}$/;
+const MAX_STRIPE_V1_SIGNATURES = 8;
+
 export function verifyEpayCallback(
   params: Record<string, string>,
   merchantKey: string
@@ -117,9 +122,17 @@ export function verifyEpayCallback(
   if (!merchantKey.trim()) {
     return { valid: false, reason: '易支付商户密钥未配置' };
   }
+  if (params.sign_type !== undefined && params.sign_type.trim() !== '') {
+    if (params.sign_type.trim().toUpperCase() !== 'MD5') {
+      return { valid: false, reason: `不支持的易支付签名算法：${params.sign_type}` };
+    }
+  }
   const provided = (params.sign || '').trim().toLowerCase();
   if (!provided) {
     return { valid: false, reason: '缺少易支付回调签名 sign' };
+  }
+  if (!MD5_HEX_RE.test(provided)) {
+    return { valid: false, reason: '易支付回调签名格式无效' };
   }
   const expected = signEpayParams(params, merchantKey.trim());
   if (!timingSafeEqual(provided, expected)) {
@@ -203,15 +216,31 @@ export async function verifyStripeWebhookSignature(
   let timestamp = '';
   const signatures: string[] = [];
   for (const p of parts) {
-    const [k, v] = p.split('=');
-    if (k === 't' && v) timestamp = v;
-    if (k === 'v1' && v) signatures.push(v.toLowerCase());
+    if (!p) continue;
+    const eqIdx = p.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const k = p.slice(0, eqIdx).trim();
+    const v = p.slice(eqIdx + 1).trim();
+    if (k === 't' && v) {
+      if (timestamp) {
+        return { valid: false, reason: 'Stripe-Signature 包含重复的 t 时间戳字段' };
+      }
+      timestamp = v;
+    } else if (k === 'v1' && v) {
+      const lower = v.toLowerCase();
+      if (STRIPE_SIG_HEX_RE.test(lower) && signatures.length < MAX_STRIPE_V1_SIGNATURES) {
+        signatures.push(lower);
+      }
+    }
   }
   if (!timestamp || signatures.length === 0) {
     return { valid: false, reason: '缺少有效的 Stripe-Signature 头' };
   }
+  if (!STRIPE_TS_RE.test(timestamp)) {
+    return { valid: false, reason: 'Stripe 签名时间戳不合法' };
+  }
   const tsNum = Number(timestamp);
-  if (!Number.isFinite(tsNum)) {
+  if (!Number.isSafeInteger(tsNum)) {
     return { valid: false, reason: 'Stripe 签名时间戳不合法' };
   }
   const nowSec = Math.floor(Date.now() / 1000);

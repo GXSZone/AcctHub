@@ -1,38 +1,66 @@
-import { roundCurrency } from '@shared/domain/money';
-import { and, asc, desc, eq, exists, inArray, lt, or, type SQL, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gte,
+  inArray,
+  lt,
+  ne,
+  not,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm';
 import {
   coupons,
   type GroupBuyMemberRow,
   type GroupBuySessionRow,
   groupBuyMembers,
   groupBuySessions,
+  orderRefunds,
   orders,
   paymentIntents,
   products,
-  promoTransactions,
+  upstreamOrders,
+  users,
   walletEvents,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
-import {
-  accountCanPost,
-  commitWalletEvent,
-  promoPosting,
-  readWalletEvent,
-  walletEventKey,
-  walletPosting,
-} from '../account/wallet-event.repo';
+import { walletEventKey } from '../account/wallet-event.repo';
 import { clearBalanceOrderStock, directOrderCouponKey } from '../orders/orders.balance-recovery.repo';
 import { countUpstreamSaleAfterDelivery } from '../orders/orders.repo';
-import { balanceOrderCouponKey } from '../orders/orders.wallet.repo';
-import { type PaymentFulfillLease, paymentFulfillLeaseGuard } from '../payment/payment.repo';
+import { balanceOrderCouponKey, orderAbortRequested } from '../orders/orders.wallet.repo';
+
+export * from './group-buy.refund.repo';
 
 export async function createGroupBuySessionRepo(
   db: AppDatabase,
   row: typeof groupBuySessions.$inferInsert
-): Promise<GroupBuySessionRow> {
-  const [created] = await db.insert(groupBuySessions).values(row).returning();
-  return created;
+): Promise<GroupBuySessionRow | null> {
+  const [created] = await db.insert(groupBuySessions).values(row).onConflictDoNothing().returning();
+  return created ?? null;
+}
+
+/** 开团入座原子失败（如订单已被并发中止或退款）时清理 0 人空团，严防前台暴露幽灵 0/N 场次 */
+export async function deleteEmptyGroupBuySessionRepo(db: AppDatabase, sessionId: number): Promise<void> {
+  const hasAnyMember = db
+    .select({ id: groupBuyMembers.id })
+    .from(groupBuyMembers)
+    .where(eq(groupBuyMembers.sessionId, sessionId));
+  await db
+    .delete(groupBuySessions)
+    .where(
+      and(
+        eq(groupBuySessions.id, sessionId),
+        eq(groupBuySessions.status, 'open'),
+        eq(groupBuySessions.currentSize, 0),
+        notExists(hasAnyMember)
+      )
+    );
 }
 
 export async function findGroupBuySessionByIdRepo(
@@ -84,6 +112,7 @@ export async function listOpenGroupBuySessionsForProductRepo(
         eq(groupBuySessions.siteAgentId, siteAgentId),
         eq(groupBuySessions.productId, productId),
         eq(groupBuySessions.status, 'open'),
+        lt(groupBuySessions.currentSize, groupBuySessions.requiredSize),
         sql`datetime(${groupBuySessions.expiresAt}) > datetime(${nowIso})`
       )
     )
@@ -123,7 +152,7 @@ export async function listGroupBuyMembersRepo(
     .orderBy(asc(groupBuyMembers.id));
 }
 
-/** 原子增加拼团人数（仅当团仍处于 open 且未满员且未过期） */
+/** 单批原子入团：写入成员行、递增 current_size 并同批推进关联订单为 grouping，消除入团与锁单间的崩溃悬空窗 */
 export async function joinGroupBuySessionAtomicRepo(
   db: AppDatabase,
   params: {
@@ -134,36 +163,84 @@ export async function joinGroupBuySessionAtomicRepo(
     paidAmount: number;
     promoUsedAmount: number;
     nowIso: string;
+    guard?: SQL;
   }
 ): Promise<{ joined: boolean; session: GroupBuySessionRow | null }> {
-  const updated = await db
+  const alreadyJoinedUser = db
+    .select({ id: groupBuyMembers.id })
+    .from(groupBuyMembers)
+    .where(and(eq(groupBuyMembers.sessionId, params.sessionId), eq(groupBuyMembers.userId, params.userId)));
+  const activeOrder = db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(eq(orders.orderNo, params.orderNo), inArray(orders.status, ['processing', 'paid', 'grouping']))
+    );
+  const insertMember = db
+    .insert(groupBuyMembers)
+    .select(
+      db
+        .select({
+          id: sql<number>`NULL`.as('id'),
+          sessionId: groupBuySessions.id,
+          userId: sql<number>`${params.userId}`.as('user_id'),
+          orderNo: sql<string>`${params.orderNo}`.as('order_no'),
+          email: sql<string>`${params.email}`.as('email'),
+          paidAmount: sql<number>`${params.paidAmount}`.as('paid_amount'),
+          promoUsedAmount: sql<number>`${params.promoUsedAmount}`.as('promo_used_amount'),
+          status: sql<string>`'paid'`.as('status'),
+          createdAt: sql<string>`datetime('now')`.as('created_at'),
+        })
+        .from(groupBuySessions)
+        .where(
+          and(
+            eq(groupBuySessions.id, params.sessionId),
+            eq(groupBuySessions.status, 'open'),
+            lt(groupBuySessions.currentSize, groupBuySessions.requiredSize),
+            sql`datetime(${groupBuySessions.expiresAt}) > datetime(${params.nowIso})`,
+            notExists(alreadyJoinedUser),
+            exists(activeOrder),
+            not(orderAbortRequested(db, params.orderNo)),
+            params.guard
+          )
+        )
+    )
+    .onConflictDoNothing();
+  const incSession = db
     .update(groupBuySessions)
     .set({ currentSize: sql`${groupBuySessions.currentSize} + 1` })
+    .where(and(eq(groupBuySessions.id, params.sessionId), sql`changes() = 1`));
+  const memberJoinedCond = exists(
+    db
+      .select({ id: groupBuyMembers.id })
+      .from(groupBuyMembers)
+      .where(
+        and(eq(groupBuyMembers.orderNo, params.orderNo), eq(groupBuyMembers.sessionId, params.sessionId))
+      )
+  );
+  const syncOrderGrouping = db
+    .update(orders)
+    .set({ status: 'grouping', groupBuySessionId: params.sessionId })
     .where(
       and(
-        eq(groupBuySessions.id, params.sessionId),
-        eq(groupBuySessions.status, 'open'),
-        lt(groupBuySessions.currentSize, groupBuySessions.requiredSize),
-        sql`datetime(${groupBuySessions.expiresAt}) > datetime(${params.nowIso})`
+        eq(orders.orderNo, params.orderNo),
+        inArray(orders.status, ['processing', 'paid', 'grouping']),
+        memberJoinedCond
       )
-    )
-    .returning();
-  if (!updated[0]) {
+    );
+  const [, , , memberRows, sessionRows] = await db.batch([
+    insertMember,
+    incSession,
+    syncOrderGrouping,
+    db.select().from(groupBuyMembers).where(eq(groupBuyMembers.orderNo, params.orderNo)).limit(1),
+    db.select().from(groupBuySessions).where(eq(groupBuySessions.id, params.sessionId)).limit(1),
+  ]);
+  const member = memberRows[0];
+  const session = sessionRows[0] ?? null;
+  if (!member || member.sessionId !== params.sessionId || !session) {
     return { joined: false, session: null };
   }
-  await db
-    .insert(groupBuyMembers)
-    .values({
-      sessionId: params.sessionId,
-      userId: params.userId,
-      orderNo: params.orderNo,
-      email: params.email,
-      paidAmount: params.paidAmount,
-      promoUsedAmount: params.promoUsedAmount,
-      status: 'paid',
-    })
-    .onConflictDoNothing();
-  return { joined: true, session: updated[0] };
+  return { joined: true, session };
 }
 
 /** CAS 原子成团（open -> completed），防止并发最后两人同时触发重复发卡 */
@@ -179,14 +256,14 @@ export async function markGroupBuyCompletedCasRepo(
       and(
         eq(groupBuySessions.id, sessionId),
         eq(groupBuySessions.status, 'open'),
-        sql`${groupBuySessions.currentSize} >= ${groupBuySessions.requiredSize}`
+        gte(groupBuySessions.currentSize, groupBuySessions.requiredSize)
       )
     )
     .returning();
   return rows[0] ?? null;
 }
 
-/** 扫描已超时的未成团拼团场次（含处于 expired_refunded 但仍有未退 paid 成员的断点场次） */
+/** 扫描已超时的未满员拼团场次（含处于 expired_refunded 但仍有未退 paid 成员的断点场次；已满员 open 场次走成团补偿） */
 export async function listExpiredOpenGroupBuysRepo(
   db: AppDatabase,
   nowIso: string
@@ -198,6 +275,7 @@ export async function listExpiredOpenGroupBuysRepo(
       or(
         and(
           eq(groupBuySessions.status, 'open'),
+          lt(groupBuySessions.currentSize, groupBuySessions.requiredSize),
           sql`datetime(${groupBuySessions.expiresAt}) <= datetime(${nowIso})`
         ),
         and(
@@ -216,14 +294,185 @@ export async function listExpiredOpenGroupBuysRepo(
     .limit(50);
 }
 
-/** CAS 将超时未成团的拼团置为 expired_refunded */
-export async function lockExpiredGroupBuyCasRepo(db: AppDatabase, sessionId: number): Promise<boolean> {
+/** 扫描已满员待成团（open 且 current_size >= required_size）或已 completed 但仍遗留未发卡/补货待重试团员的拼团场次 */
+export async function listIncompleteCompletedGroupBuysRepo(db: AppDatabase): Promise<GroupBuySessionRow[]> {
+  const activeMemberRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
+  const activeMemberUpstream = db
+    .select({ id: upstreamOrders.id })
+    .from(upstreamOrders)
+    .where(
+      and(
+        eq(upstreamOrders.localOrderNo, orders.orderNo),
+        inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry']),
+        inArray(upstreamOrders.status, ['pending', 'timeout_unknown', 'orphan', 'succeeded'])
+      )
+    );
+  return db
+    .select()
+    .from(groupBuySessions)
+    .where(
+      or(
+        and(
+          eq(groupBuySessions.status, 'open'),
+          gte(groupBuySessions.currentSize, groupBuySessions.requiredSize)
+        ),
+        and(
+          eq(groupBuySessions.status, 'completed'),
+          exists(
+            db
+              .select({ id: groupBuyMembers.id })
+              .from(groupBuyMembers)
+              .innerJoin(orders, eq(orders.orderNo, groupBuyMembers.orderNo))
+              .where(
+                and(
+                  eq(groupBuyMembers.sessionId, groupBuySessions.id),
+                  eq(groupBuyMembers.status, 'paid'),
+                  or(
+                    inArray(orders.status, [
+                      'grouping',
+                      'processing',
+                      'delivered',
+                      'paid',
+                      'upstream_pending',
+                      'refunded',
+                    ]),
+                    and(
+                      eq(orders.status, 'fulfillment_failed'),
+                      notExists(activeMemberRefund),
+                      notExists(activeMemberUpstream)
+                    )
+                  )
+                )
+              )
+          )
+        )
+      )
+    )
+    .limit(20);
+}
+
+/** CAS 将已过截止时间且严格未满员的拼团置为 expired_refunded，严防并发压线满团被误关单 */
+export async function lockExpiredGroupBuyCasRepo(
+  db: AppDatabase,
+  sessionId: number,
+  nowIso: string
+): Promise<boolean> {
   const rows = await db
     .update(groupBuySessions)
     .set({ status: 'expired_refunded' })
-    .where(and(eq(groupBuySessions.id, sessionId), eq(groupBuySessions.status, 'open')))
+    .where(
+      and(
+        eq(groupBuySessions.id, sessionId),
+        eq(groupBuySessions.status, 'open'),
+        lt(groupBuySessions.currentSize, groupBuySessions.requiredSize),
+        sql`datetime(${groupBuySessions.expiresAt}) <= datetime(${nowIso})`
+      )
+    )
     .returning({ id: groupBuySessions.id });
   return rows.length > 0;
+}
+
+/**
+ * 超时拼团成员无法执行常规钱包入账时的防死锁收敛：
+ * 1) 若订单此前已处于 refunded/delivered 或已有拼团退款事件，直接对齐成员状态；
+ * 2) 若关联用户账号已被物理删除导致钱包入账前置不成立，回滚其已占优惠券并将订单置为 fulfillment_failed 供人工兜底，防止阻塞定时队列。
+ */
+export async function reconcileUnrefundableExpiredMemberRepo(
+  db: AppDatabase,
+  input: { memberId: number; orderNo: string; userId: number; reason: string }
+): Promise<boolean> {
+  const [orderRow, userRow, gbRefundEvt] = await Promise.all([
+    db
+      .select({
+        status: orders.status,
+        paymentIntentNo: orders.paymentIntentNo,
+      })
+      .from(orders)
+      .where(eq(orders.orderNo, input.orderNo))
+      .get(),
+    db.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).get(),
+    db
+      .select({ key: walletEvents.eventKey })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, walletEventKey('group-buy-refund', input.orderNo)))
+      .get(),
+  ]);
+
+  if (!orderRow || orderRow.status === 'refunded' || gbRefundEvt) {
+    await db
+      .update(groupBuyMembers)
+      .set({ status: 'refunded' })
+      .where(and(eq(groupBuyMembers.id, input.memberId), eq(groupBuyMembers.status, 'paid')));
+    return true;
+  }
+  if (
+    orderRow.status === 'delivered' ||
+    orderRow.status === 'paid' ||
+    orderRow.status === 'upstream_pending'
+  ) {
+    await db
+      .update(groupBuyMembers)
+      .set({ status: 'fulfilled' })
+      .where(and(eq(groupBuyMembers.id, input.memberId), eq(groupBuyMembers.status, 'paid')));
+    return true;
+  }
+  if (orderRow.status === 'fulfillment_failed') {
+    await db
+      .update(groupBuyMembers)
+      .set({ status: 'refunded' })
+      .where(and(eq(groupBuyMembers.id, input.memberId), eq(groupBuyMembers.status, 'paid')));
+    return true;
+  }
+  if (!userRow && ['processing', 'grouping'].includes(orderRow.status)) {
+    const balKey = balanceOrderCouponKey(input.orderNo);
+    const dirKey = directOrderCouponKey(input.orderNo);
+    const balCoupon = db
+      .select({ id: walletEvents.amount })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, balKey));
+    const dirCoupon = db
+      .select({ id: walletEvents.amount })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, dirKey));
+    const batchSteps = [
+      db
+        .update(coupons)
+        .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
+        .where(or(eq(coupons.id, sql`(${balCoupon})`), eq(coupons.id, sql`(${dirCoupon})`))),
+      db.delete(walletEvents).where(inArray(walletEvents.eventKey, [balKey, dirKey])),
+      ...(orderRow.paymentIntentNo
+        ? [
+            db
+              .update(coupons)
+              .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
+              .where(
+                eq(
+                  coupons.id,
+                  sql`(SELECT json_extract(${paymentIntents.payloadJson}, '$.fulfill_coupon_id') FROM ${paymentIntents} WHERE ${paymentIntents.intentNo} = ${orderRow.paymentIntentNo})`
+                )
+              ),
+            db
+              .update(paymentIntents)
+              .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')` })
+              .where(eq(paymentIntents.intentNo, orderRow.paymentIntentNo)),
+          ]
+        : []),
+      db
+        .update(orders)
+        .set({ status: 'fulfillment_failed', upstreamError: input.reason })
+        .where(and(eq(orders.orderNo, input.orderNo), inArray(orders.status, ['processing', 'grouping']))),
+      db
+        .update(groupBuyMembers)
+        .set({ status: 'refunded' })
+        .where(and(eq(groupBuyMembers.id, input.memberId), eq(groupBuyMembers.status, 'paid'))),
+    ];
+    await db.batch(batchSteps as [(typeof batchSteps)[0], ...typeof batchSteps]);
+    return true;
+  }
+  return false;
 }
 
 export async function updateGroupBuyMemberStatusRepo(
@@ -256,350 +505,93 @@ export async function markOrderGroupingRepo(
     .where(and(eq(orders.orderNo, orderNo), inArray(orders.status, ['processing', 'grouping'])));
 }
 
+/** 成团发卡前对单名团员订单执行 CAS 履约锁（grouping/补货后 fulfillment_failed -> processing），互斥在途退款与在途上游采购 */
+export async function claimGroupBuyMemberOrderFulfillCasRepo(
+  db: AppDatabase,
+  orderNo: string,
+  sessionId: number,
+  options?: { allowFailedRetry?: boolean }
+): Promise<boolean> {
+  const activeRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
+  const activeUpstream = db
+    .select({ id: upstreamOrders.id })
+    .from(upstreamOrders)
+    .where(
+      and(
+        eq(upstreamOrders.localOrderNo, orders.orderNo),
+        inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry']),
+        inArray(upstreamOrders.status, ['pending', 'timeout_unknown', 'orphan', 'succeeded'])
+      )
+    );
+  const allowedStatuses = options?.allowFailedRetry ? ['grouping', 'fulfillment_failed'] : ['grouping'];
+  const claimed = await db
+    .update(orders)
+    .set({ status: 'processing', groupBuySessionId: sessionId })
+    .where(
+      and(
+        eq(orders.orderNo, orderNo),
+        inArray(orders.status, allowedStatuses),
+        or(eq(orders.groupBuySessionId, sessionId), sql`${orders.groupBuySessionId} IS NULL`),
+        notExists(activeRefund),
+        notExists(activeUpstream)
+      )
+    )
+    .returning({ id: orders.id });
+  return claimed.length === 1;
+}
+
 /** 成团发卡后原子更新订单状态与履约凭证，并同步记录推客待返佣及上游销量 */
 export async function updateGroupBuyOrderFulfilledRepo(
   db: AppDatabase,
   orderNo: string,
   patch: Partial<typeof orders.$inferInsert>
 ): Promise<boolean> {
+  const activeRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
   const finalize = db
     .update(orders)
     .set(patch)
-    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'grouping')))
+    .where(
+      and(
+        eq(orders.orderNo, orderNo),
+        inArray(orders.status, ['grouping', 'processing']),
+        patch.status === 'fulfillment_failed' ? undefined : notExists(activeRefund)
+      )
+    )
     .returning({ id: orders.id });
   const rewards = await prepareAffiliateRewardAfterOrderFinalization(db, orderNo, patch.status);
   const sales =
     patch.status === 'delivered' && patch.fulfillmentSource === 'upstream'
       ? [countUpstreamSaleAfterDelivery(db, orderNo)]
       : [];
-  const rows = (await db.batch([finalize, ...sales, ...rewards, clearBalanceOrderStock(db, orderNo)]))[0];
-  return rows.length === 1;
+  const rows = (await db.batch([finalize, ...sales, ...rewards]))[0];
+  if (rows.length === 1) {
+    await clearBalanceOrderStock(db, orderNo);
+    return true;
+  }
+  return false;
 }
 
-export type GroupBuyCouponRollback =
-  | { kind: 'direct'; couponId: number }
-  | { kind: 'balance_order' }
-  | { kind: 'payment_intent'; lease: PaymentFulfillLease }
-  | { kind: 'auto' };
-
-/** 拼团参团失败/超时未成团原子退款（单批提交钱包余额、推广消费金、优惠券回滚与订单/团员状态） */
-export async function refundGroupBuyMemberAtomicallyRepo(
+/** 成团订单终态 CAS 落库后补写分润佣金金额，保证仅对已交付/已支付订单入账 */
+export async function updateGroupBuyOrderCommissionRepo(
   db: AppDatabase,
-  input: {
-    orderNo: string;
-    userId: number;
-    cashAmount: number;
-    promoAmount: number;
-    memberId?: number;
-    couponRollback?: GroupBuyCouponRollback;
-    guard?: SQL;
-    note: string;
-  }
-): Promise<{ applied: boolean }> {
-  const cashAmount = Math.max(0, roundCurrency(input.cashAmount));
-  const promoRequested = Math.max(0, roundCurrency(input.promoAmount));
-
-  let promoToRefund = 0;
-  if (promoRequested >= 0.01) {
-    const promoRow = await db
-      .select({
-        outstanding: sql<number>`max(0, round(-coalesce(sum(${promoTransactions.amount}), 0), 2))`,
-      })
-      .from(promoTransactions)
-      .where(
-        and(
-          eq(promoTransactions.refNo, input.orderNo),
-          eq(promoTransactions.userId, input.userId),
-          inArray(promoTransactions.type, ['spend', 'refund'])
-        )
-      )
-      .get();
-    promoToRefund = Math.min(promoRequested, roundCurrency(Number(promoRow?.outstanding ?? 0)));
-  }
-
-  const isAutoRollback = input.couponRollback?.kind === 'auto';
-  const [autoOrderRow, autoBalCoupon, autoDirCoupon] = isAutoRollback
-    ? await Promise.all([
-        db
-          .select({
-            paymentIntentNo: orders.paymentIntentNo,
-            paymentMethod: orders.paymentMethod,
-            couponCode: orders.couponCode,
-            agentId: orders.agentId,
-          })
-          .from(orders)
-          .where(eq(orders.orderNo, input.orderNo))
-          .get(),
-        readWalletEvent(db, balanceOrderCouponKey(input.orderNo)),
-        readWalletEvent(db, directOrderCouponKey(input.orderNo)),
-      ])
-    : [undefined, undefined, undefined];
-
-  const leaseGuard =
-    input.couponRollback?.kind === 'payment_intent'
-      ? paymentFulfillLeaseGuard(input.couponRollback.lease)
-      : undefined;
-
-  const event = await commitWalletEvent(
-    db,
-    {
-      eventKey: walletEventKey('group-buy-refund', input.orderNo),
-      amount: cashAmount,
-      when: and(
-        input.guard,
-        leaseGuard,
-        exists(
-          db
-            .select({ id: orders.id })
-            .from(orders)
-            .where(and(eq(orders.orderNo, input.orderNo), inArray(orders.status, ['processing', 'grouping'])))
-        ),
-        accountCanPost(db, input.userId, cashAmount)
-      ),
-    },
-    (owned) => {
-      const steps: Parameters<Parameters<typeof commitWalletEvent>[2]>[0] extends never
-        ? never
-        : ReturnType<Parameters<typeof commitWalletEvent>[2]> = [];
-
-      if (cashAmount > 0) {
-        steps.push(
-          ...walletPosting(db, owned, {
-            userId: input.userId,
-            type: 'refund',
-            amount: cashAmount,
-            refNo: input.orderNo,
-            note: input.note,
-          })
-        );
-      }
-
-      if (promoToRefund >= 0.01) {
-        steps.push(
-          ...promoPosting(db, owned, {
-            userId: input.userId,
-            type: 'refund',
-            amount: promoToRefund,
-            refNo: input.orderNo,
-            note: `${input.note}（退还推广消费金）`,
-          })
-        );
-      }
-
-      if (input.couponRollback?.kind === 'direct') {
-        const couponId = input.couponRollback.couponId;
-        steps.push({
-          statement: db
-            .update(coupons)
-            .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-            .where(and(eq(coupons.id, couponId), owned)),
-          optional: true,
-        });
-        steps.push({
-          statement: db
-            .delete(walletEvents)
-            .where(and(eq(walletEvents.eventKey, directOrderCouponKey(input.orderNo)), owned)),
-          optional: true,
-        });
-      } else if (input.couponRollback?.kind === 'balance_order') {
-        const claimedCoupon = db
-          .select({ id: walletEvents.amount })
-          .from(walletEvents)
-          .where(eq(walletEvents.eventKey, balanceOrderCouponKey(input.orderNo)));
-        steps.push({
-          statement: db
-            .update(coupons)
-            .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-            .where(and(eq(coupons.id, sql`(${claimedCoupon})`), owned)),
-          optional: true,
-        });
-        steps.push({
-          statement: db
-            .delete(walletEvents)
-            .where(and(eq(walletEvents.eventKey, balanceOrderCouponKey(input.orderNo)), owned)),
-          optional: true,
-        });
-      } else if (input.couponRollback?.kind === 'payment_intent') {
-        const intentCond = eq(paymentIntents.intentNo, input.couponRollback.lease.intentNo);
-        const claimedCoupon = db
-          .select({
-            id: sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')`,
-          })
-          .from(paymentIntents)
-          .where(intentCond);
-        steps.push({
-          statement: db
-            .update(coupons)
-            .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-            .where(and(eq(coupons.id, sql`(${claimedCoupon})`), owned)),
-          optional: true,
-        });
-        steps.push({
-          statement: db
-            .update(paymentIntents)
-            .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')` })
-            .where(and(intentCond, owned)),
-          optional: true,
-        });
-      } else if (input.couponRollback?.kind === 'auto') {
-        if (autoBalCoupon) {
-          const claimedCoupon = db
-            .select({ id: walletEvents.amount })
-            .from(walletEvents)
-            .where(eq(walletEvents.eventKey, balanceOrderCouponKey(input.orderNo)));
-          steps.push(
-            {
-              statement: db
-                .update(coupons)
-                .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-                .where(and(eq(coupons.id, sql`(${claimedCoupon})`), owned)),
-              optional: true,
-            },
-            {
-              statement: db
-                .delete(walletEvents)
-                .where(and(eq(walletEvents.eventKey, balanceOrderCouponKey(input.orderNo)), owned)),
-              optional: true,
-            }
-          );
-        } else if (autoDirCoupon) {
-          const claimedCoupon = db
-            .select({ id: walletEvents.amount })
-            .from(walletEvents)
-            .where(eq(walletEvents.eventKey, directOrderCouponKey(input.orderNo)));
-          steps.push(
-            {
-              statement: db
-                .update(coupons)
-                .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-                .where(and(eq(coupons.id, sql`(${claimedCoupon})`), owned)),
-              optional: true,
-            },
-            {
-              statement: db
-                .delete(walletEvents)
-                .where(and(eq(walletEvents.eventKey, directOrderCouponKey(input.orderNo)), owned)),
-              optional: true,
-            }
-          );
-        } else if (autoOrderRow?.paymentIntentNo) {
-          // 异步支付单仅按 $.fulfill_coupon_id 精准回滚；若此前已被移除，绝不按 couponCode 二次兜底减扣
-          const intentCond = eq(paymentIntents.intentNo, autoOrderRow.paymentIntentNo);
-          const claimedCoupon = db
-            .select({
-              id: sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')`,
-            })
-            .from(paymentIntents)
-            .where(intentCond);
-          steps.push(
-            {
-              statement: db
-                .update(coupons)
-                .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-                .where(and(eq(coupons.id, sql`(${claimedCoupon})`), owned)),
-              optional: true,
-            },
-            {
-              statement: db
-                .update(paymentIntents)
-                .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')` })
-                .where(
-                  and(
-                    intentCond,
-                    sql`json_extract(${paymentIntents.payloadJson}, '$.fulfill_coupon_id') IS NOT NULL`,
-                    owned
-                  )
-                ),
-              optional: true,
-            }
-          );
-        } else if (
-          autoOrderRow &&
-          !autoOrderRow.paymentIntentNo &&
-          autoOrderRow.paymentMethod !== 'balance' &&
-          autoOrderRow.couponCode?.trim()
-        ) {
-          // 历史存量无事件凭证的非余额即时单：按下单站点 (coalesce(agentId, 0), upper(code)) 隔离回滚
-          const upperCode = autoOrderRow.couponCode.trim().toUpperCase();
-          const fallbackCoupon = db
-            .select({ id: coupons.id })
-            .from(coupons)
-            .where(
-              and(
-                eq(coupons.ownerAgentId, autoOrderRow.agentId ?? 0),
-                sql`upper(${coupons.code}) = ${upperCode}`
-              )
-            )
-            .orderBy(asc(coupons.id))
-            .limit(1);
-          steps.push({
-            statement: db
-              .update(coupons)
-              .set({ usedCount: sql`max(0, ${coupons.usedCount} - 1)` })
-              .where(and(eq(coupons.id, sql`(${fallbackCoupon})`), owned)),
-            optional: true,
-          });
-        }
-      }
-
-      steps.push(
-        db
-          .update(orders)
-          .set({ status: 'refunded' })
-          .where(
-            and(eq(orders.orderNo, input.orderNo), inArray(orders.status, ['processing', 'grouping']), owned)
-          )
-      );
-
-      if (input.memberId) {
-        steps.push(
-          db
-            .update(groupBuyMembers)
-            .set({ status: 'refunded' })
-            .where(and(eq(groupBuyMembers.id, input.memberId), eq(groupBuyMembers.status, 'paid'), owned))
-        );
-      }
-
-      if (input.couponRollback?.kind === 'balance_order' || input.couponRollback?.kind === 'auto') {
-        steps.push({ statement: clearBalanceOrderStock(db, input.orderNo), optional: true });
-      }
-
-      return steps;
-    }
-  );
-
-  return { applied: event.applied };
-}
-
-/** 限时秒杀成交原子递增已售名额（若设置限量，超限时返回 false） */
-export async function claimFlashSaleQuotaAtomicRepo(
-  db: AppDatabase,
-  productId: number,
-  qty: number
-): Promise<boolean> {
-  const rows = await db
-    .update(products)
-    .set({ flashSaleSold: sql`${products.flashSaleSold} + ${qty}` })
+  orderNo: string,
+  commissionAmount: number
+): Promise<void> {
+  if (!(commissionAmount > 0)) return;
+  await db
+    .update(orders)
+    .set({ commissionAmount })
     .where(
       and(
-        eq(products.id, productId),
-        sql`(${products.flashSaleLimit} <= 0 OR ${products.flashSaleSold} + ${qty} <= ${products.flashSaleLimit})`
+        eq(orders.orderNo, orderNo),
+        inArray(orders.status, ['delivered', 'paid']),
+        eq(orders.commissionAmount, 0)
       )
-    )
-    .returning({ id: products.id });
-  return rows.length > 0;
-}
-
-/** 秒杀履约失败/风控拦截/超时退单时原子回滚已占秒杀名额 */
-export async function rollbackFlashSaleQuotaAtomicRepo(
-  db: AppDatabase,
-  productId: number,
-  qty: number,
-  guard?: SQL
-): Promise<void> {
-  if (qty <= 0) return;
-  await db
-    .update(products)
-    .set({ flashSaleSold: sql`MAX(0, ${products.flashSaleSold} - ${qty})` })
-    .where(and(eq(products.id, productId), guard));
+    );
 }

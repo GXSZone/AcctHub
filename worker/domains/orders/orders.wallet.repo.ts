@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, notExists, type SQL, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, ne, notExists, type SQL, sql } from 'drizzle-orm';
 import {
   coupons,
   orders,
@@ -18,14 +18,24 @@ import {
   walletEventKey,
   walletPosting,
 } from '../account/wallet-event.repo';
+import { bundleOrderClaimsKey, parseBundleOrderClaimsSnapshot } from '../commerce/commerce.repo';
 
 export const orderDebitKey = (orderNo: string) => walletEventKey('balance-order-debit', orderNo);
 const orderAbortKey = (orderNo: string) => walletEventKey('order-abort-request', orderNo);
 export const balanceOrderCouponKey = (orderNo: string) => walletEventKey('balance-order-coupon', orderNo);
 export const directOrderCouponKey = (orderNo: string) => walletEventKey('direct-order-coupon', orderNo);
 const balanceOrderFlashSaleKey = (orderNo: string) => walletEventKey('balance-order-flash-sale', orderNo);
+export const balanceOrderFlashSaleStartKey = (orderNo: string) =>
+  walletEventKey('balance-order-flash-sale-start', orderNo);
 export const balanceOrderRiskFlashSaleKey = (orderNo: string) =>
   walletEventKey('balance-order-risk-flash-sale', orderNo);
+const balanceOrderRiskGroupBuyKey = (orderNo: string) =>
+  walletEventKey('balance-order-risk-group-buy', orderNo);
+export const balanceOrderRiskSelectedCardKey = (orderNo: string) =>
+  walletEventKey('balance-order-risk-selected-card', orderNo);
+const abortStockModes = ['cards', 'manual', 'seats'] as const;
+const abortLocalStockKey = (orderNo: string, mode: (typeof abortStockModes)[number]) =>
+  walletEventKey('balance-order-stock', orderNo, mode);
 export const balanceOrderExpired = sql`${walletEvents.createdAt} <= datetime('now', '-10 minutes')`;
 
 const processingOrder = (orderNo: string) =>
@@ -120,6 +130,7 @@ export async function requestImmediateOrderAbort(
     .where(
       and(
         eq(upstreamOrders.localOrderNo, orderNo),
+        ne(upstreamOrders.purpose, 'bundle_rollback'),
         inArray(upstreamOrders.status, ['pending', 'timeout_unknown', 'succeeded', 'orphan'])
       )
     );
@@ -147,6 +158,7 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
     .select({
       userId: orders.userId,
       productId: orders.productId,
+      quantity: orders.quantity,
       promoUsedAmount: orders.promoUsedAmount,
     })
     .from(orders)
@@ -154,11 +166,50 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
     .get();
   if (!order?.userId) return false;
   const userId = order.userId;
+  const qty = Math.max(1, Math.floor(Number(order.quantity || 1)));
   const debit = await readWalletEvent(db, orderDebitKey(orderNo));
   const balCoupon = await readWalletEvent(db, balanceOrderCouponKey(orderNo));
   const dirCoupon = balCoupon ? undefined : await readWalletEvent(db, directOrderCouponKey(orderNo));
   const coupon = balCoupon ?? dirCoupon;
-  const flashSale = await readWalletEvent(db, balanceOrderFlashSaleKey(orderNo));
+  const [flashSale, flashSaleStartRow] = await Promise.all([
+    readWalletEvent(db, balanceOrderFlashSaleKey(orderNo)),
+    db
+      .select({ attemptId: walletEvents.attemptId })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, balanceOrderFlashSaleStartKey(orderNo)))
+      .get(),
+  ]);
+  const claimedFlashStartAt = flashSaleStartRow?.attemptId.startsWith('fs:')
+    ? flashSaleStartRow.attemptId.slice(3).trim()
+    : null;
+  const [stockEvt, bundleClaimsRow] = await Promise.all([
+    db
+      .select({ key: walletEvents.eventKey })
+      .from(walletEvents)
+      .where(
+        inArray(
+          walletEvents.eventKey,
+          abortStockModes.map((m) => abortLocalStockKey(orderNo, m))
+        )
+      )
+      .get(),
+    db
+      .select({ attemptId: walletEvents.attemptId })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, bundleOrderClaimsKey(orderNo)))
+      .get(),
+  ]);
+  const stockModeClaimed = stockEvt
+    ? abortStockModes.find((m) => abortLocalStockKey(orderNo, m) === stockEvt.key)
+    : undefined;
+  const bundleClaims = parseBundleOrderClaimsSnapshot(bundleClaimsRow?.attemptId);
+  const bundleClaimsKey = bundleOrderClaimsKey(orderNo);
+  const hasBundleClaims = exists(
+    db
+      .select({ key: walletEvents.eventKey })
+      .from(walletEvents)
+      .where(eq(walletEvents.eventKey, bundleClaimsKey))
+  );
   const cash = -(debit?.amount ?? 0);
   const promo = await db
     .select({
@@ -217,12 +268,97 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
               statement: db
                 .update(products)
                 .set({ flashSaleSold: sql`max(0, ${products.flashSaleSold} - ${flashSale.amount})` })
-                .where(and(eq(products.id, order.productId), owned)),
+                .where(
+                  and(
+                    eq(products.id, order.productId),
+                    claimedFlashStartAt !== null
+                      ? sql`trim(coalesce(${products.flashSaleStartAt}, '')) = ${claimedFlashStartAt}`
+                      : undefined,
+                    owned
+                  )
+                ),
               optional: true as const,
             },
             db
               .delete(walletEvents)
               .where(and(eq(walletEvents.eventKey, balanceOrderFlashSaleKey(orderNo)), owned)),
+            {
+              statement: db
+                .delete(walletEvents)
+                .where(and(eq(walletEvents.eventKey, balanceOrderFlashSaleStartKey(orderNo)), owned)),
+              optional: true as const,
+            },
+          ]
+        : []),
+      ...(stockModeClaimed && stockEvt
+        ? [
+            {
+              statement: db
+                .update(products)
+                .set({
+                  salesCount: sql`max(0, ${products.salesCount} - ${qty})`,
+                  ...(stockModeClaimed === 'manual'
+                    ? { manualStock: sql`${products.manualStock} + ${qty}` }
+                    : {}),
+                  ...(stockModeClaimed === 'seats'
+                    ? { seatUsed: sql`max(0, ${products.seatUsed} - ${qty})` }
+                    : {}),
+                })
+                .where(
+                  and(
+                    eq(products.id, order.productId),
+                    exists(
+                      db
+                        .select({ key: walletEvents.eventKey })
+                        .from(walletEvents)
+                        .where(eq(walletEvents.eventKey, stockEvt.key))
+                    ),
+                    owned
+                  )
+                ),
+              optional: true as const,
+            },
+            {
+              statement: db.delete(walletEvents).where(and(eq(walletEvents.eventKey, stockEvt.key), owned)),
+              optional: true as const,
+            },
+          ]
+        : []),
+      ...(bundleClaims
+        ? [
+            ...bundleClaims.seats.map(([pid, bQty]) => ({
+              statement: db
+                .update(products)
+                .set({
+                  seatUsed: sql`max(0, ${products.seatUsed} - ${bQty})`,
+                  salesCount: sql`max(0, ${products.salesCount} - ${bQty})`,
+                })
+                .where(and(eq(products.id, pid), hasBundleClaims, owned)),
+              optional: true as const,
+            })),
+            ...bundleClaims.manuals.map(([pid, bQty]) => ({
+              statement: db
+                .update(products)
+                .set({
+                  manualStock: sql`${products.manualStock} + ${bQty}`,
+                  salesCount: sql`max(0, ${products.salesCount} - ${bQty})`,
+                })
+                .where(and(eq(products.id, pid), hasBundleClaims, owned)),
+              optional: true as const,
+            })),
+            ...bundleClaims.sales.map(([pid, bQty]) => ({
+              statement: db
+                .update(products)
+                .set({ salesCount: sql`max(0, ${products.salesCount} - ${bQty})` })
+                .where(and(eq(products.id, pid), hasBundleClaims, owned)),
+              optional: true as const,
+            })),
+            {
+              statement: db
+                .delete(walletEvents)
+                .where(and(eq(walletEvents.eventKey, bundleClaimsKey), owned)),
+              optional: true as const,
+            },
           ]
         : []),
       db.update(orders).set({ status: 'refunded' }).where(and(active, owned)),
@@ -237,7 +373,16 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
       {
         statement: db
           .delete(walletEvents)
-          .where(and(eq(walletEvents.eventKey, balanceOrderRiskFlashSaleKey(orderNo)), owned)),
+          .where(
+            and(
+              inArray(walletEvents.eventKey, [
+                balanceOrderRiskFlashSaleKey(orderNo),
+                balanceOrderRiskGroupBuyKey(orderNo),
+                balanceOrderRiskSelectedCardKey(orderNo),
+              ]),
+              owned
+            )
+          ),
         optional: true,
       },
       ...(balCoupon
@@ -259,16 +404,16 @@ export async function completeImmediateOrderAbort(db: AppDatabase, orderNo: stri
 }
 
 export async function recoverImmediateOrderAborts(db: AppDatabase) {
+  const hasAbortRequest = exists(
+    db
+      .select({ key: walletEvents.eventKey })
+      .from(walletEvents)
+      .where(sql`${walletEvents.eventKey} = json_array('order-abort-request', ${orders.orderNo})`)
+  );
   const pending = await db
     .select({ orderNo: orders.orderNo })
-    .from(walletEvents)
-    .innerJoin(orders, eq(orders.orderNo, sql`json_extract(${walletEvents.eventKey}, '$[1]')`))
-    .where(
-      and(
-        sql`json_extract(${walletEvents.eventKey}, '$[0]') = 'order-abort-request'`,
-        eq(orders.status, 'processing')
-      )
-    )
+    .from(orders)
+    .where(and(eq(orders.status, 'processing'), hasAbortRequest))
     .orderBy(asc(orders.id))
     .limit(30);
   for (const { orderNo } of pending) {

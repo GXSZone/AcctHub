@@ -3,10 +3,11 @@ import { timingSafeEqual } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
+import { logger } from '../../infra/logger';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { getUserBalance } from '../account/wallet.repo';
 import { getAuthUser } from '../auth/auth.service';
-import { sanitizeOrderForUser } from '../orders/order-snapshot.repo';
+import { findProductWarrantyByIdRepo, sanitizeOrderForUser } from '../orders/order-snapshot.repo';
 import { buyerOrderNumber, lockedOrder, mayReadOrder } from '../orders/orders.access';
 import {
   findUsdtTransferCandidatesRepo,
@@ -105,7 +106,7 @@ async function matchUsdtIntentsOnChain(
     const amtKey = parsePaymentMinorUnits(intent.pay_amount, 4);
     if (amtKey === null) continue;
     const createdMs = Date.parse(`${intent.created_at.replace(' ', 'T')}Z`);
-    const validUntilMs = Date.parse(`${intent.expires_at.replace(' ', 'T')}Z`) + 2 * 3600_000;
+    const validUntilMs = Date.parse(`${intent.expires_at.replace(' ', 'T')}Z`) + 2 * 3600_000 + 999;
     if (!Number.isFinite(createdMs) || !Number.isFinite(validUntilMs)) continue;
     const expectedAtomic = usdtAtomicAmount(chainProvider, amtKey);
     const match = transfers.find(
@@ -212,6 +213,11 @@ export async function getPaymentIntentStatus(
     userBalance = await getUserBalance(db, intent.user_id);
   }
 
+  const productWarranty =
+    intent.status === 'paid' && access.order
+      ? await findProductWarrantyByIdRepo(db, access.order.productId)
+      : undefined;
+
   return {
     intent: {
       intent_no: intent.intent_no,
@@ -229,7 +235,10 @@ export async function getPaymentIntentStatus(
       paid_at: intent.paid_at,
       sandbox_simulated: access.extra.sandbox_simulated === true && isSandboxEnabled(env),
     },
-    order: intent.status === 'paid' && access.order ? await sanitizeOrderForUser(env, access.order) : null,
+    order:
+      intent.status === 'paid' && access.order
+        ? await sanitizeOrderForUser(env, access.order, productWarranty)
+        : null,
     balance: userBalance,
   };
 }
@@ -262,13 +271,21 @@ export async function runScheduledPaymentMaintenance(
       grouped.set(groupKey, bucket);
     }
     for (const bucket of grouped.values()) {
-      matchedUsdt += await matchUsdtIntentsOnChain(
-        env,
-        bucket.intents,
-        bucket.provider,
-        bucket.ownerAgentId,
-        originUrl
-      );
+      try {
+        matchedUsdt += await matchUsdtIntentsOnChain(
+          env,
+          bucket.intents,
+          bucket.provider,
+          bucket.ownerAgentId,
+          originUrl
+        );
+      } catch (err) {
+        logger.warn('scheduled_usdt_bucket_failed', {
+          provider: bucket.provider,
+          ownerAgentId: bucket.ownerAgentId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
@@ -296,6 +313,8 @@ export async function checkPaymentIntentNow(env: Env, req: Request, tenant: Tena
     throw Errors.notFound('支付单不存在');
   }
   const originUrl = new URL(req.url).origin;
+  const initialStatus = intent.status;
+  const initialFulfill = intent.fulfill_status;
 
   if (intent.status === 'paid' && intent.fulfill_status !== 'done') {
     await recoverSinglePaidIntent(env, intentNo, originUrl);
@@ -325,5 +344,7 @@ export async function checkPaymentIntentNow(env: Env, req: Request, tenant: Tena
     }
   }
 
-  return { ok: true, status: intent.status, paid_at: intent.paid_at };
+  const catalogChanged =
+    intent.status === 'paid' && (initialStatus !== 'paid' || intent.fulfill_status !== initialFulfill);
+  return { ok: true, status: intent.status, paid_at: intent.paid_at, catalogChanged };
 }

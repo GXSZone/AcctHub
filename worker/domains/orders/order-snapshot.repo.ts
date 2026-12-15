@@ -1,16 +1,43 @@
-import { evaluateOrderWarranty, type OrderWarrantyStatus } from '@shared/index';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { normalizeBundleItems } from '@shared/domain/commerce-modes';
+import { type OrderWarrantyStatus, resolveOrderWarrantySnapshot } from '@shared/index';
+import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import {
   type OrderRow,
   orders,
+  productCards,
   products,
   productUpstreamBindings,
   upstreamSources,
 } from '../../db/schema/index';
 import type { Env } from '../../env';
 import { readDeliveryPayload } from '../../infra/credential-storage';
-import { createDb } from '../../infra/db';
+import { type AppDatabase, createDb } from '../../infra/db';
+import { notLockedByActiveSelectableOrderSql } from '../commerce/commerce.repo';
 import { buyerOrderNumber } from './orders.access';
+
+/** 按商品 ID 查询质保兜底配置（供结账幂等恢复与支付单状态轮询补齐质保快照） */
+export async function findProductWarrantyByIdRepo(
+  db: AppDatabase,
+  productId: number
+): Promise<
+  | {
+      prodWarrantyType: string | null;
+      prodWarrantyDays: number | null;
+      prodWarrantySummary: string | null;
+    }
+  | undefined
+> {
+  const rows = await db
+    .select({
+      prodWarrantyType: products.warrantyType,
+      prodWarrantyDays: products.warrantyDays,
+      prodWarrantySummary: products.warrantySummary,
+    })
+    .from(products)
+    .where(eq(products.id, productId))
+    .limit(1);
+  return rows[0];
+}
 
 export interface TicketOrderUpstreamInfo {
   fulfillment_source: string;
@@ -48,17 +75,21 @@ export interface TicketOrderSnapshot {
 export async function sanitizeOrderForUser(
   env: Env,
   row: OrderRow,
-  effectiveWarranty?: {
-    warranty_type?: unknown;
-    warranty_days?: unknown;
-    warranty_summary?: unknown;
+  productWarranty?: {
+    prodWarrantyType?: string | null;
+    prodWarrantyDays?: number | null;
+    prodWarrantySummary?: string | null;
   }
 ) {
-  const warrantyType = effectiveWarranty?.warranty_type ?? row.warrantyType;
-  const warranty = evaluateOrderWarranty(warrantyType === 'first_login' ? row.deliveredAt : row.createdAt, {
-    warranty_type: effectiveWarranty?.warranty_type ?? row.warrantyType,
-    warranty_days: effectiveWarranty?.warranty_days ?? row.warrantyDays,
-    warranty_summary: effectiveWarranty?.warranty_summary ?? row.warrantySummary,
+  const warranty = resolveOrderWarrantySnapshot({
+    orderWarrantyType: row.warrantyType,
+    orderWarrantyDays: row.warrantyDays,
+    orderWarrantySummary: row.warrantySummary,
+    orderCreatedAt: row.createdAt,
+    orderDeliveredAt: row.deliveredAt,
+    prodWarrantyType: productWarranty?.prodWarrantyType,
+    prodWarrantyDays: productWarranty?.prodWarrantyDays,
+    prodWarrantySummary: productWarranty?.prodWarrantySummary,
   });
 
   return {
@@ -95,14 +126,48 @@ export async function sanitizeOrderForUser(
   };
 }
 
-/** 使用纯 Drizzle ORM 批量按订单号加载工单关联的订单与质保快照 */
+interface ScopedTicketOrderSnapshot {
+  snapshot: TicketOrderSnapshot;
+  orderAgentId: number;
+  orderUserId: number | null;
+  rawDeliveredPayload: string;
+}
+
+function isTicketAuthorizedForOrder(
+  ticket: Record<string, unknown>,
+  entry: ScopedTicketOrderSnapshot
+): boolean {
+  const rawSiteId = ticket.site_agent_id ?? ticket.siteAgentId;
+  if (rawSiteId !== undefined && rawSiteId !== null && Number(rawSiteId) !== entry.orderAgentId) {
+    return false;
+  }
+  const hasUserField = 'user_id' in ticket || 'userId' in ticket;
+  if (hasUserField) {
+    const rawUserId = ticket.user_id ?? ticket.userId;
+    const ticketUserId = rawUserId !== undefined && rawUserId !== null ? Number(rawUserId) : null;
+    if (ticketUserId !== entry.orderUserId) {
+      return false;
+    }
+  }
+  if (entry.orderUserId === null && ('contact_email' in ticket || 'contactEmail' in ticket)) {
+    const ticketEmail = String(ticket.contact_email ?? ticket.contactEmail ?? '')
+      .trim()
+      .toLowerCase();
+    const orderEmail = entry.snapshot.contact_email.trim().toLowerCase();
+    if (!ticketEmail || ticketEmail !== orderEmail) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 使用纯 Drizzle ORM 批量按订单号加载工单关联的订单与质保快照（保留租户与归属用户元数据用于越权校验） */
 async function loadOrderSnapshotsByOrderNos(
   env: Env,
   orderNos: string[],
-  includePayload = false,
   includeUpstream = false
-): Promise<Map<string, TicketOrderSnapshot>> {
-  const result = new Map<string, TicketOrderSnapshot>();
+): Promise<Map<string, ScopedTicketOrderSnapshot>> {
+  const result = new Map<string, ScopedTicketOrderSnapshot>();
   const unique = Array.from(new Set(orderNos.map((s) => s.trim()).filter(Boolean)));
   if (unique.length === 0) return result;
 
@@ -112,6 +177,8 @@ async function loadOrderSnapshotsByOrderNos(
     const rows = await db
       .select({
         order: orders,
+        prodStockMode: products.stockMode,
+        prodBundleItemsJson: products.bundleItemsJson,
         prodWarrantyType: products.warrantyType,
         prodWarrantyDays: products.warrantyDays,
         prodWarrantySummary: products.warrantySummary,
@@ -123,34 +190,76 @@ async function loadOrderSnapshotsByOrderNos(
       .where(inArray(orders.orderNo, chunk));
 
     const productIds = Array.from(new Set(rows.map((r) => r.order.productId)));
-    const bindingCountMap = new Map<number, number>();
+    const bindingSpecCountMap = new Map<string, number>();
+    const upstreamOnlySpecSet = new Set<string>();
+    const localCardSpecCountMap = new Map<string, number>();
     if (includeUpstream && productIds.length > 0) {
-      const bindRows = await db
-        .select({
-          productId: productUpstreamBindings.productId,
-          c: sql<number>`count(*)`,
-        })
-        .from(productUpstreamBindings)
-        .where(
-          and(
-            inArray(productUpstreamBindings.productId, productIds),
-            eq(productUpstreamBindings.isEnabled, 1)
+      const [bindRows, localRows] = await Promise.all([
+        db
+          .select({
+            productId: productUpstreamBindings.productId,
+            specId: productUpstreamBindings.specId,
+            isEnabled: productUpstreamBindings.isEnabled,
+            fulfillmentMode: productUpstreamBindings.fulfillmentMode,
+          })
+          .from(productUpstreamBindings)
+          .where(inArray(productUpstreamBindings.productId, productIds)),
+        db
+          .select({
+            productId: productCards.productId,
+            specId: productCards.specId,
+            c: sql<number>`count(*)`,
+          })
+          .from(productCards)
+          .where(
+            and(
+              eq(productCards.ownerAgentId, 0),
+              inArray(productCards.productId, productIds),
+              eq(productCards.status, 'available'),
+              eq(productCards.isLoop, 0),
+              lte(productCards.selectFee, 0),
+              notLockedByActiveSelectableOrderSql(db)
+            )
           )
-        )
-        .groupBy(productUpstreamBindings.productId);
-      for (const b of bindRows) bindingCountMap.set(Number(b.productId), Number(b.c));
+          .groupBy(productCards.productId, productCards.specId),
+      ]);
+      for (const b of bindRows) {
+        const key = `${Number(b.productId)}:${b.specId || 'default'}`;
+        if (b.fulfillmentMode === 'upstream_only') upstreamOnlySpecSet.add(key);
+        if (Number(b.isEnabled) === 1) {
+          bindingSpecCountMap.set(key, (bindingSpecCountMap.get(key) ?? 0) + 1);
+        }
+      }
+      for (const lc of localRows) {
+        localCardSpecCountMap.set(`${Number(lc.productId)}:${lc.specId || 'default'}`, Number(lc.c));
+      }
     }
 
     for (const r of rows) {
       const o = r.order;
-      const warranty = evaluateOrderWarranty(o.warrantyType === 'first_login' ? o.deliveredAt : o.createdAt, {
-        warranty_type: o.warrantyType || r.prodWarrantyType || 'full_period',
-        warranty_days: o.warrantyDays ?? r.prodWarrantyDays ?? 30,
-        warranty_summary: o.warrantySummary || r.prodWarrantySummary || '',
+      const specKey = `${o.productId}:${o.specId || 'default'}`;
+      const warranty = resolveOrderWarrantySnapshot({
+        orderWarrantyType: o.warrantyType,
+        orderWarrantyDays: o.warrantyDays,
+        orderWarrantySummary: o.warrantySummary,
+        orderCreatedAt: o.createdAt,
+        orderDeliveredAt: o.deliveredAt,
+        prodWarrantyType: r.prodWarrantyType,
+        prodWarrantyDays: r.prodWarrantyDays,
+        prodWarrantySummary: r.prodWarrantySummary,
       });
       const totalAmount = Number(o.totalAmount || 0);
       const commissionAmount = Number(o.commissionAmount || 0);
       const upCost = Number(o.upstreamCostTotal || 0);
+      const eligibleForAutoReplace =
+        Number(o.productOwnerAgentId || 0) === 0 &&
+        r.prodStockMode !== 'seats' &&
+        normalizeBundleItems(r.prodBundleItemsJson).length === 0;
+      const canLocalReplace =
+        eligibleForAutoReplace &&
+        (r.prodStockMode || 'cards') === 'cards' &&
+        !upstreamOnlySpecSet.has(specKey) &&
+        (localCardSpecCountMap.get(specKey) ?? 0) > 0;
       const upInfo: TicketOrderUpstreamInfo | null = includeUpstream
         ? {
             fulfillment_source: o.fulfillmentSource || 'local',
@@ -161,30 +270,33 @@ async function loadOrderSnapshotsByOrderNos(
             upstream_status: o.upstreamStatus || 'none',
             upstream_error: o.upstreamError || '',
             net_profit: Number((totalAmount - commissionAmount - upCost).toFixed(2)),
-            has_bindings: (bindingCountMap.get(o.productId) ?? 0) > 0,
+            has_bindings:
+              eligibleForAutoReplace && ((bindingSpecCountMap.get(specKey) ?? 0) > 0 || canLocalReplace),
           }
         : null;
 
       result.set(o.orderNo, {
-        order_no: o.orderNo,
-        product_id: o.productId,
-        product_title: o.productTitle,
-        spec_id: o.specId || 'default',
-        spec_name: o.specName || '',
-        quantity: o.quantity,
-        unit_price: o.unitPrice,
-        total_amount: totalAmount,
-        status: o.status,
-        payment_method: o.paymentMethod,
-        channel: o.channel,
-        tenant_slug: o.tenantSlug ?? null,
-        contact_email: o.contactEmail,
-        created_at: o.createdAt,
-        ...(includePayload && o.status === 'delivered'
-          ? { delivered_payload: await readDeliveryPayload(env, o.orderNo, o.deliveredPayload || '') }
-          : {}),
-        ...(includeUpstream ? { upstream_info: upInfo } : {}),
-        warranty,
+        orderAgentId: Number(o.agentId || 0),
+        orderUserId: o.userId !== null && o.userId !== undefined ? Number(o.userId) : null,
+        rawDeliveredPayload: o.deliveredPayload || '',
+        snapshot: {
+          order_no: o.orderNo,
+          product_id: o.productId,
+          product_title: o.productTitle,
+          spec_id: o.specId || 'default',
+          spec_name: o.specName || '',
+          quantity: o.quantity,
+          unit_price: o.unitPrice,
+          total_amount: totalAmount,
+          status: o.status,
+          payment_method: o.paymentMethod,
+          channel: o.channel,
+          tenant_slug: o.tenantSlug ?? null,
+          contact_email: o.contactEmail,
+          created_at: o.createdAt,
+          ...(includeUpstream ? { upstream_info: upInfo } : {}),
+          warranty,
+        },
       });
     }
   }
@@ -192,7 +304,7 @@ async function loadOrderSnapshotsByOrderNos(
   return result;
 }
 
-/** 批量将订单质保快照挂载至工单列表 */
+/** 批量将订单质保快照挂载至工单列表（强制核对 site_agent_id 与 user_id 归属一致性，杜绝跨租户或跨用户订单凭证泄露） */
 export async function attachOrderInfoToTickets<T extends Record<string, unknown>>(
   env: Env,
   tickets: T[],
@@ -200,12 +312,31 @@ export async function attachOrderInfoToTickets<T extends Record<string, unknown>
   includeUpstream = false
 ): Promise<Array<T & { order_info: TicketOrderSnapshot | null }>> {
   const orderNos = tickets.map((t) => String(t.order_no || '').trim()).filter(Boolean);
-  const map = await loadOrderSnapshotsByOrderNos(env, orderNos, includePayload, includeUpstream);
-  return tickets.map((t) => {
-    const orderNo = String(t.order_no || '').trim();
-    return {
-      ...t,
-      order_info: orderNo ? (map.get(orderNo) ?? null) : null,
-    };
-  });
+  const map = await loadOrderSnapshotsByOrderNos(env, orderNos, includeUpstream);
+  const decryptedCache = new Map<string, string>();
+
+  return Promise.all(
+    tickets.map(async (t) => {
+      const orderNo = String(t.order_no || '').trim();
+      const entry = orderNo ? map.get(orderNo) : undefined;
+      if (!entry || !isTicketAuthorizedForOrder(t, entry)) {
+        return { ...t, order_info: null };
+      }
+      if (!includePayload || entry.snapshot.status !== 'delivered') {
+        return { ...t, order_info: entry.snapshot };
+      }
+      let plain = decryptedCache.get(orderNo);
+      if (plain === undefined) {
+        plain = await readDeliveryPayload(env, orderNo, entry.rawDeliveredPayload);
+        decryptedCache.set(orderNo, plain);
+      }
+      return {
+        ...t,
+        order_info: {
+          ...entry.snapshot,
+          delivered_payload: plain,
+        },
+      };
+    })
+  );
 }

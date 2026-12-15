@@ -1,4 +1,5 @@
-import { type Env, isSandboxEnabled } from '../../env';
+import { type Env, isSandboxEnabled, type TenantContext } from '../../env';
+import { canonicalizeHttpOrigin } from '../../infra/cloudflare-saas';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
@@ -17,17 +18,36 @@ import { parsePaymentMinorUnits, parsePaymentTradeNo } from './payment.receipt';
 import { findPaymentIntentByNo } from './payment.repo';
 import { completePaymentIntent } from './payment.service';
 
+/** 校验分站直收支付回调的宿主租户边界，阻断跨分站或主站串扰回调并防止邮件回跳域名污染 */
+function isDirectCollectTenantHostMatched(
+  tenant: TenantContext | undefined,
+  paymentOwnerId: number
+): boolean {
+  if (!tenant || paymentOwnerId <= 0) return true;
+  return Boolean(tenant.isSubAgent && tenant.agentId === paymentOwnerId);
+}
+
 /** 易支付异步回调验签与履约处理（按支付单归属租户严格隔离密钥，严防跨租户伪造回调） */
 export async function processEpayWebhook(
   env: Env,
   params: Record<string, string>,
-  originUrl: string
+  originUrl: string,
+  tenant?: TenantContext
 ): Promise<{ ok: boolean; reason?: string }> {
   const intentNo = (params.out_trade_no || '').trim();
   if (!intentNo) return { ok: false, reason: 'missing out_trade_no' };
   const db = createDb(env.DB);
   const intent = await findPaymentIntentByNo(db, intentNo);
-  const paymentOwnerId = intent?.payment_owner_agent_id ?? 0;
+  if (intent?.provider !== 'epay') {
+    return { ok: false, reason: 'payment intent not found or provider mismatch' };
+  }
+  const paymentOwnerId = Number(intent.payment_owner_agent_id || 0);
+  if ((intent.settlement_mode === 'tenant_direct_collect') !== paymentOwnerId > 0) {
+    return { ok: false, reason: 'payment intent settlement mode mismatch' };
+  }
+  if (!isDirectCollectTenantHostMatched(tenant, paymentOwnerId)) {
+    return { ok: false, reason: 'payment intent tenant host mismatch' };
+  }
 
   const plugin = await loadPaymentPluginConfig<EpayPluginConfig>(env, 'epay', paymentOwnerId);
   const check = verifyEpayCallback(params, String(plugin.config.key || ''));
@@ -45,7 +65,7 @@ export async function processEpayWebhook(
   const res = await completePaymentIntent(env, {
     intentNo,
     receipt: { provider: 'epay', currency: 'CNY', tradeNo, amountMinor: money },
-    originUrl,
+    originUrl: canonicalizeHttpOrigin(originUrl),
   });
   return res.ok ? { ok: true } : { ok: false, reason: res.note || 'complete failed' };
 }
@@ -55,17 +75,36 @@ export async function processStripeWebhook(
   env: Env,
   rawBody: string,
   sigHeader: string,
-  originUrl: string
+  originUrl: string,
+  tenant?: TenantContext
 ): Promise<{ received: true }> {
   const preEvent = safeJsonParse<{
     data?: { object?: { client_reference_id?: string; metadata?: Record<string, string> } };
   }>(rawBody, {});
-  const preIntentNo = parsePaymentTradeNo(
-    preEvent?.data?.object?.client_reference_id || preEvent?.data?.object?.metadata?.intent_no
-  );
+  const rawClientRef = preEvent?.data?.object?.client_reference_id;
+  const rawMetaIntent = preEvent?.data?.object?.metadata?.intent_no;
+  if (
+    typeof rawClientRef === 'string' &&
+    typeof rawMetaIntent === 'string' &&
+    rawClientRef.trim() !== '' &&
+    rawMetaIntent.trim() !== '' &&
+    rawClientRef.trim() !== rawMetaIntent.trim()
+  ) {
+    throw Errors.unauthorized('Stripe 回调 client_reference_id 与 metadata.intent_no 不一致');
+  }
+  const preIntentNo = parsePaymentTradeNo(rawClientRef || rawMetaIntent);
   const db = createDb(env.DB);
   const intent = preIntentNo ? await findPaymentIntentByNo(db, preIntentNo) : null;
-  const paymentOwnerId = intent?.payment_owner_agent_id ?? 0;
+  if (preIntentNo && intent?.provider !== 'stripe') {
+    throw Errors.unauthorized('Stripe 回调关联支付单不存在或收款通道不匹配');
+  }
+  const paymentOwnerId = intent ? Number(intent.payment_owner_agent_id || 0) : 0;
+  if (intent && (intent.settlement_mode === 'tenant_direct_collect') !== paymentOwnerId > 0) {
+    throw Errors.unauthorized('Stripe 回调支付单结算模式与收款归属不一致');
+  }
+  if (intent && !isDirectCollectTenantHostMatched(tenant, paymentOwnerId)) {
+    throw Errors.unauthorized('Stripe 直收回调命中了非归属分站域名，已安全拦截');
+  }
 
   const plugin = await loadPaymentPluginConfig<StripePluginConfig>(env, 'stripe', paymentOwnerId);
   const check = await verifyStripeWebhookSignature(
@@ -131,7 +170,7 @@ export async function processStripeWebhook(
     const res = await completePaymentIntent(env, {
       intentNo,
       receipt: { provider: 'stripe', currency, tradeNo, amountMinor },
-      originUrl,
+      originUrl: canonicalizeHttpOrigin(originUrl),
     });
     if (!res.ok) throw Errors.validation(res.note || '处理支付单失败');
   }
@@ -143,13 +182,23 @@ export async function processStripeWebhook(
 export async function processAlipayWebhook(
   env: Env,
   params: Record<string, string>,
-  originUrl: string
+  originUrl: string,
+  tenant?: TenantContext
 ): Promise<{ ok: boolean; reason?: string }> {
   const intentNo = (params.out_trade_no || '').trim();
   if (!intentNo) return { ok: false, reason: 'missing out_trade_no' };
   const db = createDb(env.DB);
   const intent = await findPaymentIntentByNo(db, intentNo);
-  const paymentOwnerId = intent?.payment_owner_agent_id ?? 0;
+  if (intent?.provider !== 'alipay_f2f') {
+    return { ok: false, reason: 'payment intent not found or provider mismatch' };
+  }
+  const paymentOwnerId = Number(intent.payment_owner_agent_id || 0);
+  if ((intent.settlement_mode === 'tenant_direct_collect') !== paymentOwnerId > 0) {
+    return { ok: false, reason: 'payment intent settlement mode mismatch' };
+  }
+  if (!isDirectCollectTenantHostMatched(tenant, paymentOwnerId)) {
+    return { ok: false, reason: 'payment intent tenant host mismatch' };
+  }
 
   const plugin = await loadPaymentPluginConfig<AlipayF2FConfig>(env, 'alipay_f2f', paymentOwnerId);
   const check = await verifyAlipayRsa2Callback(params, String(plugin.config.alipay_public_key || ''));
@@ -159,17 +208,27 @@ export async function processAlipayWebhook(
   if (!configuredAppId || params.app_id !== configuredAppId) {
     return { ok: false, reason: 'app_id mismatch' };
   }
+  const configuredSellerId = String(plugin.config.seller_id || '').trim();
+  if (configuredSellerId && params.seller_id && params.seller_id.trim() !== configuredSellerId) {
+    return { ok: false, reason: 'seller_id mismatch' };
+  }
 
   const tradeNo = parsePaymentTradeNo(params.trade_no);
   const paidAmount = parsePaymentMinorUnits(params.total_amount, 2);
   if (!tradeNo || paidAmount === null || (params.currency !== undefined && params.currency !== 'CNY')) {
     return { ok: false, reason: '无效的支付宝收据币种、金额或流水号' };
   }
+  if (params.receipt_amount !== undefined && params.receipt_amount.trim() !== '') {
+    const merchantReceiptMinor = parsePaymentMinorUnits(params.receipt_amount, 2);
+    if (merchantReceiptMinor === null || merchantReceiptMinor !== paidAmount) {
+      return { ok: false, reason: '支付宝商家实收金额 receipt_amount 与订单应付金额不一致' };
+    }
+  }
 
   const res = await completePaymentIntent(env, {
     intentNo,
     receipt: { provider: 'alipay_f2f', currency: 'CNY', tradeNo, amountMinor: paidAmount },
-    originUrl,
+    originUrl: canonicalizeHttpOrigin(originUrl),
   });
   return res.ok ? { ok: true } : { ok: false, reason: res.note || 'complete failed' };
 }

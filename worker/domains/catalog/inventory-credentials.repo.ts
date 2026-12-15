@@ -1,18 +1,13 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { productCards } from '../../db/schema/index';
 import type { Env } from '../../env';
-import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from '../../infra/credential-storage';
+import {
+  INVENTORY_CREDENTIAL_SCOPE,
+  isBuiltInSampleCredential as isSampleCredential,
+  readStoredCredential,
+} from '../../infra/credential-storage';
 import { encryptSecret, keyedDataDigest } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
-
-function isSampleCredential(value: string): boolean {
-  return (
-    /^(?:vip|member)\.[^\s@]+@accthub\.mail----Pass![^\s]+----2FA:JBSWY3DPEHPK3PXP$/i.test(value) ||
-    /^\[(?:上游直采|上游异步出卡) .+]\s+(?:acct|async)_[a-z0-9]+@pro-edge\.ai \| Pass: (?:Edge|Async)#/i.test(
-      value
-    )
-  );
-}
 
 interface ParsedCardLine {
   plaintext: string;
@@ -100,11 +95,11 @@ export async function importInventoryCredentials(
       }))
     );
     let imported = 0;
-    for (let i = 0; i < rows.length; i += 16) {
+    for (let i = 0; i < rows.length; i += 12) {
       const result = await db
         .insert(productCards)
         .values(
-          rows.slice(i, i + 16).map((row) => ({
+          rows.slice(i, i + 12).map((row) => ({
             productId,
             specId,
             cardContent: row.content,
@@ -144,11 +139,11 @@ export async function importInventoryCredentials(
   );
 
   let imported = 0;
-  for (let i = 0; i < rows.length; i += 16) {
+  for (let i = 0; i < rows.length; i += 12) {
     const result = await db
       .insert(productCards)
       .values(
-        rows.slice(i, i + 16).map((row) => ({
+        rows.slice(i, i + 12).map((row) => ({
           productId,
           specId,
           cardContent: row.content,

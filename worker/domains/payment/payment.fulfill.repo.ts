@@ -20,18 +20,28 @@ import {
 /** 查询订单在补偿中断前是否已成功分配本地卡密，防重试时重复扣库 */
 export async function findClaimedCardsByOrderNoRepo(db: AppDatabase, orderNo: string) {
   return db
-    .select({ id: productCards.id, cardContent: productCards.cardContent })
+    .select({
+      id: productCards.id,
+      cardContent: productCards.cardContent,
+      publicLabel: productCards.publicLabel,
+    })
     .from(productCards)
     .where(and(eq(productCards.orderNo, orderNo), eq(productCards.status, 'sold')))
     .orderBy(asc(productCards.id));
 }
 
-/** 查询订单在补偿中断前是否已发出上游采购单 */
+/** 查询订单在补偿中断前是否已有非失败态上游采购单（首源明确 failed 后中断时返回 null 以便恢复自动切备源） */
 export async function findExistingUpstreamOrderForLocalNoRepo(db: AppDatabase, localOrderNo: string) {
   const rows = await db
     .select()
     .from(upstreamOrders)
-    .where(and(eq(upstreamOrders.localOrderNo, localOrderNo), eq(upstreamOrders.purpose, 'order_fulfill')))
+    .where(
+      and(
+        eq(upstreamOrders.localOrderNo, localOrderNo),
+        eq(upstreamOrders.purpose, 'order_fulfill'),
+        inArray(upstreamOrders.status, ['pending', 'timeout_unknown', 'orphan', 'succeeded'])
+      )
+    )
     .orderBy(sql`${upstreamOrders.id} DESC`)
     .limit(1);
   return rows[0] ?? null;
@@ -71,11 +81,12 @@ export async function hasAgentUpgradeRechargeRecordRepo(
   return rows.length > 0;
 }
 
-/** CAS 原子按券码核销优惠券（校验 maxUses 上限防异步下单超发） */
+/** CAS 原子按站点隔离与券码/券ID核销优惠券（校验归属租户、maxUses 上限与迟到过期单有效期） */
 export async function claimCouponUsageByCodeAtomic(
   db: AppDatabase,
   couponCode: string,
-  lease: PaymentFulfillLease
+  lease: PaymentFulfillLease,
+  options?: { expectedCouponId?: number; enforceNotExpired?: boolean }
 ): Promise<boolean> {
   const intent = eq(paymentIntents.intentNo, lease.intentNo);
   const prior = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_coupon_id')`;
@@ -84,13 +95,21 @@ export async function claimCouponUsageByCodeAtomic(
     .select({ siteAgentId: paymentIntents.siteAgentId })
     .from(paymentIntents)
     .where(intent);
+  const expectedId =
+    options?.expectedCouponId &&
+    Number.isSafeInteger(options.expectedCouponId) &&
+    options.expectedCouponId > 0
+      ? options.expectedCouponId
+      : null;
   const candidate = db
     .select({ id: coupons.id })
     .from(coupons)
     .where(
       and(
+        expectedId ? eq(coupons.id, expectedId) : undefined,
         eq(coupons.ownerAgentId, sql`coalesce((${intentSite}), 0)`),
-        sql`upper(${coupons.code}) = ${couponCode.toUpperCase()}`
+        eq(coupons.isActive, 1),
+        sql`upper(${coupons.code}) = ${couponCode.trim().toUpperCase()}`
       )
     )
     .orderBy(asc(coupons.id))
@@ -103,6 +122,9 @@ export async function claimCouponUsageByCodeAtomic(
         eq(coupons.id, sql`(${candidate})`),
         eq(coupons.isActive, 1),
         sql`(${coupons.maxUses} <= 0 OR ${coupons.usedCount} < ${coupons.maxUses})`,
+        options?.enforceNotExpired
+          ? sql`(${coupons.expiresAt} IS NULL OR trim(${coupons.expiresAt}) = '' OR datetime(${coupons.expiresAt}) > datetime('now'))`
+          : undefined,
         guard,
         sql`(${db.select({ id: prior }).from(paymentIntents).where(intent)}) IS NULL`
       )
@@ -279,9 +301,20 @@ export async function listOccupiedUsdtPayAmountsRepo(db: AppDatabase, provider: 
 /** 异步付款后 CAS 原子抢占秒杀名额并写入断点（重入时识别已占位直接返回 true，防双扣与误退） */
 export async function claimFlashSaleWithCheckpointRepo(
   db: AppDatabase,
-  input: { productId: number; qty: number; lease: PaymentFulfillLease }
+  input: {
+    productId: number;
+    qty: number;
+    lease: PaymentFulfillLease;
+    expectedFlashSaleStartAt?: string;
+    expectedFlashSaleEndAt?: string;
+  }
 ): Promise<boolean> {
   const { productId, qty, lease } = input;
+  if (!Number.isSafeInteger(qty) || qty <= 0) return false;
+  const expectedStartAt =
+    input.expectedFlashSaleStartAt !== undefined ? input.expectedFlashSaleStartAt.trim() : undefined;
+  const hasExpectedStartAt = expectedStartAt !== undefined;
+  const expectedEndAt = (input.expectedFlashSaleEndAt || '').trim();
   const intent = eq(paymentIntents.intentNo, lease.intentNo);
   const prior = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')`;
   const guard = paymentFulfillLeaseGuard(lease);
@@ -295,6 +328,10 @@ export async function claimFlashSaleWithCheckpointRepo(
       and(
         eq(products.id, productId),
         sql`(${products.flashSaleLimit} <= 0 OR ${products.flashSaleSold} + ${qty} <= ${products.flashSaleLimit})`,
+        hasExpectedStartAt
+          ? sql`trim(coalesce(${products.flashSaleStartAt}, '')) = ${expectedStartAt}`
+          : undefined,
+        expectedEndAt ? sql`trim(coalesce(${products.flashSaleEndAt}, '')) = ${expectedEndAt}` : undefined,
         guard,
         sql`(${db.select({ v: prior }).from(paymentIntents).where(intent)}) IS NULL`
       )
@@ -302,7 +339,7 @@ export async function claimFlashSaleWithCheckpointRepo(
   const checkpoint = db
     .update(paymentIntents)
     .set({
-      payloadJson: sql`json_set(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed', ${qty})`,
+      payloadJson: sql`json_set(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed', ${qty}, '$.fulfill_flash_sale_start_at', coalesce((select trim(coalesce(${products.flashSaleStartAt}, '')) from ${products} where ${eq(products.id, productId)}), ''), '$.fulfill_flash_sale_end_at', coalesce((select trim(coalesce(${products.flashSaleEndAt}, '')) from ${products} where ${eq(products.id, productId)}), ''))`,
     })
     .where(and(intent, sql`changes() = 1`));
   const [, , result] = await db.batch([
@@ -322,19 +359,75 @@ export async function rollbackFlashSaleWithCheckpointRepo(
   const intent = eq(paymentIntents.intentNo, lease.intentNo);
   const guard = paymentFulfillLeaseGuard(lease);
   const claimedQty = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')`;
-  const existing = await db.select({ claimed: claimedQty }).from(paymentIntents).where(intent).get();
+  const claimedStart = sql<
+    string | null
+  >`coalesce(json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_start_at'), json_extract(${paymentIntents.payloadJson}, '$.fulfillment.flashSaleStartAt'))`;
+  const claimedEnd = sql<
+    string | null
+  >`coalesce(json_extract(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_end_at'), json_extract(${paymentIntents.payloadJson}, '$.fulfillment.flashSaleEndAt'))`;
+  const existing = await db
+    .select({ claimed: claimedQty, startAt: claimedStart, endAt: claimedEnd })
+    .from(paymentIntents)
+    .where(intent)
+    .get();
   const qty = Number(existing?.claimed || 0);
   if (qty <= 0) return;
+  const claimedStartAt =
+    existing?.startAt !== null && existing?.startAt !== undefined ? String(existing.startAt).trim() : null;
+  const claimedEndAt =
+    existing?.endAt !== null && existing?.endAt !== undefined ? String(existing.endAt).trim() : null;
 
   const hasCheckpoint = sql`(${db.select({ v: claimedQty }).from(paymentIntents).where(intent)}) IS NOT NULL`;
   await db.batch([
     db
       .update(products)
       .set({ flashSaleSold: sql`max(0, ${products.flashSaleSold} - ${qty})` })
+      .where(
+        and(
+          eq(products.id, productId),
+          guard,
+          hasCheckpoint,
+          claimedStartAt !== null
+            ? sql`trim(coalesce(${products.flashSaleStartAt}, '')) = ${claimedStartAt}`
+            : undefined,
+          claimedEndAt ? sql`trim(coalesce(${products.flashSaleEndAt}, '')) = ${claimedEndAt}` : undefined
+        )
+      ),
+    db
+      .update(paymentIntents)
+      .set({
+        payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed', '$.fulfill_flash_sale_start_at', '$.fulfill_flash_sale_end_at')`,
+      })
+      .where(and(intent, or(sql`changes() = 1`, guard))),
+  ]);
+}
+
+/** 异步付款单在已写 $.fulfill_local_stock 断点后中止履约退款时，原子回补本地库存与销量计数并清除断点 */
+export async function rollbackPaidOrderStockWithCheckpointRepo(
+  db: AppDatabase,
+  input: { productId: number; qty: number; lease: PaymentFulfillLease }
+): Promise<void> {
+  const { productId, qty, lease } = input;
+  if (qty <= 0) return;
+  const intent = eq(paymentIntents.intentNo, lease.intentNo);
+  const guard = paymentFulfillLeaseGuard(lease);
+  const checkpointExpr = sql<number>`json_extract(${paymentIntents.payloadJson}, '$.fulfill_local_stock')`;
+  const existing = await db.select({ v: checkpointExpr }).from(paymentIntents).where(intent).get();
+  if (existing?.v === null || existing?.v === undefined) return;
+
+  const hasCheckpoint = sql`(${db.select({ v: checkpointExpr }).from(paymentIntents).where(intent)}) IS NOT NULL`;
+  await db.batch([
+    db
+      .update(products)
+      .set({
+        salesCount: sql`max(0, ${products.salesCount} - ${qty})`,
+        manualStock: sql`CASE WHEN ${products.stockMode} IN ('manual', 'manual_stock') THEN ${products.manualStock} + ${qty} ELSE ${products.manualStock} END`,
+        seatUsed: sql`CASE WHEN ${products.stockMode} = 'seats' THEN max(0, ${products.seatUsed} - ${qty}) ELSE ${products.seatUsed} END`,
+      })
       .where(and(eq(products.id, productId), guard, hasCheckpoint)),
     db
       .update(paymentIntents)
-      .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_flash_sale_claimed')` })
+      .set({ payloadJson: sql`json_remove(${paymentIntents.payloadJson}, '$.fulfill_local_stock')` })
       .where(and(intent, or(sql`changes() = 1`, guard))),
   ]);
 }

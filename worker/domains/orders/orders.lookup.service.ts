@@ -13,9 +13,9 @@ function presentOrder(
   { order, prodWarrantyType, prodWarrantyDays, prodWarrantySummary }: OrderWithProductWarranty
 ) {
   return sanitizeOrderForUser(env, order, {
-    warranty_type: order.warrantyType || prodWarrantyType || 'full_period',
-    warranty_days: order.warrantyDays ?? prodWarrantyDays ?? 30,
-    warranty_summary: order.warrantySummary || prodWarrantySummary || '',
+    prodWarrantyType,
+    prodWarrantyDays,
+    prodWarrantySummary,
   });
 }
 

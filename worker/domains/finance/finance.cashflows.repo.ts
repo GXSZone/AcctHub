@@ -1,6 +1,6 @@
 import { addMoney, roundCurrency, subMoney } from '@shared/domain/money';
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   agents,
   agentWithdrawals,
@@ -19,20 +19,15 @@ const recognized = inArray(orders.status, RECOGNIZED_ORDER_STATUSES);
 
 /** 专业财务扩展指标查询：开户升级费、提现手续费、成本损耗、现金流实收与站内余额负债池（100% Drizzle ORM） */
 export async function queryFinanceExtraMetricsRepo(db: AppDatabase, sinceDate: string) {
-  const recDateCond = sinceDate
-    ? sql`substr(${rechargeRecords.createdAt}, 1, 10) >= ${sinceDate}`
-    : undefined;
+  const recDateCond = sinceDate ? gte(rechargeRecords.createdAt, sinceDate) : undefined;
   const commDateCond = sinceDate
-    ? and(
-        eq(commissionLedger.rewardType, 'tier_upgrade_fee'),
-        sql`substr(${commissionLedger.createdAt}, 1, 10) >= ${sinceDate}`
-      )
+    ? and(eq(commissionLedger.rewardType, 'tier_upgrade_fee'), gte(commissionLedger.createdAt, sinceDate))
     : eq(commissionLedger.rewardType, 'tier_upgrade_fee');
   const wdDateCond = sinceDate
     ? sql`substr(COALESCE(${agentWithdrawals.processedAt}, ${agentWithdrawals.createdAt}), 1, 10) >= ${sinceDate}`
     : undefined;
   const ordDateCond = sinceDate
-    ? and(eq(orders.productOwnerAgentId, 0), sql`substr(${orders.createdAt}, 1, 10) >= ${sinceDate}`)
+    ? and(eq(orders.productOwnerAgentId, 0), gte(orders.createdAt, sinceDate))
     : eq(orders.productOwnerAgentId, 0);
   const piDateCond = sinceDate
     ? and(
@@ -42,7 +37,7 @@ export async function queryFinanceExtraMetricsRepo(db: AppDatabase, sinceDate: s
       )
     : and(eq(paymentIntents.status, 'paid'), eq(paymentIntents.paymentOwnerAgentId, 0));
   const cdkDateCond = sinceDate
-    ? and(eq(rechargeCdks.status, 'used'), sql`substr(${rechargeCdks.usedAt}, 1, 10) >= ${sinceDate}`)
+    ? and(eq(rechargeCdks.status, 'used'), gte(rechargeCdks.usedAt, sinceDate))
     : eq(rechargeCdks.status, 'used');
 
   const upgradeDayExpr = sql<string>`substr(${rechargeRecords.createdAt}, 1, 10)`;
@@ -103,7 +98,7 @@ export async function queryFinanceExtraMetricsRepo(db: AppDatabase, sinceDate: s
     db
       .select({
         paidFeeIncome: sql<number>`COALESCE(ROUND(SUM(CASE WHEN ${agentWithdrawals.status} = 'paid' THEN ${agentWithdrawals.feeAmount} ELSE 0 END), 2), 0)`,
-        paidNetAmount: sql<number>`COALESCE(ROUND(SUM(CASE WHEN ${agentWithdrawals.status} = 'paid' THEN CASE WHEN ${agentWithdrawals.netAmount} > 0 THEN ${agentWithdrawals.netAmount} ELSE ${agentWithdrawals.amount} - ${agentWithdrawals.feeAmount} END ELSE 0 END), 2), 0)`,
+        paidNetAmount: sql<number>`COALESCE(ROUND(SUM(CASE WHEN ${agentWithdrawals.status} = 'paid' THEN CASE WHEN ${agentWithdrawals.netAmount} > 0 OR ${agentWithdrawals.feeAmount} >= ${agentWithdrawals.amount} OR EXISTS (SELECT 1 FROM wallet_events we WHERE we.event_key = json_array('withdrawal-paid', ${agentWithdrawals.id})) THEN ${agentWithdrawals.netAmount} ELSE MAX(0, ${agentWithdrawals.amount} - ${agentWithdrawals.feeAmount}) END ELSE 0 END), 2), 0)`,
         pendingFeeAmount: sql<number>`COALESCE(ROUND(SUM(CASE WHEN ${agentWithdrawals.status} = 'pending' THEN ${agentWithdrawals.feeAmount} ELSE 0 END), 2), 0)`,
       })
       .from(agentWithdrawals)

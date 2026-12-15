@@ -342,14 +342,15 @@ export async function findActiveProductByIdOrSlug(
   ownerAgentId = 0,
   includePrivate = false
 ): Promise<ProductRow | null> {
-  const isNum = /^\d+$/.test(idOrSlug);
+  const trimmed = idOrSlug.trim();
+  const isNum = /^\d+$/.test(trimmed);
   const ownerCond =
     ownerAgentId > 0 && includePrivate
       ? sql`${products.ownerAgentId} IN (0, ${ownerAgentId})`
       : eq(products.ownerAgentId, 0);
   const cond = isNum
-    ? and(eq(products.id, Number(idOrSlug)), eq(products.isActive, 1), ownerCond)
-    : and(eq(products.slug, idOrSlug), eq(products.isActive, 1), ownerCond);
+    ? and(eq(products.id, Number(trimmed)), eq(products.isActive, 1), ownerCond)
+    : and(eq(products.slug, trimmed.toLowerCase()), eq(products.isActive, 1), ownerCond);
   const rows = await db.select().from(products).where(cond).limit(1);
   return rows[0] ?? null;
 }
@@ -388,13 +389,20 @@ export async function listActiveHelpArticlesRepo(
 }
 
 export async function findActiveCouponByCode(db: AppDatabase, code: string, ownerAgentId = 0) {
+  const upperCode = code.toUpperCase();
+  const [exact] = await db
+    .select()
+    .from(coupons)
+    .where(and(eq(coupons.ownerAgentId, ownerAgentId), eq(coupons.code, upperCode), eq(coupons.isActive, 1)))
+    .limit(1);
+  if (exact) return exact;
   const rows = await db
     .select()
     .from(coupons)
     .where(
       and(
         eq(coupons.ownerAgentId, ownerAgentId),
-        sql`upper(${coupons.code}) = ${code.toUpperCase()}`,
+        sql`upper(${coupons.code}) = ${upperCode}`,
         eq(coupons.isActive, 1)
       )
     )

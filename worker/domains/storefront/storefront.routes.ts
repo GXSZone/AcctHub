@@ -1,3 +1,4 @@
+import { resolveRequestLocale } from '@shared/constants/error-codes';
 import {
   conciergeMatchInputSchema,
   restockSubscribeInputSchema,
@@ -25,21 +26,41 @@ import {
 
 export const storefrontRoutes = new Hono<AppBindings>();
 
+function resolveTenantCacheScope(tenant: { isSubAgent: boolean; agentId: number | null }): string {
+  return tenant.isSubAgent && tenant.agentId ? `t_${tenant.agentId}` : 't_0';
+}
+
 storefrontRoutes.get('/bootstrap', async (c) => {
   const tenant = c.get('tenant');
   if (tenant.isSuspended) {
-    return c.json({ error: '当前代理分站已暂停营业' }, 403);
+    throw Errors.forbidden('当前代理分站已暂停营业');
   }
-  return withEdgeCache(c, 15, () => getStorefrontBootstrap(c.env, tenant));
+  return withEdgeCache(c, 15, () => getStorefrontBootstrap(c.env, tenant), {
+    namespace: 'bootstrap',
+    allowedQueryParams: [],
+    tenantScope: resolveTenantCacheScope(tenant),
+  });
 });
 
 storefrontRoutes.get('/products', async (c) => {
   const tenant = c.get('tenant');
   if (tenant.isSuspended) {
-    return c.json({ error: '当前代理分站已暂停营业' }, 403);
+    throw Errors.forbidden('当前代理分站已暂停营业');
   }
   const query = parseQueryParams(c, storefrontProductsQuerySchema);
-  return withEdgeCache(c, 10, () => listStorefrontProducts(c.env, tenant, query));
+  return withEdgeCache(c, 10, () => listStorefrontProducts(c.env, tenant, query), {
+    namespace: 'catalog',
+    allowedQueryParams: ['category', 'q', 'tag'],
+    tenantScope: resolveTenantCacheScope(tenant),
+    normalizeQueryParam: (key, value) => {
+      if (key === 'category') {
+        const lower = value.trim().toLowerCase();
+        return lower === 'featured' ? '' : lower;
+      }
+      if (key === 'q') return value.trim().replace(/\s+/g, ' ').toLowerCase();
+      return value.trim();
+    },
+  });
 });
 
 const productDetailQuerySchema = z.object({
@@ -47,6 +68,10 @@ const productDetailQuerySchema = z.object({
 });
 
 storefrontRoutes.get('/products/:idOrSlug', async (c) => {
+  const tenant = c.get('tenant');
+  if (tenant.isSuspended) {
+    throw Errors.forbidden('当前代理分站已暂停营业');
+  }
   const { idOrSlug } = parseRouteParams(c, storefrontProductParamSchema);
   const query = parseQueryParams(c, productDetailQuerySchema);
   const headerCode = (c.req.header('X-Product-Access-Code') || '').trim();
@@ -54,19 +79,42 @@ storefrontRoutes.get('/products/:idOrSlug', async (c) => {
     throw Errors.validation('访问口令长度不能超过 64 个字符');
   }
   const accessCode = query.access_code || headerCode;
-  const result = await getStorefrontProductDetail(c.env, c.get('tenant'), idOrSlug, accessCode);
-  return c.json(result);
+  if (!accessCode) {
+    const trimmedIdOrSlug = idOrSlug.trim();
+    const canonicalIdOrSlug = /^\d+$/.test(trimmedIdOrSlug)
+      ? String(Number(trimmedIdOrSlug))
+      : trimmedIdOrSlug.toLowerCase();
+    return withEdgeCache(c, 10, () => getStorefrontProductDetail(c.env, tenant, canonicalIdOrSlug, ''), {
+      namespace: 'catalog',
+      allowedQueryParams: [],
+      tenantScope: resolveTenantCacheScope(tenant),
+      canonicalPath: `/api/storefront/products/${encodeURIComponent(canonicalIdOrSlug)}`,
+    });
+  }
+  const result = await getStorefrontProductDetail(c.env, tenant, idOrSlug, accessCode);
+  return c.json(result, 200, {
+    'Cache-Control': 'private, no-store',
+    Vary: 'Host, X-Product-Access-Code',
+  });
 });
 
 storefrontRoutes.post('/concierge/match', async (c) => {
   const input = await parseJsonBody(c, conciergeMatchInputSchema);
-  const result = await matchConciergeProducts(c.env, c.get('tenant'), input.prompt);
+  const locale = resolveRequestLocale(c.req.raw.headers);
+  const result = await matchConciergeProducts(c.env, c.get('tenant'), input.prompt, locale);
   return c.json(result);
 });
 
 storefrontRoutes.get('/help', async (c) => {
-  const result = await listHelpArticles(c.env, c.get('tenant'));
-  return c.json(result);
+  const tenant = c.get('tenant');
+  if (tenant.isSuspended) {
+    throw Errors.forbidden('当前代理分站已暂停营业');
+  }
+  return withEdgeCache(c, 30, () => listHelpArticles(c.env, tenant), {
+    namespace: 'help',
+    allowedQueryParams: [],
+    tenantScope: resolveTenantCacheScope(tenant),
+  });
 });
 
 storefrontRoutes.post('/coupons/validate', async (c) => {
@@ -83,6 +131,7 @@ storefrontRoutes.post('/checkout/preview', async (c) => {
 
 storefrontRoutes.post('/restock-subscribe', async (c) => {
   const input = await parseJsonBody(c, restockSubscribeInputSchema);
-  const result = await subscribeRestockAlert(c.env, c.get('tenant'), input);
+  const locale = resolveRequestLocale(c.req.raw.headers);
+  const result = await subscribeRestockAlert(c.env, c.get('tenant'), input, locale);
   return c.json(result);
 });

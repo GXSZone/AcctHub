@@ -1,3 +1,4 @@
+import { normalizeBundleItems } from '@shared/domain/commerce-modes';
 import { roundCurrency } from '@shared/domain/money';
 import { canBuyAtAgentPrice } from '@shared/domain/pricing';
 import type { OrderRow } from '../../db/schema/index';
@@ -5,15 +6,29 @@ import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
 import {
   INVENTORY_CREDENTIAL_SCOPE,
+  readDeliveryPayload,
   readStoredCredential,
   sealDeliveryPayload,
 } from '../../infra/credential-storage';
 import { type AppDatabase, createDb } from '../../infra/db';
 import { safeJsonParse } from '../../infra/http';
+import { logger } from '../../infra/logger';
 import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
 import { settleRecursiveOrderProfits } from '../agent/settlement.service';
-import { listAvailableLoopCardsForSpecRepo } from '../commerce/commerce.repo';
-import { findGroupBuySessionPriceByIdRepo } from '../commerce/group-buy.repo';
+import {
+  listAvailableLoopCardsForSpecRepo,
+  readBundleOrderClaimsRepo,
+  rollbackBundleOrderClaimsRepo,
+} from '../commerce/commerce.repo';
+import { fulfillCompletedGroupBuySession } from '../commerce/group-buy.fulfill.service';
+import {
+  findGroupBuyMemberByOrderNoRepo,
+  findGroupBuySessionByIdRepo,
+  findGroupBuySessionPriceByIdRepo,
+  markGroupBuyCompletedCasRepo,
+  markOrderGroupingRepo,
+  refundGroupBuyMemberAtomicallyRepo,
+} from '../commerce/group-buy.repo';
 import { buildLocalOrderDelivery } from '../fulfillment/fulfillment.service';
 import { findClaimedCardsByOrderNoRepo } from '../payment/payment.fulfill.repo';
 import { findProductById } from '../payment/payment.order.repo';
@@ -31,6 +46,40 @@ import { requestImmediateOrderAbort } from './orders.wallet.repo';
 async function recoverBalanceOrder(env: Env, db: AppDatabase, order: OrderRow) {
   const { orderNo, quantity, productId, contactEmail } = order;
   const guard = expiredBalanceOrderGuard(db, orderNo);
+  const gbMember = await findGroupBuyMemberByOrderNoRepo(db, orderNo);
+  if (gbMember) {
+    const gbSession = await findGroupBuySessionByIdRepo(db, gbMember.sessionId);
+    if (gbSession?.status === 'expired_refunded') {
+      await refundGroupBuyMemberAtomicallyRepo(db, {
+        orderNo,
+        userId: gbMember.userId,
+        cashAmount: gbMember.paidAmount,
+        promoAmount: gbMember.promoUsedAmount,
+        memberId: gbMember.id,
+        couponRollback: { kind: 'auto' },
+        guard,
+        note: `拼团 ${gbSession.code} 超时未成团，余额订单恢复自动退款`,
+      });
+    } else if (
+      gbSession &&
+      (gbSession.status === 'completed' || gbSession.currentSize >= gbSession.requiredSize)
+    ) {
+      const completedSession =
+        gbSession.status === 'open'
+          ? await markGroupBuyCompletedCasRepo(db, gbSession.id, new Date().toISOString())
+          : gbSession;
+      if (completedSession) {
+        // 严禁将已认领卡密或进入成团发卡的 processing 订单回退为 grouping，直接以断点恢复模式续跑防双扣卡密
+        await fulfillCompletedGroupBuySession(env, db, completedSession, '', {
+          allowProcessingRecovery: true,
+        });
+      }
+    } else {
+      await markOrderGroupingRepo(db, orderNo, gbMember.sessionId);
+    }
+    return;
+  }
+
   const upstream = await findBlockingUpstreamAttemptRepo(db, orderNo);
   if (upstream) {
     const result = await finalizeProcessingOrderCas(
@@ -52,15 +101,29 @@ async function recoverBalanceOrder(env: Env, db: AppDatabase, order: OrderRow) {
     return;
   }
 
-  const [checkpoint, cards, product] = await Promise.all([
+  const [checkpoint, cards, product, bundleSnap] = await Promise.all([
     readBalanceOrderStock(db, orderNo),
     findClaimedCardsByOrderNoRepo(db, orderNo),
     findProductById(db, productId),
+    readBundleOrderClaimsRepo(db, orderNo),
   ]);
+  const isBundle = normalizeBundleItems(product?.bundleItemsJson).length > 0;
   const channel = order.channel === 'reseller_api' ? 'reseller_api' : 'web';
   const delivery = { orderNo, quantity, productId, contactEmail, channel } as const;
   let lines: string[];
-  if (checkpoint && checkpoint.mode !== 'cards') {
+  if (bundleSnap?.done && bundleSnap.sealedPayload) {
+    const plain = await readDeliveryPayload(env, orderNo, bundleSnap.sealedPayload);
+    if (!plain) {
+      await rollbackBundleOrderClaimsRepo(db, orderNo, guard);
+      await requestImmediateOrderAbort(db, orderNo, undefined, guard);
+      return;
+    }
+    lines = plain.split('\n');
+  } else if (isBundle || bundleSnap) {
+    await rollbackBundleOrderClaimsRepo(db, orderNo, guard);
+    await requestImmediateOrderAbort(db, orderNo, undefined, guard);
+    return;
+  } else if (checkpoint && checkpoint.mode !== 'cards') {
     lines = buildLocalOrderDelivery(delivery, checkpoint.mode, checkpoint.endSeat);
   } else if (cards.length === quantity) {
     lines = await Promise.all(
@@ -85,9 +148,10 @@ async function recoverBalanceOrder(env: Env, db: AppDatabase, order: OrderRow) {
       specId: order.specId || 'default',
     });
     if (loopCards.length > 0) {
+      const startOffset = Math.max(0, Number(checkpoint.endSeat || quantity) - quantity);
       lines = [];
       for (let i = 0; i < quantity; i++) {
-        const lc = loopCards[i % loopCards.length];
+        const lc = loopCards[(startOffset + i) % loopCards.length];
         const cred = await readStoredCredential(env, lc.cardContent, INVENTORY_CREDENTIAL_SCOPE);
         lines.push(lc.publicLabel ? `[${lc.publicLabel}] ${cred}` : cred);
       }
@@ -146,14 +210,20 @@ async function recoverBalanceOrder(env: Env, db: AppDatabase, order: OrderRow) {
 }
 
 /** 补偿超时的余额订单，先核实已有的采购和库存，再推进原订单。 */
-export async function recoverExpiredBalanceOrders(env: Env) {
+export async function recoverExpiredBalanceOrders(env: Env): Promise<number> {
   const db = createDb(env.DB);
   const expired = await listExpiredBalanceOrders(db);
+  let recovered = 0;
   for (const { order } of expired) {
     try {
       await recoverBalanceOrder(env, db, order);
-    } catch {
-      console.warn('余额订单恢复未成功，下一轮将重试', { orderNo: order.orderNo });
+      recovered += 1;
+    } catch (err) {
+      logger.warn('balance_order_recovery_retry', {
+        orderNo: order.orderNo,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
+  return recovered;
 }

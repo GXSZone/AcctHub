@@ -8,12 +8,13 @@ import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { isSiteMailAutoDeliveryReady } from '../../infra/mail';
 import { verifyTurnstileIfConfigured } from '../../infra/security';
+import { getUserBalance } from '../account/wallet.repo';
 import { getAuthUser } from '../auth/auth.service';
 import { isAsyncPaymentProvider } from '../payment/payment.gateway';
 import { mayFulfillPayment } from '../payment/payment.provenance';
 import { findPaymentIntentByNo } from '../payment/payment.repo';
 import { isTenantPaymentPluginEnabled } from '../payment/tenant-payment.service';
-import { sanitizeOrderForUser } from './order-snapshot.repo';
+import { findProductWarrantyByIdRepo, sanitizeOrderForUser } from './order-snapshot.repo';
 import { isOrderOwner, mayReadOrder } from './orders.access';
 import { presentCashierIntent } from './orders.promo';
 import { findIdempotentOrder, isPaymentPluginEnabled } from './orders.repo';
@@ -97,6 +98,10 @@ export async function prepareCheckoutInput(body: CreateOrderInput, user: AuthUse
           body.coupon_code?.toUpperCase() || '',
           Boolean(body.use_promo_balance),
           Object.entries(body.custom_inputs ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          body.group_buy_mode ?? null,
+          (body.group_buy_code ?? '').trim().toUpperCase(),
+          body.selected_card_id ?? null,
+          (body.access_code ?? '').trim(),
         ])
       )
     : null;
@@ -135,9 +140,13 @@ export async function recoverCheckout(
   if (order.status === 'processing') {
     throw Errors.conflict('订单正在创建，请稍候重试同一笔结账');
   }
+  const [productWarranty, liveBalance] = await Promise.all([
+    findProductWarrantyByIdRepo(db, order.productId),
+    user ? getUserBalance(db, user.id) : Promise.resolve(undefined),
+  ]);
   const result = {
-    order: await sanitizeOrderForUser(env, order),
-    balance: user?.balance,
+    order: await sanitizeOrderForUser(env, order, productWarranty),
+    balance: liveBalance,
     idempotent_replay: true,
   };
   if (!order.paymentIntentNo || !['pending_payment', 'paid', 'upstream_pending'].includes(order.status)) {

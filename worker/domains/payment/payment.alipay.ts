@@ -5,6 +5,7 @@ import type { GatewayCreateSessionResult } from './payment.gateway';
 
 export interface AlipayF2FConfig {
   app_id?: string;
+  seller_id?: string;
   private_key?: string;
   alipay_public_key?: string;
   gateway_url?: string;
@@ -77,6 +78,11 @@ export async function verifyAlipayRsa2Callback(
   const pubClean = stripPemHeaders(alipayPublicKeyPem);
   if (!pubClean) {
     return { valid: false, reason: '支付宝公钥未配置' };
+  }
+  if (params.sign_type !== undefined && params.sign_type.trim() !== '') {
+    if (params.sign_type.trim().toUpperCase() !== 'RSA2') {
+      return { valid: false, reason: `不支持的支付宝签名算法：${params.sign_type}` };
+    }
   }
   const sign = (params.sign || '').trim();
   if (!sign) {

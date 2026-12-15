@@ -6,6 +6,7 @@ import {
   loadPaymentPluginConfig,
   type StripePluginConfig,
 } from '../payment/payment.gateway';
+import { parsePaymentMinorUnits } from '../payment/payment.receipt';
 
 type Result = { status: 'succeeded' | 'pending' | 'failed' | 'unknown'; id?: string };
 type StripeRefund = {
@@ -19,9 +20,9 @@ type StripeRefund = {
 };
 
 const stripeBase = 'https://api.stripe.com/v1';
-const sessionIdPattern = /^cs_(?:test|live)_[A-Za-z0-9]+$/;
-const paymentIdPattern = /^pi_[A-Za-z0-9]+$/;
-const refundIdPattern = /^re_[A-Za-z0-9]+$/;
+const sessionIdPattern = /^cs_(?:test|live)_[A-Za-z0-9_-]{1,120}$/;
+const paymentIdPattern = /^pi_[A-Za-z0-9_-]{1,120}$/;
+const refundIdPattern = /^re_[A-Za-z0-9_-]{1,120}$/;
 
 async function stripeRequest<T>(key: string, path: string, init?: RequestInit): Promise<T | null> {
   try {
@@ -40,11 +41,16 @@ async function stripeRequest<T>(key: string, path: string, init?: RequestInit): 
   }
 }
 
-export async function stripeRefundKey(env: Env, event: OrderRefund) {
-  // Stripe 结账只接受项目配置支持的两位小数币种。
-  if (!sessionIdPattern.test(event.originalPayment) || !['USD', 'CNY', 'HKD'].includes(event.currency))
+export async function stripeRefundKey(env: Env, event: OrderRefund, ownerAgentId = 0) {
+  // Stripe 结账只接受项目配置支持的两位小数币种，并严格按收款归属租户隔离密钥。
+  if (
+    !sessionIdPattern.test(event.originalPayment) ||
+    !['USD', 'CNY', 'HKD'].includes(event.currency) ||
+    parsePaymentMinorUnits(event.amount, 2) === null
+  ) {
     return null;
-  const plugin = await loadPaymentPluginConfig<StripePluginConfig>(env, 'stripe');
+  }
+  const plugin = await loadPaymentPluginConfig<StripePluginConfig>(env, 'stripe', ownerAgentId);
   const key = plugin.config.secret_key?.trim();
   if (
     !key ||
@@ -56,6 +62,8 @@ export async function stripeRefundKey(env: Env, event: OrderRefund) {
 }
 
 async function retrieveOriginalPayment(key: string, event: OrderRefund) {
+  const expectedMinor = parsePaymentMinorUnits(event.amount, 2);
+  if (expectedMinor === null) return null;
   const session = await stripeRequest<{
     id?: string;
     object?: string;
@@ -76,7 +84,7 @@ async function retrieveOriginalPayment(key: string, event: OrderRefund) {
     session.payment_status !== 'paid' ||
     session.client_reference_id !== event.paymentIntentNo ||
     session.metadata?.intent_no !== event.paymentIntentNo ||
-    session.amount_total !== Math.round(event.amount * 100) ||
+    session.amount_total !== expectedMinor ||
     session.currency?.toUpperCase() !== event.currency ||
     !session.payment_intent ||
     !paymentIdPattern.test(session.payment_intent)
@@ -86,12 +94,14 @@ async function retrieveOriginalPayment(key: string, event: OrderRefund) {
 }
 
 function normalizeRefund(event: OrderRefund, paymentId: string, row?: StripeRefund | null): Result {
+  const expectedMinor = parsePaymentMinorUnits(event.amount, 2);
   if (
+    expectedMinor === null ||
     !row?.id ||
     !refundIdPattern.test(row.id) ||
     row.object !== 'refund' ||
     row.payment_intent !== paymentId ||
-    row.amount !== Math.round(event.amount * 100) ||
+    row.amount !== expectedMinor ||
     row.currency?.toUpperCase() !== event.currency
   )
     return { status: 'unknown' };
@@ -111,11 +121,13 @@ function normalizeRefund(event: OrderRefund, paymentId: string, row?: StripeRefu
 }
 
 export async function createStripeRefund(key: string, event: OrderRefund): Promise<Result> {
+  const expectedMinor = parsePaymentMinorUnits(event.amount, 2);
+  if (expectedMinor === null) return { status: 'unknown' };
   const paymentId = await retrieveOriginalPayment(key, event);
   if (!paymentId) return { status: 'unknown' };
   const body = new URLSearchParams({
     payment_intent: paymentId,
-    amount: String(Math.round(event.amount * 100)),
+    amount: String(expectedMinor),
     'metadata[accthub_refund_id]': event.operationId,
   });
   const response = await stripeRequest<StripeRefund>(key, '/refunds', {

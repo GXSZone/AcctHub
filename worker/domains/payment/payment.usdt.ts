@@ -40,16 +40,19 @@ async function resolveEffectiveUsdtRate(env: Env, cfg: UsdtPluginConfig): Promis
   return Math.max(1, Number.isFinite(manualRate) && manualRate > 0 ? manualRate : 7.25);
 }
 
-/** 分配 20 分钟窗口内全链独享的 4 位小数防撞单 USDT 应付金额（0.0001 ~ 0.0999） */
+/** 分配 20 分钟窗口内全链独享的 4 位小数防撞单 USDT 应付金额（0.0001 ~ 0.0999，并发冲突重试时启用 CSPRNG 散列起点） */
 export async function allocateUniqueUsdtAmount(
   env: Env,
   amountCny: number,
   cfg: UsdtPluginConfig,
-  provider: UsdtChainProvider = 'usdt_trc20'
+  provider: UsdtChainProvider = 'usdt_trc20',
+  options?: { randomizeOffset?: boolean }
 ): Promise<{ payAmount: number; walletAddress: string; sandboxSimulated: boolean; rateUsed: number }> {
   const walletAddress = (cfg.wallet_address || '').trim();
   const baseRate = await resolveEffectiveUsdtRate(env, cfg);
-  const markup = Math.max(0, Number(cfg.rate_markup || 0.02));
+  const parsedMarkup =
+    cfg.rate_markup === undefined || cfg.rate_markup === '' ? 0.02 : Number(cfg.rate_markup);
+  const markup = Number.isFinite(parsedMarkup) ? Math.max(0, parsedMarkup) : 0.02;
   const effectiveRate = baseRate * (1 - Math.min(0.2, markup));
   const baseUnits = Math.max(10, Math.round((amountCny / effectiveRate) * 100)) * 100;
   if (!Number.isSafeInteger(baseUnits + 999)) throw Errors.validation('无效的 USDT 应付金额');
@@ -59,8 +62,16 @@ export async function allocateUniqueUsdtAmount(
   const activeRows = await listOccupiedUsdtPayAmountsRepo(db, provider);
   const occupied = new Set(activeRows.map((r) => parsePaymentMinorUnits(r.payAmount, 4)));
 
+  let startIndex = 0;
+  if (options?.randomizeOffset) {
+    const rand = new Uint32Array(1);
+    crypto.getRandomValues(rand);
+    startIndex = (rand[0] ?? 0) % 999;
+  }
+
   let chosen: number | null = null;
-  for (let offset = 1; offset <= 999; offset++) {
+  for (let step = 0; step < 999; step++) {
+    const offset = ((startIndex + step) % 999) + 1;
     const candidate = baseUnits + offset;
     if (!occupied.has(candidate)) {
       chosen = candidate / 10_000;
@@ -199,7 +210,8 @@ export async function fetchRecentUsdtChainTransfers(
       continue;
     const confirmations = Number(tx.confirmations);
     if (!Number.isSafeInteger(confirmations) || confirmations < 3) continue;
-    const tsMs = Number(tx.timeStamp || 0) * 1000;
+    if (typeof tx.timeStamp !== 'string' || !/^\d{9,12}$/.test(tx.timeStamp.trim())) continue;
+    const tsMs = Number(tx.timeStamp.trim()) * 1000;
     if (!Number.isSafeInteger(tsMs) || tsMs < minTimestampMs) continue;
     const amountAtomic = parseAtomicTransferValue(tx.value);
     if (amountAtomic === null) continue;

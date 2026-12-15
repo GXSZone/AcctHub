@@ -16,12 +16,21 @@ export type PaymentReceipt =
       sandbox?: boolean;
     };
 
-/** 金额必须能精确表示成指定最小单位，拒绝非十进制、超精度和整数溢出。 */
+/** 金额必须能精确表示成指定最小单位：允许网关末尾多余零（如 19.9000），严格拒绝任何非零超精度小数、科学计数法与溢出。 */
 export function parsePaymentMinorUnits(value: unknown, decimals: number): number | null {
+  if (typeof value === 'number' && !Number.isFinite(value)) return null;
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const match = /^([0-9]+)(?:\.([0-9]+))?$/.exec(String(value));
-  if (!match || (match[2]?.length ?? 0) > decimals) return null;
-  const amount = Number(`${match[1]}${(match[2] ?? '').padEnd(decimals, '0')}`);
+  const raw = typeof value === 'string' ? value.trim() : String(value);
+  const match = /^([0-9]+)(?:\.([0-9]+))?$/.exec(raw);
+  if (!match) return null;
+  const whole = match[1] ?? '0';
+  const frac = match[2] ?? '';
+  if (frac.length > decimals) {
+    const extraDigits = frac.slice(decimals);
+    if (!/^0+$/.test(extraDigits)) return null;
+  }
+  const keptFrac = frac.slice(0, decimals).padEnd(decimals, '0');
+  const amount = Number(`${whole}${keptFrac}`);
   return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
 }
 

@@ -1,5 +1,5 @@
 import type { AsyncPaymentProvider, PaymentBizType } from '@shared/constants/enums';
-import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import {
   type PaymentIntentDbRow,
   paymentIntents,
@@ -211,11 +211,14 @@ export function isPaymentUniqueConflict(error: unknown, indexName: string, colum
 const leaseDeadline = () => sql`datetime('now', '+2 minutes')`;
 
 function recoverableFulfillment() {
-  return or(
-    inArray(paymentIntents.fulfillStatus, ['pending', 'failed']),
-    and(
-      eq(paymentIntents.fulfillStatus, 'processing'),
-      sql`(${paymentIntents.fulfillLeaseUntil} IS NULL OR ${paymentIntents.fulfillLeaseUntil} <= datetime('now'))`
+  return and(
+    ne(paymentIntents.fulfillStatus, 'done'),
+    or(
+      inArray(paymentIntents.fulfillStatus, ['pending', 'failed']),
+      and(
+        eq(paymentIntents.fulfillStatus, 'processing'),
+        sql`(${paymentIntents.fulfillLeaseUntil} IS NULL OR ${paymentIntents.fulfillLeaseUntil} <= datetime('now'))`
+      )
     )
   );
 }

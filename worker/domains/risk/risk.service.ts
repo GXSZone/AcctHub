@@ -1,6 +1,7 @@
 import type { RiskControlConfig, RiskEmergencyMode } from '@shared/contracts/risk.contract';
+import { isTrackableClientIp } from '@shared/domain/email-identity';
 import type { Env } from '../../env';
-import type { AuditActorContext } from '../../infra/audit';
+import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
 import { type AppDatabase, createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { sendSiteEmail } from '../../infra/mail';
@@ -13,6 +14,7 @@ import {
   countDeliveredCardsInWindowRepo,
   countPendingOrdersInWindowRepo,
   countRiskReviewOrdersRepo,
+  findIpBlacklistByIdRepo,
   findSiteBrandNameRepo,
   hasRecentRiskEventRepo,
   insertRiskEventRepo,
@@ -21,6 +23,8 @@ import {
   listRiskEventsRepo,
   listSuperAdminEmailsRepo,
   loadRiskControlConfigRepo,
+  matchesIpPattern,
+  parseAndNormalizeIpBlacklistPattern,
   removeIpBlacklistRepo,
   saveRiskControlConfigRepo,
   setRiskEmergencyModeRepo,
@@ -289,6 +293,77 @@ export async function evaluatePreFulfillmentRisk(
   return { action: 'allow' };
 }
 
+/**
+ * B2B 批采 OpenAPI 扣款前紧急熔断与防击穿硬闸：
+ * 补齐此前 /api/v1/reseller/order 绕过全站紧急维护、暂停发卡、成本底线、全局出卡速率与上游日采购上限的风控盲区。
+ */
+export async function evaluateB2bResellerRiskGate(
+  env: Env,
+  db: AppDatabase,
+  ctx: {
+    agentSlug: string;
+    contactEmail: string;
+    totalAmount: number;
+    quantity: number;
+    unitCost: number | null;
+    usesUpstream: boolean;
+  }
+): Promise<{ ok: true } | { ok: false; status: 403 | 429 | 503; error: string }> {
+  const cfg = await loadRiskControlConfigRepo(db);
+  if (cfg.emergency_mode === 'maintenance') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'MAINTENANCE_MODE: 站点正在紧急安全维护中，暂时停止接收新批采订单',
+    };
+  }
+  if (cfg.emergency_mode === 'hold_delivery') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'EMERGENCY_HOLD: 平台当前处于紧急暂停自动发卡模式，暂不执行 API 自动出卡',
+    };
+  }
+  if (cfg.min_cost_guard_enabled) {
+    if (!Number.isFinite(ctx.totalAmount) || ctx.totalAmount <= 0) {
+      return { ok: false, status: 403, error: 'RISK_BLOCKED: 批采订单金额异常，已触发防 0 元购熔断拦截' };
+    }
+    if (ctx.unitCost !== null && ctx.unitCost > 0) {
+      const totalCost = Number((ctx.unitCost * ctx.quantity).toFixed(2));
+      if (ctx.totalAmount + 0.01 < totalCost * 0.6) {
+        const reason = `B2B 批采实付 ¥${ctx.totalAmount.toFixed(2)} 严重击穿成本 ¥${totalCost.toFixed(2)}（@${ctx.agentSlug}）`;
+        await dispatchEmergencyTripleAlert(env, db, {
+          eventType: 'b2b_price_bug_below_cost',
+          contactEmail: ctx.contactEmail,
+          summary: reason,
+          detail: { agentSlug: ctx.agentSlug, totalAmount: ctx.totalAmount, totalCost, qty: ctx.quantity },
+        });
+        return { ok: false, status: 403, error: 'RISK_BLOCKED: 订单价格异常击穿风控成本保护线，已拦截' };
+      }
+    }
+  }
+  if (cfg.max_cards_5m > 0 || cfg.max_cards_1h > 0) {
+    const [cards5m, cards1h] = await Promise.all([
+      cfg.max_cards_5m > 0 ? countDeliveredCardsInWindowRepo(db, 5) : Promise.resolve(0),
+      cfg.max_cards_1h > 0 ? countDeliveredCardsInWindowRepo(db, 60) : Promise.resolve(0),
+    ]);
+    if (
+      (cfg.max_cards_5m > 0 && cards5m + ctx.quantity > cfg.max_cards_5m) ||
+      (cfg.max_cards_1h > 0 && cards1h + ctx.quantity > cfg.max_cards_1h)
+    ) {
+      return { ok: false, status: 429, error: 'RATE_CIRCUIT_OPEN: 全站出卡速率触及安全熔断阀，请稍后重试' };
+    }
+  }
+  if (ctx.usesUpstream && cfg.max_upstream_daily_spend > 0) {
+    const spentToday = await sumUpstreamSpendTodayRepo(db);
+    const estCost = Number(((ctx.unitCost || 0) * ctx.quantity).toFixed(2));
+    if (spentToday + estCost > cfg.max_upstream_daily_spend) {
+      return { ok: false, status: 503, error: 'UPSTREAM_CAP_REACHED: 今日上游自动采购额度已达安全上限' };
+    }
+  }
+  return { ok: true };
+}
+
 /** 7×24 自动财务守恒哨兵（接入 5 分钟 Cron：发现任一资金守恒校验异常即连发 3 封紧急告警邮件） */
 export async function runScheduledFinanceSentinel(
   env: Env
@@ -351,10 +426,22 @@ export async function getAdminRiskOverview(env: Env) {
   };
 }
 
-export async function updateAdminRiskConfig(env: Env, _actor: AuditActorContext, cfg: RiskControlConfig) {
+export async function updateAdminRiskConfig(env: Env, actor: AuditActorContext, cfg: RiskControlConfig) {
+  if (cfg.max_cards_5m > 0 && cfg.max_cards_1h > 0 && cfg.max_cards_1h < cfg.max_cards_5m) {
+    throw Errors.validation('近 1 小时出卡上限不能小于近 5 分钟出卡上限');
+  }
   const db = createDb(env.DB);
+  const beforeCfg = await loadRiskControlConfigRepo(db);
   await saveRiskControlConfigRepo(db, cfg);
-  bumpEdgeCacheVersion();
+  await recordAdminAudit(db, actor, {
+    action: 'risk.config_update',
+    targetType: 'risk_config',
+    targetId: 'global',
+    summary: '更新全站 5 维反盗刷风控阈值与告警策略',
+    before: beforeCfg,
+    after: cfg,
+  });
+  bumpEdgeCacheVersion({ scope: 'bootstrap' });
   return { ok: true, config: cfg };
 }
 
@@ -365,8 +452,17 @@ export async function switchAdminEmergencyMode(
   reason: string
 ) {
   const db = createDb(env.DB);
+  const beforeCfg = await loadRiskControlConfigRepo(db);
   await setRiskEmergencyModeRepo(db, mode);
-  bumpEdgeCacheVersion();
+  await recordAdminAudit(db, actor, {
+    action: 'risk.emergency_switch',
+    targetType: 'risk_config',
+    targetId: 'emergency_mode',
+    summary: `切换全站紧急止损模式：${beforeCfg.emergency_mode} -> ${mode}${reason ? `（${reason}）` : ''}`,
+    before: { emergency_mode: beforeCfg.emergency_mode },
+    after: { emergency_mode: mode, reason },
+  });
+  bumpEdgeCacheVersion({ scope: 'bootstrap' });
   if (mode !== 'normal') {
     await dispatchEmergencyTripleAlert(env, db, {
       eventType: `manual_emergency_${mode}`,
@@ -383,11 +479,26 @@ export async function addAdminIpBlacklist(
   actor: AuditActorContext,
   input: { ip_pattern: string; reason: string }
 ) {
+  const parsed = parseAndNormalizeIpBlacklistPattern(input.ip_pattern);
+  if (!parsed.ok) {
+    throw Errors.validation(parsed.error);
+  }
+  if (actor.ip && isTrackableClientIp(actor.ip) && matchesIpPattern(actor.ip, parsed.normalized)) {
+    throw Errors.validation('不能将当前管理员自身的访问 IP 或所在网段列入黑名单，防止后台自锁死');
+  }
   const db = createDb(env.DB);
   const row = await addIpBlacklistRepo(db, {
-    ipPattern: input.ip_pattern,
+    ipPattern: parsed.normalized,
     reason: input.reason,
     createdBy: actor.actorEmail,
+  });
+  await recordAdminAudit(db, actor, {
+    action: 'risk.ip_blacklist_add',
+    targetType: 'ip_blacklist',
+    targetId: row.id,
+    summary: `添加 IP/CIDR 黑名单：${row.ipPattern}${row.reason ? `（${row.reason}）` : ''}`,
+    before: {},
+    after: { id: row.id, ip_pattern: row.ipPattern, reason: row.reason },
   });
   return {
     ok: true,
@@ -401,9 +512,18 @@ export async function addAdminIpBlacklist(
   };
 }
 
-export async function deleteAdminIpBlacklist(env: Env, _actor: AuditActorContext, id: number) {
+export async function deleteAdminIpBlacklist(env: Env, actor: AuditActorContext, id: number) {
   const db = createDb(env.DB);
+  const existing = await findIpBlacklistByIdRepo(db, id);
   await removeIpBlacklistRepo(db, id);
+  await recordAdminAudit(db, actor, {
+    action: 'risk.ip_blacklist_delete',
+    targetType: 'ip_blacklist',
+    targetId: id,
+    summary: `移除 IP/CIDR 黑名单：${existing?.ipPattern ?? `#${id}`}`,
+    before: existing ? { id: existing.id, ip_pattern: existing.ipPattern, reason: existing.reason } : {},
+    after: {},
+  });
   return { ok: true };
 }
 

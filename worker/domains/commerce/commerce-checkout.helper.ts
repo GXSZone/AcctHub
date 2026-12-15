@@ -9,14 +9,10 @@ import { getUserBalance } from '../account/wallet.repo';
 import { checkSpecAvailability, type SpecAvailabilityResult } from '../fulfillment/fulfillment.service';
 import { fulfillBundleCardsAtomically, resolveBundleStockAndTitles } from './bundle.service';
 import { fulfillSelectedCardAtomically, validateSelectedCardForCheckout } from './card-selection.service';
-import {
-  claimFlashSaleQuotaAtomicRepo,
-  type GroupBuyCouponRollback,
-  rollbackFlashSaleQuotaAtomicRepo,
-} from './group-buy.repo';
+import type { GroupBuyCouponRollback } from './group-buy.repo';
 import { commitPaidGroupBuyOrder, validateGroupBuyCheckout } from './group-buy.service';
 
-export { fulfillSelectedCardAtomically, rollbackFlashSaleQuotaAtomicRepo };
+export { fulfillSelectedCardAtomically };
 
 export interface CheckoutCommerceContext {
   bundleItems: BundleItemRule[];
@@ -24,6 +20,7 @@ export interface CheckoutCommerceContext {
   flashSalePrice: number | null;
   groupBuyMode?: 'start' | 'join';
   groupBuyCode?: string;
+  groupBuyTargetSessionId?: number | null;
   groupBuyUnitPrice: number | null;
   selectedCardId: number | null;
   cardSelectFee: number;
@@ -38,6 +35,8 @@ export async function resolveCheckoutCommerceContext(
     specId: string;
     qty: number;
     user: AuthUser | null;
+    email?: string;
+    buyerIp?: string;
     settlementMode?: 'platform_collect' | 'tenant_direct_collect';
     groupBuyMode?: 'start' | 'join';
     groupBuyCode?: string;
@@ -70,6 +69,7 @@ export async function resolveCheckoutCommerceContext(
       flashSalePrice: null,
       groupBuyMode: params.groupBuyMode,
       groupBuyCode: params.groupBuyCode,
+      groupBuyTargetSessionId: gb.targetSession?.id ?? null,
       groupBuyUnitPrice: gb.groupPrice,
       selectedCardId: null,
       cardSelectFee: 0,
@@ -81,6 +81,9 @@ export async function resolveCheckoutCommerceContext(
     specId: params.specId,
     qty: params.qty,
     selectedCardId: params.selectedCardId,
+    userId: params.user?.id ?? null,
+    email: params.email ?? params.user?.email,
+    buyerIp: params.buyerIp,
   });
 
   if (flash.status === 'active' && flash.limit > 0 && (flash.remaining ?? 0) < params.qty) {
@@ -110,13 +113,15 @@ export async function checkOrderAvailabilityWithBundle(
   }
 ): Promise<SpecAvailabilityResult> {
   if (params.bundleItems.length > 0) {
-    const info = await resolveBundleStockAndTitles(db, params.bundleItems);
+    const info = await resolveBundleStockAndTitles(db, params.bundleItems, params.product.ownerAgentId);
+    const bundleUnitCost = info.unitCost > 0 ? info.unitCost : undefined;
     if (info.maxSets < params.qty) {
       return {
         localCardAvail: info.maxSets,
         hasHealthyUpstream: false,
         forceUpstreamOnly: false,
         available: false,
+        bundleUnitCost,
         errorMessage: `组合套餐当前仅剩 ${info.maxSets} 套可用库存，请调低数量或稍后再试`,
       };
     }
@@ -125,6 +130,7 @@ export async function checkOrderAvailabilityWithBundle(
       hasHealthyUpstream: false,
       forceUpstreamOnly: false,
       available: true,
+      bundleUnitCost,
     };
   }
   return checkSpecAvailability(env, {
@@ -148,8 +154,12 @@ export async function executeBundleFulfillment(
   params: {
     orderNo: string;
     productId: number;
+    bundleOwnerAgentId?: number;
     bundleItems: BundleItemRule[];
     qty: number;
+    contactEmail?: string;
+    originUrl?: string;
+    allowUpstreamFallback?: boolean;
     guard?: SQL;
     renewLease?: () => Promise<void>;
     alreadyClaimed?: boolean;
@@ -159,8 +169,12 @@ export async function executeBundleFulfillment(
   const res = await fulfillBundleCardsAtomically(env, db, {
     orderNo: params.orderNo,
     bundleProductId: params.productId,
+    bundleOwnerAgentId: params.bundleOwnerAgentId,
     bundleItems: params.bundleItems,
     quantity: params.qty,
+    contactEmail: params.contactEmail,
+    originUrl: params.originUrl,
+    allowUpstreamFallback: params.allowUpstreamFallback,
     guard: params.guard,
     renewLease: params.renewLease,
     alreadyClaimed: params.alreadyClaimed,
@@ -191,17 +205,6 @@ export async function executeBundleFulfillment(
     upstreamStatus: 'none' as const,
     upstreamError: '',
   };
-}
-
-/** 秒杀限量原子占位（成交后调用） */
-export async function recordFlashSalePurchaseIfNeeded(
-  db: AppDatabase,
-  productId: number,
-  qty: number,
-  isFlashSale: boolean
-): Promise<boolean> {
-  if (!isFlashSale) return true;
-  return claimFlashSaleQuotaAtomicRepo(db, productId, qty);
 }
 
 /** 即时支付拼团单收尾：入团/成团发卡并组装标准订单响应 */

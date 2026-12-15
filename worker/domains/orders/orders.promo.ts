@@ -167,6 +167,9 @@ export async function createPendingAsyncGatewayOrder(
       upstreamOnly: boolean;
       mainUnitPrice: number;
       isFlashSale?: boolean;
+      flashSaleStartAt?: string;
+      flashSaleEndAt?: string;
+      couponId?: number;
       groupBuyMode?: 'start' | 'join';
       groupBuyCode?: string;
       selectedCardId?: number;

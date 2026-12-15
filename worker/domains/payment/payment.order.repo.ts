@@ -1,7 +1,8 @@
-import { and, asc, eq, exists, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, lte, ne, notExists, sql } from 'drizzle-orm';
 import {
   agents,
   type OrderRow,
+  orderRefunds,
   orders,
   type ProductRow,
   paymentIntents,
@@ -12,6 +13,7 @@ import {
 import type { AppDatabase } from '../../infra/db';
 import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
 import { commitWalletEvent, promoPosting, walletEventKey } from '../account/wallet-event.repo';
+import { clearBalanceOrderStock } from '../orders/orders.balance-recovery.repo';
 import { countUpstreamSaleAfterDelivery } from '../orders/orders.repo';
 import { type PaymentFulfillLease, paymentFulfillLeaseGuard } from './payment.repo';
 import { getOutstandingPromoForOrder } from './payment-posting.repo';
@@ -89,6 +91,7 @@ export async function lockPendingOrderPaidAtomic(
   const completedStatuses = [
     'delivered',
     'paid',
+    'grouping',
     'refunded',
     'risk_review',
     'upstream_pending',
@@ -156,8 +159,11 @@ export async function updateOrderFulfillmentResult(
     data.status === 'delivered' && data.fulfillmentSource === 'upstream'
       ? [countUpstreamSaleAfterDelivery(db, orderNo)]
       : [];
+  const clear = data.status !== 'processing' ? [clearBalanceOrderStock(db, orderNo)] : [];
   const updated =
-    sales.length || rewards.length ? (await db.batch([finalize, ...sales, ...rewards]))[0] : await finalize;
+    sales.length || rewards.length || clear.length
+      ? (await db.batch([finalize, ...sales, ...rewards, ...clear]))[0]
+      : await finalize;
   return updated.length === 1;
 }
 
@@ -272,12 +278,18 @@ export async function upsertTenantPaymentPluginRepo(
     });
 }
 
-/** CAS 锁定 awaiting_agent_funding -> processing，防止站长并发补扣底价 */
+/** CAS 锁定 awaiting_agent_funding -> processing，防止站长并发补扣底价或与在途退款冲突 */
 export async function lockAwaitingAgentFundingCasRepo(db: AppDatabase, orderNo: string): Promise<boolean> {
+  const activeRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
   const locked = await db
     .update(orders)
     .set({ status: 'processing' })
-    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'awaiting_agent_funding')))
+    .where(
+      and(eq(orders.orderNo, orderNo), eq(orders.status, 'awaiting_agent_funding'), notExists(activeRefund))
+    )
     .returning({ id: orders.id });
   return locked.length === 1;
 }
@@ -328,8 +340,11 @@ export async function markTenantOrderFulfillResultRepo(
     data.status === 'delivered' && data.fulfillmentSource === 'upstream'
       ? [countUpstreamSaleAfterDelivery(db, orderNo)]
       : [];
+  const clear = data.status !== 'processing' ? [clearBalanceOrderStock(db, orderNo)] : [];
   const rows =
-    sales.length || rewards.length ? (await db.batch([finalize, ...sales, ...rewards]))[0] : await finalize;
+    sales.length || rewards.length || clear.length
+      ? (await db.batch([finalize, ...sales, ...rewards, ...clear]))[0]
+      : await finalize;
   return rows.length === 1;
 }
 

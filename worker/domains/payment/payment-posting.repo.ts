@@ -1,5 +1,5 @@
 import { roundCurrency } from '@shared/domain/money';
-import { and, eq, exists, inArray, type SQL, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, not, type SQL, sql } from 'drizzle-orm';
 import {
   orders,
   paymentIntents,
@@ -267,4 +267,32 @@ export async function refundDirectCollectFloorAtomicRepo(
       })
   );
   return event.amount !== null;
+}
+
+/**
+ * 仅当订单处于 processing 锁定态且同时存在直收底价扣款与退还事件（已借已还净额为 0）时，
+ * 原子清除旧事件对，使站长补款重试或管理员补货后二次放行可重新实扣底价，杜绝旧事件命中导致零扣款免单。
+ */
+export async function clearRefundedDirectCollectFloorEventsRepo(
+  db: AppDatabase,
+  orderNo: string
+): Promise<void> {
+  const debitKey = walletEventKey('direct-collect-floor', orderNo);
+  const refundKey = walletEventKey('direct-collect-floor-refund', orderNo);
+  const isProcessing = exists(
+    db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing')))
+  );
+  const hasRefund = exists(
+    db.select({ key: walletEvents.eventKey }).from(walletEvents).where(eq(walletEvents.eventKey, refundKey))
+  );
+  const hasDebit = exists(
+    db.select({ key: walletEvents.eventKey }).from(walletEvents).where(eq(walletEvents.eventKey, debitKey))
+  );
+  await db.batch([
+    db.delete(walletEvents).where(and(eq(walletEvents.eventKey, debitKey), isProcessing, hasRefund)),
+    db.delete(walletEvents).where(and(eq(walletEvents.eventKey, refundKey), isProcessing, not(hasDebit))),
+  ]);
 }

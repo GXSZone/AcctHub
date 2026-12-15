@@ -1,15 +1,11 @@
+import { escapeCsvCell } from '@shared/domain/csv';
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
 import { queryAdminCashflowsRepo, queryFinanceExtraMetricsRepo } from './finance.cashflows.repo';
 import { queryFinanceCsvOrdersRepo, queryFinanceReconciliationRepo } from './finance.repo';
 
-/** CSV 单元格安全转义：防 Excel 公式注入（对 = + - @ 等前缀自动补单引号） */
-export function escapeCsvCell(raw: unknown): string {
-  const str = String(raw ?? '');
-  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
+export { escapeCsvCell };
 
 function normalizeReconciliationRange(rawDays?: string) {
   const daysRaw = Number(rawDays || 30);

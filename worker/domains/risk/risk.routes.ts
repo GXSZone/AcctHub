@@ -25,7 +25,7 @@ function readActor(c: Context<AppBindings>) {
     actorUserId: adminUser?.id ?? 0,
     actorEmail: adminUser?.email ?? 'admin',
     actorRole: adminUser?.role ?? 'admin',
-    ip: getClientIp(c.req.raw),
+    ip: getClientIp(c.req.raw, c.env),
     userAgent: c.req.header('User-Agent') || '',
     requestId: c.get('requestId'),
   };

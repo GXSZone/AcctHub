@@ -1,5 +1,5 @@
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
-import { and, desc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import {
   agents,
   agentWithdrawals,
@@ -7,6 +7,7 @@ import {
   paymentIntents,
   productCards,
   promoTransactions,
+  rechargeCdks,
   users,
   walletTransactions,
 } from '../../db/schema/index';
@@ -19,7 +20,7 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
   // 仅统计主站商品资金流水（分站自营私有商品强制分站自有收款直收，绝不计入主站资金账本）
   const platformOrderFilter = eq(orders.productOwnerAgentId, 0);
   const dateFilter = sinceDate
-    ? and(platformOrderFilter, sql`substr(${orders.createdAt}, 1, 10) >= ${sinceDate}`)
+    ? and(platformOrderFilter, gte(orders.createdAt, sinceDate))
     : platformOrderFilter;
   const dayExpr = sql<string>`substr(${orders.createdAt}, 1, 10)`;
   const tenantSlugExpr = sql<string>`COALESCE(${orders.tenantSlug}, 'main')`;
@@ -97,6 +98,8 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
     soldCardNoOrderRows,
     stuckProcessingOrderRows,
     orphanWalletPayRows,
+    orphanWithdrawalRows,
+    orphanCdkRows,
   ] = await Promise.all([
     dateFilter ? summaryQ.where(dateFilter) : summaryQ,
     (dateFilter ? dailyQ.where(dateFilter) : dailyQ).groupBy(dayExpr).orderBy(desc(dayExpr)).limit(90),
@@ -254,6 +257,48 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
           sql`${orders.id} IS NULL`
         )
       ),
+    // 资金守恒巡检 6C：代理提现子账本与钱包扣款/驳回退回流水及内部金额守恒对账
+    db
+      .select({ c: sql<number>`count(*)` })
+      .from(agentWithdrawals)
+      .where(
+        or(
+          sql`${agentWithdrawals.amount} <= 0 OR ${agentWithdrawals.feeAmount} < -0.001 OR ${agentWithdrawals.netAmount} < -0.001 OR ${agentWithdrawals.netAmount} + ${agentWithdrawals.feeAmount} > ${agentWithdrawals.amount} + 0.01`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM wallet_transactions wt
+            WHERE wt.user_id = ${agentWithdrawals.userId}
+              AND wt.type = 'withdraw'
+              AND wt.ref_no = 'WD-' || ${agentWithdrawals.id}
+              AND ABS(wt.amount + ${agentWithdrawals.amount}) <= 0.01
+          )`,
+          and(
+            eq(agentWithdrawals.status, 'rejected'),
+            sql`NOT EXISTS (
+              SELECT 1 FROM wallet_transactions wt
+              WHERE wt.user_id = ${agentWithdrawals.userId}
+                AND wt.type = 'withdraw_refund'
+                AND wt.ref_no = 'WD-' || ${agentWithdrawals.id}
+                AND ABS(wt.amount - ${agentWithdrawals.amount}) <= 0.01
+            )`
+          )
+        )
+      ),
+    // 资金守恒巡检 6D：已核销充值卡密 CDK 与钱包 cdk 入账流水交叉守恒对账
+    db
+      .select({ c: sql<number>`count(*)` })
+      .from(rechargeCdks)
+      .where(
+        and(
+          eq(rechargeCdks.status, 'used'),
+          sql`NOT EXISTS (
+            SELECT 1 FROM wallet_transactions wt
+            WHERE wt.user_id = ${rechargeCdks.usedByUserId}
+              AND wt.type = 'cdk'
+              AND wt.ref_no = ${rechargeCdks.code}
+              AND ABS(wt.amount - ${rechargeCdks.amount}) <= 0.01
+          )`
+        )
+      ),
   ]);
 
   const promoBalanceSum = Number(promoUserSumRows[0]?.totalPromoBalance || 0);
@@ -265,7 +310,9 @@ export async function queryFinanceReconciliationRepo(db: AppDatabase, sinceDate:
   const walletBalanceSum = Number(walletUserSumRows[0]?.totalWalletBalance || 0);
   const walletTxSum = Number(walletTxSumRows[0]?.totalWalletTx || 0);
   const walletDriftAmount = Number(Math.abs(walletBalanceSum - walletTxSum).toFixed(2));
-  const walletConservationIssues = walletDriftAmount > 0.01 ? 1 : 0;
+  const orphanWithdrawals = Number(orphanWithdrawalRows[0]?.c || 0);
+  const orphanCdks = Number(orphanCdkRows[0]?.c || 0);
+  const walletConservationIssues = (walletDriftAmount > 0.01 ? 1 : 0) + orphanWithdrawals + orphanCdks;
 
   const orphanIntents =
     Number(orphanOrderIntentRows[0]?.c || 0) +
@@ -326,7 +373,7 @@ export async function queryFinanceCsvOrdersRepo(
     .where(
       and(
         eq(orders.productOwnerAgentId, 0),
-        sinceDate ? sql`substr(${orders.createdAt}, 1, 10) >= ${sinceDate}` : undefined,
+        sinceDate ? gte(orders.createdAt, sinceDate) : undefined,
         beforeId === undefined ? undefined : lt(orders.id, beforeId)
       )
     )

@@ -1,4 +1,3 @@
-import { roundCurrency, subMoney } from '@shared/domain/money';
 import { and, eq, exists, gt, inArray, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import {
@@ -9,20 +8,19 @@ import {
   type OrderRow,
   orderRefunds,
   orders,
-  paymentIntents,
   productCards,
   products,
-  promoTransactions,
   type RefundMode,
   type RefundRoute,
   type RefundStatus,
   refundCommissionRecoveries,
-  refundPolicies,
+  supportTickets,
   upstreamOrders,
   users,
+  walletEvents,
   walletTransactions,
 } from '../../db/schema/index';
-import { type AppDatabase, createDb } from '../../infra/db';
+import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import {
   accountCanPost,
@@ -31,9 +29,13 @@ import {
   walletEventKey,
   walletPosting,
 } from '../account/wallet-event.repo';
-
-import { buildClearImmediateRiskFlashSaleStatement } from '../orders/orders.balance-recovery.repo';
 import { RECEIVABLE_OFFSET_MAX_ATTEMPTS } from './recovery-offset.repo';
+import { prepareRefundAccountingPlan } from './refund-accounting.repo';
+import {
+  buildRefundInventoryRollbackSteps,
+  prepareRefundInventoryRollbackPlan,
+} from './refund-inventory.repo';
+import { findRefundTargetOrderRepo, readOrderRefund, refundPollLeaseGuard } from './refund-query.repo';
 
 export {
   buildReceivableOffsetSteps,
@@ -45,77 +47,34 @@ export {
   planReceivableOffsets,
   RECEIVABLE_OFFSET_MAX_ATTEMPTS,
 } from './recovery-offset.repo';
+export {
+  claimRefundPollBatch,
+  findRefundPaymentIntentRepo,
+  findRefundTargetOrderRepo,
+  readOrderRefund,
+  readRefundMode,
+  releaseRefundPollLease,
+  updateProviderRefund,
+  upsertRefundPolicyRepo,
+} from './refund-query.repo';
 
 type Statement = BatchItem<'sqlite'>;
 
-const refundPollBatchSize = 6;
-const refundPollLeaseSeconds = 120;
-
-function refundPollLeaseGuard(token: string) {
-  return and(
-    eq(orderRefunds.completionToken, token),
-    sql`${orderRefunds.updatedAt} > datetime('now', ${`-${refundPollLeaseSeconds} seconds`})`
-  );
-}
-
-/** 根据订单号查询目标订单（供退款域使用）。 */
-export async function findRefundTargetOrderRepo(d1: D1Database, orderNo: string) {
-  return createDb(d1).select().from(orders).where(eq(orders.orderNo, orderNo)).get();
-}
-
-/** 根据支付单号查询关联支付记录（供退款域使用）。 */
-export async function findRefundPaymentIntentRepo(d1: D1Database, intentNo: string) {
-  return createDb(d1).select().from(paymentIntents).where(eq(paymentIntents.intentNo, intentNo)).get();
-}
-
-/** 保存全局全站退款策略（manual / automatic）。 */
-export async function upsertRefundPolicyRepo(d1: D1Database, mode: RefundMode) {
-  await createDb(d1).insert(refundPolicies).values({ siteAgentId: 0, mode }).onConflictDoUpdate({
-    target: refundPolicies.siteAgentId,
-    set: { mode },
-  });
-}
-
-/** 最久未查询的事件先认领。进程中断后，后续任务可接管过期租约。 */
-export async function claimRefundPollBatch(d1: D1Database, token: string) {
+/** 查询订单是否存在在途未决的上游履约或售后换新采购单（阻断未落定时强行退款关单） */
+export async function hasInFlightOrderUpstreamRepo(d1: D1Database, orderNo: string): Promise<boolean> {
   const db = createDb(d1);
-  const dueSubquery = db
-    .select({ orderNo: orderRefunds.orderNo })
-    .from(orderRefunds)
+  const [row] = await db
+    .select({ id: upstreamOrders.id })
+    .from(upstreamOrders)
     .where(
       and(
-        eq(orderRefunds.mode, 'automatic'),
-        eq(orderRefunds.route, 'original_payment'),
-        eq(orderRefunds.provider, 'stripe'),
-        inArray(orderRefunds.status, ['submitting', 'pending', 'unknown']),
-        sql`${orderRefunds.updatedAt} <= datetime('now', ${`-${refundPollLeaseSeconds} seconds`})`
+        or(eq(upstreamOrders.localOrderNo, orderNo), eq(upstreamOrders.replacementOrderNo, orderNo)),
+        inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry', 'after_sale_replace']),
+        inArray(upstreamOrders.status, ['pending', 'timeout_unknown'])
       )
     )
-    .orderBy(orderRefunds.updatedAt, orderRefunds.orderNo)
-    .limit(refundPollBatchSize);
-
-  return db
-    .update(orderRefunds)
-    .set({ completionToken: token, updatedAt: sql`datetime('now')` })
-    .where(inArray(orderRefunds.orderNo, dueSubquery))
-    .returning();
-}
-
-export async function releaseRefundPollLease(d1: D1Database, orderNo: string, token: string) {
-  await createDb(d1)
-    .update(orderRefunds)
-    .set({ completionToken: null })
-    .where(and(eq(orderRefunds.orderNo, orderNo), eq(orderRefunds.completionToken, token)));
-}
-
-export async function readOrderRefund(d1: D1Database, orderNo: string) {
-  const [row] = await createDb(d1).select().from(orderRefunds).where(eq(orderRefunds.orderNo, orderNo));
-  return row;
-}
-
-export async function readRefundMode(d1: D1Database) {
-  const [row] = await createDb(d1).select().from(refundPolicies).where(eq(refundPolicies.siteAgentId, 0));
-  return row?.mode ?? 'manual';
+    .limit(1);
+  return Boolean(row);
 }
 
 export async function insertOrderRefund(
@@ -124,7 +83,20 @@ export async function insertOrderRefund(
   input: Omit<typeof orderRefunds.$inferInsert, 'orderNo' | 'mode'>
 ) {
   const db = createDb(d1);
-  const activeUpstream = db
+  const inFlightUpstream = db
+    .select({ id: upstreamOrders.id })
+    .from(upstreamOrders)
+    .where(
+      and(
+        or(
+          eq(upstreamOrders.localOrderNo, orders.orderNo),
+          eq(upstreamOrders.replacementOrderNo, orders.orderNo)
+        ),
+        inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry', 'after_sale_replace']),
+        inArray(upstreamOrders.status, ['pending', 'timeout_unknown'])
+      )
+    );
+  const activeFailedOrderUpstream = db
     .select({ id: upstreamOrders.id })
     .from(upstreamOrders)
     .where(
@@ -176,121 +148,13 @@ export async function insertOrderRefund(
           and(
             eq(orders.orderNo, order.orderNo),
             eq(orders.status, order.status),
-            or(ne(orders.status, 'fulfillment_failed'), notExists(activeUpstream)),
+            notExists(inFlightUpstream),
+            or(ne(orders.status, 'fulfillment_failed'), notExists(activeFailedOrderUpstream)),
             notExists(existingWalletRefund)
           )
         )
     )
     .onConflictDoNothing({ target: orderRefunds.orderNo });
-}
-
-export async function updateProviderRefund(
-  d1: D1Database,
-  event: OrderRefund,
-  status: 'submitting' | 'manual_required' | 'pending' | 'unknown' | 'failed',
-  providerRefundId?: string,
-  pollLease?: string
-) {
-  const [row] = await createDb(d1)
-    .update(orderRefunds)
-    .set({
-      status,
-      providerRefundId: providerRefundId ?? event.providerRefundId,
-      updatedAt: sql`datetime('now')`,
-      completionToken: null,
-    })
-    .where(
-      and(
-        eq(orderRefunds.orderNo, event.orderNo),
-        eq(orderRefunds.status, event.status),
-        event.providerRefundId === null
-          ? isNull(orderRefunds.providerRefundId)
-          : eq(orderRefunds.providerRefundId, event.providerRefundId),
-        pollLease ? refundPollLeaseGuard(pollLease) : undefined
-      )
-    )
-    .returning();
-  return row;
-}
-
-interface CommissionRecoveryPlanItem {
-  beneficiaryAgentId: number;
-  userId: number;
-  assessed: number;
-  recovered: number;
-  receivable: number;
-}
-
-async function prepareRefundAccountingPlan(db: AppDatabase, order: OrderRow) {
-  const [promoNetRow, settledAffiliateRow, commRows] = await Promise.all([
-    order.userId
-      ? db
-          .select({
-            net: sql<number>`COALESCE(round(-SUM(${promoTransactions.amount}), 2), 0)`,
-          })
-          .from(promoTransactions)
-          .where(
-            and(
-              eq(promoTransactions.refNo, order.orderNo),
-              eq(promoTransactions.userId, order.userId),
-              inArray(promoTransactions.type, ['spend', 'refund'])
-            )
-          )
-          .get()
-      : Promise.resolve(undefined),
-    db
-      .select({
-        referrerUserId: affiliateLedgers.referrerUserId,
-        rewardAmount: affiliateLedgers.rewardAmount,
-        referrerPromoBalance: users.promoBalance,
-      })
-      .from(affiliateLedgers)
-      .leftJoin(users, eq(users.id, affiliateLedgers.referrerUserId))
-      .where(and(eq(affiliateLedgers.orderNo, order.orderNo), eq(affiliateLedgers.status, 'settled')))
-      .get(),
-    db
-      .select({
-        beneficiaryAgentId: commissionLedger.beneficiaryAgentId,
-        userId: agents.userId,
-        assessed: sql<number>`round(SUM(${commissionLedger.amount}), 2)`,
-        balance: users.balance,
-      })
-      .from(commissionLedger)
-      .innerJoin(agents, eq(agents.id, commissionLedger.beneficiaryAgentId))
-      .leftJoin(users, eq(users.id, agents.userId))
-      .where(and(eq(commissionLedger.orderNo, order.orderNo), gt(commissionLedger.amount, 0)))
-      .groupBy(commissionLedger.beneficiaryAgentId, agents.userId, users.balance),
-  ]);
-
-  const promoRefundAmt =
-    order.userId && Number(promoNetRow?.net || 0) > 0 ? roundCurrency(Number(promoNetRow?.net || 0)) : 0;
-
-  const affiliatePlan = settledAffiliateRow
-    ? {
-        referrerUserId: settledAffiliateRow.referrerUserId,
-        clawbackAmt: roundCurrency(
-          Math.min(
-            settledAffiliateRow.rewardAmount,
-            Math.max(0, Number(settledAffiliateRow.referrerPromoBalance ?? 0))
-          )
-        ),
-      }
-    : null;
-
-  const recoveries: CommissionRecoveryPlanItem[] = commRows.map((row) => {
-    const assessed = roundCurrency(Number(row.assessed || 0));
-    const recovered = roundCurrency(Math.min(assessed, Math.max(0, Number(row.balance ?? 0))));
-    const receivable = roundCurrency(Math.max(0, subMoney(assessed, recovered)));
-    return {
-      beneficiaryAgentId: row.beneficiaryAgentId,
-      userId: row.userId,
-      assessed,
-      recovered,
-      receivable,
-    };
-  });
-
-  return { promoRefundAmt, affiliatePlan, recoveries };
 }
 
 /** 通过 commitWalletEvent 将退款终态与全链路资金、分润追回及状态联动作为单个原子 D1 batch 提交。 */
@@ -306,7 +170,10 @@ export async function finishOrderRefund(
   const maxAttempts = RECEIVABLE_OFFSET_MAX_ATTEMPTS;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const plan = await prepareRefundAccountingPlan(db, order);
+    const [plan, invPlan] = await Promise.all([
+      prepareRefundAccountingPlan(db, order),
+      prepareRefundInventoryRollbackPlan(db, order),
+    ]);
     const refundRowMatch = and(
       eq(orderRefunds.orderNo, order.orderNo),
       eq(orderRefunds.status, event.status),
@@ -326,6 +193,21 @@ export async function finishOrderRefund(
           when: and(
             exists(db.select({ orderNo: orderRefunds.orderNo }).from(orderRefunds).where(refundRowMatch)),
             exists(db.select({ id: orders.id }).from(orders).where(orderRowMatch)),
+            notExists(
+              db
+                .select({ id: upstreamOrders.id })
+                .from(upstreamOrders)
+                .where(
+                  and(
+                    or(
+                      eq(upstreamOrders.localOrderNo, order.orderNo),
+                      eq(upstreamOrders.replacementOrderNo, order.orderNo)
+                    ),
+                    inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry', 'after_sale_replace']),
+                    inArray(upstreamOrders.status, ['pending', 'timeout_unknown'])
+                  )
+                )
+            ),
             event.route === 'original_payment'
               ? undefined
               : order.userId
@@ -340,16 +222,89 @@ export async function finishOrderRefund(
                     .select({ id: affiliateLedgers.id })
                     .from(affiliateLedgers)
                     .where(
-                      and(eq(affiliateLedgers.orderNo, order.orderNo), eq(affiliateLedgers.status, 'settled'))
+                      and(
+                        eq(affiliateLedgers.orderNo, order.orderNo),
+                        eq(affiliateLedgers.status, plan.affiliatePlan.ledgerStatus)
+                      )
                     )
                 )
-              : undefined,
+              : notExists(
+                  db
+                    .select({ id: affiliateLedgers.id })
+                    .from(affiliateLedgers)
+                    .where(
+                      and(
+                        eq(affiliateLedgers.orderNo, order.orderNo),
+                        inArray(affiliateLedgers.status, ['pending', 'settled'])
+                      )
+                    )
+                ),
             plan.affiliatePlan && plan.affiliatePlan.clawbackAmt > 0
               ? accountCanPost(db, plan.affiliatePlan.referrerUserId, -plan.affiliatePlan.clawbackAmt, true)
               : undefined,
-            ...plan.recoveries
-              .filter((r) => r.recovered > 0)
-              .map((r) => accountCanPost(db, r.userId, -r.recovered))
+            plan.affiliatePlan &&
+              plan.affiliatePlan.ledgerStatus === 'settled' &&
+              plan.affiliatePlan.clawbackAmt < plan.affiliatePlan.rewardAmount
+              ? exists(
+                  db
+                    .select({ id: users.id })
+                    .from(users)
+                    .where(
+                      and(
+                        eq(users.id, plan.affiliatePlan.referrerUserId),
+                        sql`round(${users.promoBalance}, 2) <= ${plan.affiliatePlan.clawbackAmt} + 0.001`
+                      )
+                    )
+                )
+              : undefined,
+            ...(plan.recoveries.length === 0
+              ? [
+                  notExists(
+                    db
+                      .select({ id: commissionLedger.id })
+                      .from(commissionLedger)
+                      .where(and(eq(commissionLedger.orderNo, order.orderNo), gt(commissionLedger.amount, 0)))
+                  ),
+                ]
+              : plan.recoveries.flatMap((r) => [
+                  ...(r.recovered > 0 ? [accountCanPost(db, r.userId, -r.recovered)] : []),
+                  ...(r.receivable > 0
+                    ? [
+                        exists(
+                          db
+                            .select({ id: users.id })
+                            .from(users)
+                            .where(
+                              and(
+                                eq(users.id, r.userId),
+                                sql`round(${users.balance}, 2) <= ${r.recovered} + 0.001`
+                              )
+                            )
+                        ),
+                      ]
+                    : []),
+                ])),
+            ...(plan.directCollectFloorPlan
+              ? [
+                  exists(
+                    db
+                      .select({ key: walletEvents.eventKey })
+                      .from(walletEvents)
+                      .where(eq(walletEvents.eventKey, plan.directCollectFloorPlan.debitKey))
+                  ),
+                  notExists(
+                    db
+                      .select({ key: walletEvents.eventKey })
+                      .from(walletEvents)
+                      .where(eq(walletEvents.eventKey, plan.directCollectFloorPlan.refundKey))
+                  ),
+                  accountCanPost(
+                    db,
+                    plan.directCollectFloorPlan.sellerUserId,
+                    plan.directCollectFloorPlan.floorAmount
+                  ),
+                ]
+              : [])
           ),
         },
         (owned) => {
@@ -402,12 +357,12 @@ export async function finishOrderRefund(
                 .where(
                   and(
                     eq(affiliateLedgers.orderNo, order.orderNo),
-                    eq(affiliateLedgers.status, 'settled'),
+                    eq(affiliateLedgers.status, plan.affiliatePlan.ledgerStatus),
                     owned
                   )
                 )
             );
-            if (plan.affiliatePlan.clawbackAmt > 0) {
+            if (plan.affiliatePlan.ledgerStatus === 'settled' && plan.affiliatePlan.clawbackAmt > 0) {
               steps.push(
                 ...promoPosting(db, owned, {
                   userId: plan.affiliatePlan.referrerUserId,
@@ -451,6 +406,22 @@ export async function finishOrderRefund(
             }
           }
 
+          if (plan.directCollectFloorPlan) {
+            steps.push(
+              db.insert(walletEvents).select(sql`
+                select ${plan.directCollectFloorPlan.refundKey}, ${crypto.randomUUID()},
+                ${plan.directCollectFloorPlan.floorAmount}, datetime('now') where ${owned}
+              `),
+              ...walletPosting(db, owned, {
+                userId: plan.directCollectFloorPlan.sellerUserId,
+                type: 'refund',
+                amount: plan.directCollectFloorPlan.floorAmount,
+                refNo: order.orderNo,
+                note: '分站直收代销订单退款，原路退还已扣拿货底价',
+              })
+            );
+          }
+
           if (order.status === 'delivered' || order.status === 'paid') {
             steps.push({
               statement: db
@@ -461,10 +432,7 @@ export async function finishOrderRefund(
             });
           }
 
-          if (
-            order.agentId &&
-            (order.status === 'delivered' || order.status === 'paid' || plan.recoveries.length > 0)
-          ) {
+          if (order.agentId && plan.shouldReverseSellerRevenue) {
             steps.push({
               statement: db
                 .update(agents)
@@ -490,8 +458,26 @@ export async function finishOrderRefund(
                 .set({ status: 'refunded' })
                 .where(
                   and(
-                    eq(upstreamOrders.localOrderNo, order.orderNo),
-                    inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry']),
+                    or(
+                      eq(upstreamOrders.localOrderNo, order.orderNo),
+                      eq(upstreamOrders.replacementOrderNo, order.orderNo)
+                    ),
+                    inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry', 'after_sale_replace']),
+                    eq(upstreamOrders.status, 'succeeded'),
+                    owned
+                  )
+                ),
+              optional: true,
+            },
+            {
+              statement: db
+                .update(supportTickets)
+                .set({ status: 'closed', updatedAt: sql`datetime('now')` })
+                .where(
+                  and(
+                    eq(supportTickets.orderNo, order.orderNo),
+                    eq(supportTickets.category, 'after_sale'),
+                    ne(supportTickets.status, 'closed'),
                     owned
                   )
                 ),
@@ -504,10 +490,7 @@ export async function finishOrderRefund(
                 upstreamStatus: sql`CASE WHEN ${orders.upstreamStatus} = 'none' THEN 'none' ELSE 'refunded' END`,
               })
               .where(and(orderRowMatch, owned)),
-            {
-              statement: buildClearImmediateRiskFlashSaleStatement(db, order.orderNo, owned),
-              optional: true,
-            }
+            ...buildRefundInventoryRollbackSteps(db, order, invPlan, owned)
           );
 
           return steps;

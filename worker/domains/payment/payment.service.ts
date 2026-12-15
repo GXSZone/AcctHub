@@ -1,6 +1,6 @@
 import type { AsyncPaymentProvider, PaymentBizType } from '@shared/constants/enums';
 import { type Env, isSandboxEnabled } from '../../env';
-import { generateRandomCode } from '../../infra/crypto';
+import { generateBizNo, generateRandomCode } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { dispatchOpsNotification } from '../../infra/notify';
@@ -43,11 +43,7 @@ export {
 export type { PaymentIntentRow };
 
 function generatePaymentIntentNo(): string {
-  const rand = new Uint32Array(1);
-  crypto.getRandomValues(rand);
-  const ts = Date.now().toString().slice(-8);
-  const suffix = String(100000 + (rand[0] % 900000));
-  return `PAY${ts}${suffix}`;
+  return generateBizNo('PAY', 6);
 }
 
 function formatSqlUtc(ms: number): string {
@@ -86,8 +82,17 @@ export async function createPaymentIntent(
   let sandboxSimulated = false;
   let usdtConfig: UsdtPluginConfig | null = null;
   const paymentOwnerId = input.paymentOwnerAgentId ?? 0;
+  if (
+    input.bizType !== 'order' &&
+    (paymentOwnerId !== 0 || input.settlementMode === 'tenant_direct_collect')
+  ) {
+    throw Errors.forbidden('站内钱包充值与代理升级属于全站主账本负债，禁止路由至分站私有直收通道');
+  }
   const settlementMode =
     input.settlementMode ?? (paymentOwnerId > 0 ? 'tenant_direct_collect' : 'platform_collect');
+  if ((settlementMode === 'tenant_direct_collect') !== paymentOwnerId > 0) {
+    throw Errors.forbidden('支付结算模式与收款通道归属租户不一致，已拦截防跨账本资金错配');
+  }
 
   if (input.provider === 'epay') {
     const plugin = await loadPaymentPluginConfig<EpayPluginConfig>(env, 'epay', paymentOwnerId);
@@ -137,10 +142,12 @@ export async function createPaymentIntent(
 
   const db = createDb(env.DB);
   const viewToken = generateRandomCode('vt_', 24);
-  const maxAttempts = usdtConfig ? 5 : 1;
+  const maxAttempts = usdtConfig ? 12 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (attempt > 0 && usdtConfig && isUsdtProvider(input.provider)) {
-      const usdt = await allocateUniqueUsdtAmount(env, input.amountCny, usdtConfig, input.provider);
+      const usdt = await allocateUniqueUsdtAmount(env, input.amountCny, usdtConfig, input.provider, {
+        randomizeOffset: true,
+      });
       payAmount = usdt.payAmount;
     }
     try {

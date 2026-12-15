@@ -9,12 +9,16 @@ import { Errors } from '../../infra/errors';
 import { claimSingleCardAtomic, incrementProductSalesCount } from '../fulfillment/fulfillment.repo';
 import { findActiveProductByIdOrSlug } from '../storefront/storefront.repo';
 import {
+  countActivePendingSelectableLocksForActorRepo,
   findAvailableSelectableCardForFulfillRepo,
   findSelectableCardByIdRepo,
+  isSelectableCardLockedByOtherOrderRepo,
   listPublicSelectableCardsRepo,
 } from './commerce.repo';
 
-/** 前台查询支持卡密预选商品的公开标签列表（严禁返回 card_content 密文/明文） */
+const MAX_PENDING_SELECTABLE_LOCKS_PER_ACTOR = 3;
+
+/** 前台查询支持卡密预选商品的公开标签列表（严禁返回 card_content 密文/明文，自动隐藏已被在途订单软锁的靓号） */
 export async function listSelectableCardsPublic(
   env: Env,
   tenant: TenantContext,
@@ -43,7 +47,7 @@ export async function listSelectableCardsPublic(
   };
 }
 
-/** 下单前校验用户预选的卡密是否合法可用，并返回选号加价金额 */
+/** 下单前校验用户预选的卡密是否合法可用（含公开标签、并发在途软锁与防恶意囤号上限），并返回选号加价金额 */
 export async function validateSelectedCardForCheckout(
   db: AppDatabase,
   params: {
@@ -51,6 +55,10 @@ export async function validateSelectedCardForCheckout(
     specId: string;
     qty: number;
     selectedCardId?: number;
+    userId?: number | null;
+    email?: string;
+    buyerIp?: string;
+    excludeOrderNo?: string;
   }
 ): Promise<{ selectedCardId: number | null; selectFee: number; publicLabel: string }> {
   if (!params.selectedCardId) {
@@ -69,9 +77,27 @@ export async function validateSelectedCardForCheckout(
     card.productId !== params.product.id ||
     card.ownerAgentId !== params.product.ownerAgentId ||
     card.specId !== params.specId ||
-    card.status !== 'available'
+    card.status !== 'available' ||
+    !card.publicLabel.trim()
   ) {
     throw Errors.conflict('您预选的卡密刚刚已被其他买家拍下或已失效，请重新挑选');
+  }
+
+  if (Number(card.isLoop || 0) !== 1) {
+    const locked = await isSelectableCardLockedByOtherOrderRepo(db, card.id, params.excludeOrderNo);
+    if (locked) {
+      throw Errors.conflict('您预选的卡密正被其他买家锁定支付中，请稍候或重新挑选其他号码');
+    }
+    const actorLocks = await countActivePendingSelectableLocksForActorRepo(db, {
+      userId: params.userId,
+      email: params.email,
+      buyerIp: params.buyerIp,
+    });
+    if (actorLocks >= MAX_PENDING_SELECTABLE_LOCKS_PER_ACTOR) {
+      throw Errors.conflict(
+        `您当前已有 ${actorLocks} 笔未支付的预选卡密订单，请先完成或取消待付订单后再选新号`
+      );
+    }
   }
 
   const defaultFee = Math.max(0, roundCurrency(Number(params.product.cardSelectFee || 0)));
@@ -83,7 +109,7 @@ export async function validateSelectedCardForCheckout(
   };
 }
 
-/** CAS 原子锁定并交付买家预选的特定卡密（含二次归属/规格校验与循环卡密恢复断点） */
+/** CAS 原子锁定并交付买家预选的特定卡密（含二次归属/规格/预选开关/软锁校验与循环卡密恢复断点） */
 export async function fulfillSelectedCardAtomically(
   env: Env,
   db: AppDatabase,
@@ -103,6 +129,7 @@ export async function fulfillSelectedCardAtomically(
     productId: params.productId,
     productOwnerAgentId: params.productOwnerAgentId,
     specId: params.specId,
+    orderNo: params.orderNo,
   });
 
   if (!card) {

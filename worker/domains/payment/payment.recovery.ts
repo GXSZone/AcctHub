@@ -3,6 +3,7 @@ import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { dispatchOpsNotification } from '../../infra/notify';
+import { bumpEdgeCacheVersion } from '../../infra/security';
 import { planAgentUpgrade } from '../agent/upgrade-plan.service';
 import { postAgentUpgradePayment } from '../agent/upgrade-posting.repo';
 import { fulfillPaidAsyncOrder } from './payment.fulfillment';
@@ -92,6 +93,9 @@ export async function executeFulfillForPaidIntent(
       finish: (owned) => completePaymentPosting(db, state, owned),
     });
     if (posted.amount === null) throw Errors.conflict('代理升级入账条件未满足');
+    if (plan.agent?.id) {
+      bumpEdgeCacheVersion({ scope: 'all', tenantAgentId: plan.agent.id });
+    }
   }
 }
 

@@ -2,6 +2,7 @@ import { createOrderInputSchema, lookupOrdersInputSchema, recoverCheckoutInputSc
 import { Hono } from 'hono';
 import type { AppBindings } from '../../env';
 import { sendQueuedOrderEmails } from '../../infra/mail.outbox';
+import { EDGE_CACHE_SKIP_INVALIDATION_HEADER } from '../../infra/security';
 import { parseJsonBody } from '../../middleware/validate.middleware';
 import { readCheckout } from './orders.checkout';
 import { createRetailOrder, lookupRetailOrders } from './orders.service';
@@ -27,6 +28,7 @@ orderRoutes.post('/', async (c) => {
       await job;
     }
   }
+  c.header(EDGE_CACHE_SKIP_INVALIDATION_HEADER, '1');
   return c.json(result);
 });
 

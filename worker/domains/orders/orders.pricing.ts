@@ -2,6 +2,7 @@ import {
   canBuyAtAgentPrice,
   DEFAULT_AGENT_DISCOUNT_RATE,
   normalizeTierPricingRules,
+  parseUtcDateTimeMs,
   resolveEffectiveUnitPrice,
   resolveFlashSaleSpecUnitPrice,
   roundCurrency,
@@ -164,8 +165,11 @@ export async function resolveOrderPricing(
     const cpn = await findActiveCouponForOrder(db, couponCode.trim(), tenantAgentId ?? 0);
     if (!cpn) throw Errors.validation('优惠券不存在或已失效');
     if (cpn.maxUses > 0 && cpn.usedCount >= cpn.maxUses) throw Errors.validation('该优惠券已领完');
-    if (cpn.expiresAt && new Date(cpn.expiresAt).getTime() < Date.now()) {
-      throw Errors.validation('该优惠券已过期');
+    if (cpn.expiresAt) {
+      const expiresMs = parseUtcDateTimeMs(cpn.expiresAt);
+      if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
+        throw Errors.validation('该优惠券已过期');
+      }
     }
     if (rawOrderSubtotal < cpn.minOrderAmount) {
       throw Errors.validation(`需满 ¥${cpn.minOrderAmount} 才可使用该优惠券`);
@@ -185,6 +189,9 @@ export async function resolveOrderPricing(
         throw Errors.validation('当前商品已接近拿货底价，无法叠加该分站优惠券');
       }
       couponDiscount = Math.min(couponDiscount, maxMarginDiscount);
+    }
+    if (couponDiscount < 0.01) {
+      throw Errors.validation('当前订单金额过低，该优惠券无法产生有效抵扣');
     }
     couponCodeApplied = cpn.code;
     couponIdClaimed = cpn.id;
@@ -209,23 +216,26 @@ export async function resolveOrderPricing(
 
 /**
  * 推广消费金可抵扣上限与净应付试算（供下单扣款与前台只读试算同源复用）：
- * - 私有商品严禁使用平台推广消费金抵扣；
- * - 分站代销平台商品时仅可抵扣站长零售毛利，严禁击穿拿货底价。
+ * - 私有商品、分站自有收款直收（tenant_direct_collect）与代理批发拿货订单严禁使用平台推广消费金抵扣；
+ * - 分站零售代销平台商品时仅可抵扣站长零售毛利，严禁击穿拿货底价。
  */
 export function resolveOrderPromoDeductionPreview(params: {
   user: AuthUser | null;
   usePromoBalance?: boolean;
   payableAmount: number;
   productOwnerAgentId: number;
+  settlementMode?: 'platform_collect' | 'tenant_direct_collect';
   tenantAgentId: number | null;
   buyerAgentForWholesale: { id: number; parentAgentId: number | null } | null;
   sellerCostFloor: number;
 }): { maxDeductibleAmount: number; promoUsedAmount: number; netTotalAmount: number } {
   const basePayable = Math.max(0, roundCurrency(params.payableAmount));
   const maxDeductibleAmount =
-    params.productOwnerAgentId > 0
+    params.productOwnerAgentId > 0 ||
+    params.settlementMode === 'tenant_direct_collect' ||
+    params.buyerAgentForWholesale !== null
       ? 0
-      : params.tenantAgentId && !params.buyerAgentForWholesale
+      : params.tenantAgentId
         ? Math.max(0, roundCurrency(basePayable - params.sellerCostFloor))
         : basePayable;
   const deductibleCap = Math.max(0, Math.min(basePayable, roundCurrency(maxDeductibleAmount)));

@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm';
 import type { ProductRow } from '../../db/schema/index';
 import type { AuthUser } from '../../db/types';
 import type { Env } from '../../env';
+import { timingSafeEqual } from '../../infra/crypto';
 import type { AppDatabase } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { isAsyncPaymentProvider } from '../payment/payment.gateway';
@@ -12,16 +13,7 @@ import type { PaymentFulfillLease } from '../payment/payment.repo';
 import { evaluatePreFulfillmentRisk } from '../risk/risk.service';
 import { finalizeProcessingOrderCas, findPaymentPluginConfigJsonRepo } from './orders.repo';
 
-/** 提取买家真实 IP（兼容 Cloudflare 边缘与反向代理头部） */
-export function extractClientIp(req: Request): string {
-  const cf = (req.headers.get('CF-Connecting-IP') || '').trim();
-  if (cf) return cf.slice(0, 64);
-  const xff = (req.headers.get('X-Forwarded-For') || '').split(',')[0]?.trim() || '';
-  if (xff) return xff.slice(0, 64);
-  return '127.0.0.1';
-}
-
-/** 校验单商品级风控购买规则：访问口令、强制登录、最低起购件数、单笔限购件数 */
+/** 校验单商品级风控购买规则：常量时间访问口令核验、强制登录、最低起购件数、单笔限购件数 */
 export function assertProductPurchaseRules(
   product: Pick<ProductRow, 'minQuantity' | 'maxQuantity' | 'requireLogin' | 'accessPassword'>,
   qty: number,
@@ -29,7 +21,7 @@ export function assertProductPurchaseRules(
   accessCode?: string
 ): void {
   const requiredPwd = (product.accessPassword || '').trim();
-  if (requiredPwd && (accessCode || '').trim() !== requiredPwd) {
+  if (requiredPwd && !timingSafeEqual((accessCode || '').trim(), requiredPwd)) {
     throw Errors.forbidden('该商品需要专属访问口令才可购买，请输入正确口令后再下单');
   }
   if (Number(product.requireLogin || 0) === 1 && !user) {
@@ -85,6 +77,10 @@ export async function evaluateAndHoldInstantOrderRisk(
     unitCost: number | null;
     usesUpstream: boolean;
     isFlashSaleActive?: boolean;
+    flashSaleStartAt?: string;
+    flashSaleEndAt?: string;
+    riskGroupBuyMarker?: number;
+    selectedCardId?: number | null;
     guard?: SQL;
     rollbackOnBlock: () => Promise<void>;
   }
@@ -104,11 +100,21 @@ export async function evaluateAndHoldInstantOrderRisk(
     await params.rollbackOnBlock();
     throw Errors.forbidden(verdict.reason);
   }
+  const hasGroupBuyMarker = params.riskGroupBuyMarker !== undefined && params.riskGroupBuyMarker !== 0;
+  const hasSelectedCard = typeof params.selectedCardId === 'number' && params.selectedCardId > 0;
   const casOptions =
-    params.guard || params.isFlashSaleActive
+    params.guard || params.isFlashSaleActive || hasGroupBuyMarker || hasSelectedCard
       ? {
           ...(params.guard ? { guard: params.guard, clearStock: true } : {}),
-          ...(params.isFlashSaleActive ? { riskFlashSaleQty: params.quantity } : {}),
+          ...(params.isFlashSaleActive
+            ? {
+                riskFlashSaleQty: params.quantity,
+                riskFlashSaleStartAt: params.flashSaleStartAt || '',
+                riskFlashSaleEndAt: params.flashSaleEndAt || '',
+              }
+            : {}),
+          ...(hasGroupBuyMarker ? { riskGroupBuyMarker: params.riskGroupBuyMarker } : {}),
+          ...(hasSelectedCard ? { riskSelectedCardId: params.selectedCardId ?? undefined } : {}),
         }
       : undefined;
   const casRes = await finalizeProcessingOrderCas(

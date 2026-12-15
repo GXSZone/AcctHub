@@ -2,6 +2,7 @@ import { storefrontProductParamSchema } from '@shared/index';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppBindings } from '../../env';
+import { EDGE_CACHE_SKIP_INVALIDATION_HEADER } from '../../infra/security';
 import { parseRouteParams } from '../../middleware/validate.middleware';
 import { listSelectableCardsPublic } from './card-selection.service';
 import {
@@ -41,5 +42,12 @@ commerceAdminRoutes.post('/run-maintenance', async (c) => {
     runScheduledGroupBuyMaintenance(c.env),
     runScheduledRenewalReminders(c.env),
   ]);
+  if (
+    groupBuy.expiredSessions === 0 &&
+    groupBuy.refundedMembers === 0 &&
+    (groupBuy.recoveredSessions ?? 0) === 0
+  ) {
+    c.header(EDGE_CACHE_SKIP_INVALIDATION_HEADER, '1');
+  }
   return c.json({ ok: true, group_buy: groupBuy, renewal });
 });

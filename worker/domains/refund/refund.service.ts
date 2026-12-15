@@ -8,6 +8,7 @@ import {
   findRefundPaymentIntentRepo,
   findRefundTargetOrderRepo,
   finishOrderRefund,
+  hasInFlightOrderUpstreamRepo,
   insertOrderRefund,
   readOrderRefund,
   readRefundMode,
@@ -30,7 +31,7 @@ export interface RefundCommand {
   evidence?: RefundEvidence;
 }
 
-const refundable = ['delivered', 'paid', 'fulfillment_failed'];
+const refundable = ['delivered', 'paid', 'fulfillment_failed', 'risk_review', 'awaiting_agent_funding'];
 const referenceFormat = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{2,127}$/;
 
 function publicRefund(event: OrderRefund) {
@@ -64,6 +65,9 @@ async function getOriginalPayment(env: Env, order: OrderRow, route?: RefundRoute
   const amountCny = roundCurrency(Number(order.totalAmount));
   if (!Number.isFinite(amountCny) || amountCny < 0) throw Errors.conflict('订单金额无效');
   if (order.paymentMethod === 'balance') {
+    if (order.settlementMode === 'tenant_direct_collect') {
+      throw Errors.conflict('分站自有直收订单不支持站内余额结算路由');
+    }
     if (!order.userId || (route && route !== 'wallet')) throw Errors.validation('该订单需退回原钱包');
     return {
       route: 'wallet' as const,
@@ -75,21 +79,34 @@ async function getOriginalPayment(env: Env, order: OrderRow, route?: RefundRoute
       paymentIntentNo: null,
     };
   }
+  const payment = order.paymentIntentNo
+    ? await findRefundPaymentIntentRepo(env.DB, order.paymentIntentNo)
+    : null;
+  const isDirectCollect =
+    order.settlementMode === 'tenant_direct_collect' ||
+    payment?.settlementMode === 'tenant_direct_collect' ||
+    Number(payment?.paymentOwnerAgentId || 0) > 0;
+  if (isDirectCollect && (route === 'wallet' || route === 'wallet_compensation')) {
+    throw Errors.validation(
+      '分站自有直收订单资金未进入平台主账本，仅支持原收款渠道退款，禁止转为平台钱包余额补偿'
+    );
+  }
   if (
     route === 'wallet' ||
     (route === 'wallet_compensation' && (!order.userId || order.status !== 'fulfillment_failed'))
   ) {
     throw Errors.validation('仅已确认失败的会员在线订单可执行钱包补偿');
   }
-  const payment = order.paymentIntentNo
-    ? await findRefundPaymentIntentRepo(env.DB, order.paymentIntentNo)
-    : null;
+  const expectedOwnerAgentId =
+    order.settlementMode === 'tenant_direct_collect' ? Number(order.agentId || 0) : 0;
   if (
     payment?.status !== 'paid' ||
     payment.bizType !== 'order' ||
     payment.bizRef !== order.orderNo ||
     payment.provider !== order.paymentMethod ||
     payment.siteAgentId !== (order.agentId ?? 0) ||
+    payment.settlementMode !== order.settlementMode ||
+    Number(payment.paymentOwnerAgentId || 0) !== expectedOwnerAgentId ||
     payment.userId !== order.userId ||
     roundCurrency(payment.amountCny) !== amountCny ||
     !payment.providerTradeNo.trim() ||
@@ -118,11 +135,12 @@ function isWorking(event: OrderRefund) {
   return ['submitting', 'pending', 'unknown'].includes(event.status);
 }
 
-async function existingPaymentWasLive(env: Env, event: OrderRefund) {
+/** 核验原支付单是否为真实非沙盒已付款单，并返回收款归属租户 ID（0 = 主站，>0 = 分站直收）。 */
+async function resolveLivePaymentOwner(env: Env, event: OrderRefund): Promise<number | null> {
   const intent = event.paymentIntentNo
     ? await findRefundPaymentIntentRepo(env.DB, event.paymentIntentNo)
     : null;
-  return (
+  const isLive =
     intent?.status === 'paid' &&
     intent.bizType === 'order' &&
     intent.bizRef === event.orderNo &&
@@ -131,8 +149,8 @@ async function existingPaymentWasLive(env: Env, event: OrderRefund) {
     intent.providerTradeNo === event.originalPayment &&
     intent.currency === event.currency &&
     intent.payAmount === event.amount &&
-    safeJsonParse<{ sandbox_simulated?: boolean }>(intent.payloadJson, {}).sandbox_simulated === false
-  );
+    safeJsonParse<{ sandbox_simulated?: boolean }>(intent.payloadJson, {}).sandbox_simulated === false;
+  return isLive && intent ? Number(intent.paymentOwnerAgentId || 0) : null;
 }
 
 function validateEvidence(event: OrderRefund, evidence?: RefundEvidence) {
@@ -190,12 +208,13 @@ export async function runScheduledRefundReconciliation(env: Env) {
     events.map(async (event) => {
       try {
         const order = await findRefundTargetOrderRepo(env.DB, event.orderNo);
-        if (!order || !refundable.includes(order.status) || !(await existingPaymentWasLive(env, event))) {
+        const liveOwnerId = order ? await resolveLivePaymentOwner(env, event) : null;
+        if (!order || !refundable.includes(order.status) || liveOwnerId === null) {
           // 订单已终结或非 live 交易，推进为 failed 释放轮询队列名额
           await updateProviderRefund(env.DB, event, 'failed', undefined, token);
           return;
         }
-        const key = await stripeRefundKey(env, event);
+        const key = await stripeRefundKey(env, event, liveOwnerId);
         if (key) await reconcileOnlineRefund(env, order, event, key, token);
       } finally {
         await releaseRefundPollLease(env.DB, event.orderNo, token);
@@ -211,10 +230,8 @@ export async function runScheduledRefundReconciliation(env: Env) {
 }
 
 async function handleOnlineRefund(env: Env, order: OrderRow, event: OrderRefund, cmd: RefundCommand) {
-  const key =
-    event.provider === 'stripe' && (await existingPaymentWasLive(env, event))
-      ? await stripeRefundKey(env, event)
-      : null;
+  const liveOwnerId = event.provider === 'stripe' ? await resolveLivePaymentOwner(env, event) : null;
+  const key = liveOwnerId !== null ? await stripeRefundKey(env, event, liveOwnerId) : null;
   if (cmd.action === 'confirm') {
     if (event.status === 'ready') throw Errors.conflict('请先提交退款申请再核对结果');
     const reference = validateEvidence(event, cmd.evidence);
@@ -278,6 +295,9 @@ export async function processOrderRefund(
   assertRefundable(order);
   if (exceptionOnly && order.status !== 'fulfillment_failed')
     throw Errors.validation('仅可处理已确认失败的异常订单');
+  if (existing && cmd.action !== 'query' && (await hasInFlightOrderUpstreamRepo(env.DB, order.orderNo))) {
+    throw Errors.conflict('该订单存在在途未决的上游履约或售后换新采购，请等待查单落定后再执行退款');
+  }
 
   let event = existing;
   if (!event) {

@@ -1,159 +1,56 @@
+import { normalizeBundleItems } from '@shared/domain/commerce-modes';
 import { roundCurrency } from '@shared/domain/money';
-import {
-  parsePaymentFeeRatePct,
-  paymentPluginPublicFields,
-  paymentPluginSecretFields,
-} from '@shared/domain/payment-plugin-settings';
 import type { Env } from '../../env';
 import { sealDeliveryPayload } from '../../infra/credential-storage';
 import { type AppDatabase, createDb } from '../../infra/db';
-import { Errors } from '../../infra/errors';
+import { AppError, Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
 import { sendQueuedOrderEmails } from '../../infra/mail.outbox';
 import { dispatchOpsNotification } from '../../infra/notify';
-import {
-  parsePaymentPluginConfig,
-  sealPaymentPluginCredential,
-} from '../../infra/payment-credential-storage';
-import { settleAffiliateRewardForOrder } from '../account/affiliate.service';
+import { bumpEdgeCacheVersion } from '../../infra/security';
 import {
   accountCanPost,
   commitWalletEvent,
+  readWalletEvent,
   walletEventKey,
   walletPosting,
 } from '../account/wallet-event.repo';
 import type { ActiveAgentContext } from '../agent/agent.guard';
 import { getAgentLineageNode, settleRecursiveOrderProfits } from '../agent/settlement.service';
-import { checkSpecAvailability, executeUnifiedFulfillment } from '../fulfillment/fulfillment.service';
+import { rollbackBundleOrderClaimsRepo } from '../commerce/commerce.repo';
+import {
+  checkOrderAvailabilityWithBundle,
+  executeBundleFulfillment,
+  fulfillSelectedCardAtomically,
+} from '../commerce/commerce-checkout.helper';
+import { executeUnifiedFulfillment } from '../fulfillment/fulfillment.service';
+import {
+  postBalanceOrderStock,
+  rollbackLocalOrderStockCheckpointRepo,
+} from '../orders/orders.balance-recovery.repo';
+import { dispatchBusinessWebhookEvent } from '../webhooks/webhooks.service';
+import {
+  findClaimedCardsByOrderNoRepo,
+  findExistingUpstreamOrderForLocalNoRepo,
+} from './payment.fulfill.repo';
+import { tryResumeExistingFulfillment } from './payment.fulfill-resume';
 import {
   findIntentPayloadJsonByNoRepo,
   findOrderByNo,
   findProductById,
-  findTenantPaymentPluginRepo,
-  isTenantPaymentPluginEnabledRepo,
-  listEnabledTenantPaymentPluginsRepo,
-  listTenantPaymentPluginsRepo,
   lockAwaitingAgentFundingCasRepo,
   markTenantOrderFulfillFailedRepo,
   markTenantOrderFulfillResultRepo,
   revertAwaitingAgentFundingCasRepo,
   updateOrderFulfillmentResult,
-  upsertTenantPaymentPluginRepo,
 } from './payment.order.repo';
-import type { PaymentFulfillLease } from './payment.repo';
-import { refundDirectCollectFloorAtomicRepo } from './payment-posting.repo';
+import { findPaymentIntentByNo, type PaymentFulfillLease } from './payment.repo';
+import {
+  clearRefundedDirectCollectFloorEventsRepo,
+  refundDirectCollectFloorAtomicRepo,
+} from './payment-posting.repo';
 
-const TENANT_SUPPORTED_PLUGINS = [
-  { id: 'epay', name: '易支付网关（直收）', description: '分站自有易支付商户直收（支付宝/微信）' },
-  { id: 'alipay_f2f', name: '支付宝当面付（直收）', description: '分站自有支付宝当面付扫码直收' },
-  { id: 'stripe', name: 'Stripe 国际卡（直收）', description: '分站自有 Stripe Checkout 直收' },
-  { id: 'usdt_trc20', name: 'USDT-TRC20（直收）', description: '分站自有 TRC20 收款地址链上直收' },
-] as const;
-
-function assertOwnPaymentAllowed(ctx: ActiveAgentContext): void {
-  if (!ctx.tenant.capabilities?.allow_own_payment) {
-    throw Errors.forbidden('当前分站尚未获平台授权开通「自有收款渠道」功能');
-  }
-}
-
-export async function listAgentPaymentPlugins(env: Env, ctx: ActiveAgentContext) {
-  assertOwnPaymentAllowed(ctx);
-  const db = createDb(env.DB);
-  const rows = await listTenantPaymentPluginsRepo(db, ctx.agent.id);
-  const byId = new Map(rows.map((r) => [r.pluginId, r]));
-
-  return {
-    plugins: TENANT_SUPPORTED_PLUGINS.map((meta) => {
-      const row = byId.get(meta.id);
-      const config = parsePaymentPluginConfig(row?.configJson || '{}');
-      const publicFields = paymentPluginPublicFields[meta.id] || [];
-      const secretFields = paymentPluginSecretFields[meta.id] || [];
-      return {
-        id: meta.id,
-        name: meta.name,
-        description: meta.description,
-        enabled: row?.enabled ?? 0,
-        config_json: JSON.stringify(
-          Object.fromEntries(
-            publicFields.map((field) => [
-              field,
-              ['string', 'number', 'boolean'].includes(typeof config[field]) ? config[field] : '',
-            ])
-          )
-        ),
-        secrets_configured: Object.fromEntries(
-          secretFields.map((field) => [
-            field,
-            typeof config[field] === 'string' && Boolean(config[field].trim()),
-          ])
-        ),
-        updated_at: row?.updatedAt || '',
-      };
-    }),
-  };
-}
-
-export async function updateAgentPaymentPlugin(
-  env: Env,
-  ctx: ActiveAgentContext,
-  pluginId: string,
-  body: { enabled?: boolean; config?: Record<string, unknown> }
-) {
-  assertOwnPaymentAllowed(ctx);
-  if (!TENANT_SUPPORTED_PLUGINS.some((p) => p.id === pluginId)) {
-    throw Errors.validation(`不支持的分站自有收款通道：${pluginId}`);
-  }
-  const db = createDb(env.DB);
-  const existingRow = await findTenantPaymentPluginRepo(db, ctx.agent.id, pluginId);
-
-  const prevCfg = parsePaymentPluginConfig(existingRow?.configJson || '{}');
-  const nextCfg: Record<string, unknown> = { ...prevCfg };
-  const secretFields = paymentPluginSecretFields[pluginId] || [];
-  if (body.config && typeof body.config === 'object') {
-    for (const [k, v] of Object.entries(body.config)) {
-      if (v === undefined || v === null) continue;
-      if (secretFields.includes(k)) {
-        const strVal = typeof v === 'string' ? v.trim() : '';
-        if (!strVal) continue;
-        nextCfg[k] = await sealPaymentPluginCredential(env, pluginId, k, strVal);
-        continue;
-      }
-      nextCfg[k] = v;
-    }
-  }
-  const enabledVal = body.enabled !== undefined ? (body.enabled ? 1 : 0) : (existingRow?.enabled ?? 0);
-
-  await upsertTenantPaymentPluginRepo(db, {
-    ownerAgentId: ctx.agent.id,
-    pluginId,
-    enabled: enabledVal,
-    configJson: JSON.stringify(nextCfg),
-  });
-
-  return { ok: true };
-}
-
-/** 列出指定分站当前已启用的自有收款通道（用于前台展示，含公开买家手续费率） */
-export async function listEnabledTenantPaymentMethods(db: AppDatabase, agentId: number) {
-  const rows = await listEnabledTenantPaymentPluginsRepo(db, agentId);
-  const byId = new Map(rows.map((r) => [r.pluginId, r.configJson]));
-  return TENANT_SUPPORTED_PLUGINS.filter((m) => byId.has(m.id)).map((m) => ({
-    id: m.id,
-    name: m.name.replace('（直收）', ''),
-    description: m.description,
-    enabled: 1,
-    is_tenant_own: true,
-    fee_rate_pct: parsePaymentFeeRatePct(byId.get(m.id)),
-  }));
-}
-
-export async function isTenantPaymentPluginEnabled(
-  db: AppDatabase,
-  agentId: number,
-  pluginId: string
-): Promise<boolean> {
-  return isTenantPaymentPluginEnabledRepo(db, agentId, pluginId);
-}
+export * from './tenant-payment.plugins.service';
 
 /**
  * 分站自有收款售出平台代销商品（两阶段分离第一阶段）：
@@ -177,10 +74,25 @@ export async function deductAgentDirectCollectFloorAtomic(
   const floorAmount = roundCurrency(params.baseMainTotal * Number(seller.discount_rate));
   if (floorAmount <= 0) return { funded: true, floorAmount: 0, sellerUserId: seller.user_id };
 
+  const debitKey = walletEventKey('direct-collect-floor', params.orderNo);
+  const refundKey = walletEventKey('direct-collect-floor-refund', params.orderNo);
+  const [existingDebit, existingRefund] = await Promise.all([
+    readWalletEvent(db, debitKey),
+    readWalletEvent(db, refundKey),
+  ]);
+  if (existingDebit && existingRefund) {
+    // 若历史尝试因并发缺货或瞬时异常已退还底价，必须在 processing 独占锁内清理已借已还旧事件对后再重新实扣
+    await clearRefundedDirectCollectFloorEventsRepo(db, params.orderNo);
+    const stillHasRefund = await readWalletEvent(db, refundKey);
+    if (stillHasRefund) {
+      return { funded: false, floorAmount, sellerUserId: seller.user_id };
+    }
+  }
+
   const debit = await commitWalletEvent(
     db,
     {
-      eventKey: walletEventKey('direct-collect-floor', params.orderNo),
+      eventKey: debitKey,
       amount: floorAmount,
       when: accountCanPost(db, seller.user_id, -floorAmount),
     },
@@ -278,11 +190,29 @@ export async function retryAgentOrderFunding(
   if (!order || order.agentId !== ctx.agent.id) {
     throw Errors.notFound('未找到该分站订单');
   }
-  if (order.status !== 'awaiting_agent_funding') {
+  if (order.settlementMode !== 'tenant_direct_collect' || Number(order.productOwnerAgentId || 0) !== 0) {
+    throw Errors.forbidden('仅平台代销的分站自有直收待补款订单支持补扣拿货底价');
+  }
+  // 支持对上次补扣发卡中途崩溃滞留 processing（且异步收银台早已 fulfill_status='done' 释放租约）的直收单幂等断点恢复
+  let recoveringStuckRetry = false;
+  if (order.status === 'processing') {
+    const linkedIntent = order.paymentIntentNo
+      ? await findPaymentIntentByNo(db, order.paymentIntentNo)
+      : null;
+    const floorDebit = await readWalletEvent(db, walletEventKey('direct-collect-floor', order.orderNo));
+    const floorRefund = await readWalletEvent(
+      db,
+      walletEventKey('direct-collect-floor-refund', order.orderNo)
+    );
+    if ((!linkedIntent || linkedIntent.fulfill_status === 'done') && floorDebit && !floorRefund) {
+      recoveringStuckRetry = true;
+    }
+  }
+  if (order.status !== 'awaiting_agent_funding' && !recoveringStuckRetry) {
     throw Errors.conflict(`该订单当前状态为 ${order.status}，无需补扣底价`);
   }
   const product = await findProductById(db, order.productId);
-  if (!product) throw Errors.notFound('关联商品不存在');
+  if (product?.ownerAgentId !== 0) throw Errors.notFound('关联平台代销商品不存在');
 
   const specs = safeJsonParse<Array<{ id: string; name: string; price: number }>>(
     product.specsJson || '[]',
@@ -296,75 +226,182 @@ export async function retryAgentOrderFunding(
   const intentPayloadJson = order.paymentIntentNo
     ? await findIntentPayloadJsonByNoRepo(db, order.paymentIntentNo)
     : null;
-  const intentPayload = safeJsonParse<{ fulfillment?: { mainUnitPrice?: number } }>(
-    intentPayloadJson || '{}',
-    {}
-  );
+  const intentPayload = safeJsonParse<{
+    fulfillment?: { mainUnitPrice?: number; selectedCardId?: number; upstreamOnly?: boolean };
+  }>(intentPayloadJson || '{}', {});
   const snapUnit = intentPayload.fulfillment?.mainUnitPrice;
+  const selectedCardId = intentPayload.fulfillment?.selectedCardId;
+  const upstreamOnly = Boolean(intentPayload.fulfillment?.upstreamOnly);
   const mainUnitPrice = typeof snapUnit === 'number' && snapUnit > 0 ? snapUnit : selectedSpec.price;
   const baseMainTotal = roundCurrency(mainUnitPrice * qty);
 
-  // 先 CAS 锁定 awaiting_agent_funding → processing 防并发双扣与双发
-  if (!(await lockAwaitingAgentFundingCasRepo(db, order.orderNo))) {
+  // 先 CAS 锁定 awaiting_agent_funding → processing 防并发双扣与双发（崩溃恢复态已在 processing）
+  if (!recoveringStuckRetry && !(await lockAwaitingAgentFundingCasRepo(db, order.orderNo))) {
     throw Errors.conflict('该订单正在补发处理中，请稍候刷新');
   }
 
-  const funding = await deductAgentDirectCollectFloorAtomic(env, db, {
-    orderNo: order.orderNo,
-    sellingAgentId: ctx.agent.id,
-    baseMainTotal,
-    totalAmount: order.totalAmount,
-  });
-  if (!funding.funded) {
-    // 余额不足：安全回退订单状态至 awaiting_agent_funding，等待充值后重试
-    await revertAwaitingAgentFundingCasRepo(db, order.orderNo);
-    throw Errors.insufficientBalance(
-      `您的平台钱包余额仍不足以支付拿货底价 ¥${funding.floorAmount.toFixed(2)}，请先充值后再试`
-    );
-  }
+  let funding: Awaited<ReturnType<typeof deductAgentDirectCollectFloorAtomic>> = {
+    funded: false,
+    floorAmount: 0,
+    sellerUserId: 0,
+  };
+  let handledOutOfStock = false;
+  let fulfill: Awaited<ReturnType<typeof executeUnifiedFulfillment>>;
 
-  const availability = await checkSpecAvailability(env, {
-    productId: product.id,
-    productOwnerAgentId: product.ownerAgentId,
-    spec: selectedSpec,
-    specsCount: specs.length,
-    quantity: qty,
-    stockMode: product.stockMode || 'cards',
-    deliveryType: product.deliveryType || 'auto',
-    manualStock: product.manualStock || 0,
-    seatTotal: product.seatTotal || 5,
-    seatUsed: product.seatUsed || 0,
-  });
-
-  const fulfill = await executeUnifiedFulfillment(env, {
-    orderNo: order.orderNo,
-    channel: 'web',
-    paymentMethod: order.paymentMethod || 'epay',
-    productId: product.id,
-    productOwnerAgentId: product.ownerAgentId,
-    productTitle: order.productTitle,
-    spec: selectedSpec,
-    specsCount: specs.length,
-    quantity: qty,
-    stockMode: product.stockMode || 'cards',
-    deliveryType: product.deliveryType || 'auto',
-    contactEmail: order.contactEmail,
-    totalAmount: order.totalAmount,
-    originUrl,
-    customInputs: safeJsonParse<Record<string, string>>(order.customInputsJson || '{}', {}),
-    availability,
-  });
-
-  if (!fulfill.ok) {
-    // 补扣后遇到并发缺货：立即原子退还刚刚扣除的站长拿货底价，再标记履约失败
-    if (funding.floorAmount > 0 && funding.sellerUserId > 0) {
-      await refundDirectCollectFloorAtomicRepo(db, {
-        orderNo: order.orderNo,
-        sellingUserId: funding.sellerUserId,
-      });
+  try {
+    funding = await deductAgentDirectCollectFloorAtomic(env, db, {
+      orderNo: order.orderNo,
+      sellingAgentId: ctx.agent.id,
+      baseMainTotal,
+      totalAmount: order.totalAmount,
+    });
+    if (!funding.funded) {
+      await revertAwaitingAgentFundingCasRepo(db, order.orderNo);
+      handledOutOfStock = true;
+      throw Errors.insufficientBalance(
+        `您的平台钱包余额仍不足以支付拿货底价 ¥${funding.floorAmount.toFixed(2)}，请先充值后再试`
+      );
     }
-    await markTenantOrderFulfillFailedRepo(db, order.orderNo, fulfill.conflictError || '补发时库存不足');
-    throw Errors.conflict(fulfill.conflictError || '补发时库存不足，已自动退还拿货底价');
+
+    const postLocalStock = (mode: 'cards' | 'seats' | 'manual') =>
+      postBalanceOrderStock(db, order.orderNo, {
+        productId: product.id,
+        quantity: qty,
+        mode,
+      });
+
+    const priorClaimedCards = recoveringStuckRetry
+      ? await findClaimedCardsByOrderNoRepo(db, order.orderNo)
+      : [];
+    const resumed = recoveringStuckRetry
+      ? await tryResumeExistingFulfillment(env, db, order.orderNo, qty, priorClaimedCards, {
+          product,
+          specId: selectedSpec.id,
+          contactEmail: order.contactEmail,
+          channel: 'web',
+          selectedCardId,
+        })
+      : null;
+
+    if (resumed) {
+      fulfill = resumed;
+    } else {
+      const bundleItems = normalizeBundleItems(product.bundleItemsJson);
+      const availability = await checkOrderAvailabilityWithBundle(env, db, {
+        product,
+        selectedSpec,
+        specsCount: specs.length,
+        qty,
+        bundleItems,
+      });
+      if (upstreamOnly && !availability.hasHealthyUpstream) {
+        if (funding.floorAmount > 0 && funding.sellerUserId > 0) {
+          await refundDirectCollectFloorAtomicRepo(db, {
+            orderNo: order.orderNo,
+            sellingUserId: funding.sellerUserId,
+          });
+        }
+        await markTenantOrderFulfillFailedRepo(db, order.orderNo, '该规格仅支持上游履约，当前没有可用货源。');
+        handledOutOfStock = true;
+        throw Errors.conflict('该规格仅支持上游履约，当前没有可用货源。');
+      }
+      if (upstreamOnly) availability.forceUpstreamOnly = true;
+
+      fulfill = selectedCardId
+        ? await fulfillSelectedCardAtomically(env, db, {
+            orderNo: order.orderNo,
+            productId: product.id,
+            productOwnerAgentId: product.ownerAgentId,
+            specId: selectedSpec.id,
+            selectedCardId,
+            postLocalStock,
+          })
+        : bundleItems.length > 0
+          ? await executeBundleFulfillment(env, db, {
+              orderNo: order.orderNo,
+              productId: product.id,
+              bundleOwnerAgentId: product.ownerAgentId,
+              bundleItems,
+              qty,
+              contactEmail: order.contactEmail,
+              originUrl,
+              postLocalStock,
+            })
+          : await executeUnifiedFulfillment(env, {
+              orderNo: order.orderNo,
+              channel: 'web',
+              paymentMethod: order.paymentMethod || 'epay',
+              productId: product.id,
+              productOwnerAgentId: product.ownerAgentId,
+              productTitle: order.productTitle,
+              spec: selectedSpec,
+              specsCount: specs.length,
+              quantity: qty,
+              stockMode: product.stockMode || 'cards',
+              deliveryType: product.deliveryType || 'auto',
+              contactEmail: order.contactEmail,
+              totalAmount: order.totalAmount,
+              originUrl,
+              customInputs: safeJsonParse<Record<string, string>>(order.customInputsJson || '{}', {}),
+              availability,
+              priorCardClaims: priorClaimedCards,
+              postLocalStock,
+            });
+    }
+
+    if (!fulfill.ok) {
+      await rollbackBundleOrderClaimsRepo(db, order.orderNo).catch(() => false);
+      await rollbackLocalOrderStockCheckpointRepo(db, {
+        orderNo: order.orderNo,
+        productId: product.id,
+        quantity: qty,
+      }).catch(() => undefined);
+      if (funding.floorAmount > 0 && funding.sellerUserId > 0) {
+        await refundDirectCollectFloorAtomicRepo(db, {
+          orderNo: order.orderNo,
+          sellingUserId: funding.sellerUserId,
+        });
+      }
+      await markTenantOrderFulfillFailedRepo(db, order.orderNo, fulfill.conflictError || '补发时库存不足');
+      handledOutOfStock = true;
+      throw Errors.conflict(fulfill.conflictError || '补发时库存不足，已自动退还拿货底价');
+    }
+  } catch (err) {
+    if (!handledOutOfStock) {
+      const upAttempt = await findExistingUpstreamOrderForLocalNoRepo(db, order.orderNo).catch(() => null);
+      if (!upAttempt) {
+        await rollbackBundleOrderClaimsRepo(db, order.orderNo).catch(() => false);
+        await rollbackLocalOrderStockCheckpointRepo(db, {
+          orderNo: order.orderNo,
+          productId: product.id,
+          quantity: qty,
+        }).catch(() => undefined);
+        if (funding.funded && funding.floorAmount > 0 && funding.sellerUserId > 0) {
+          await refundDirectCollectFloorAtomicRepo(db, {
+            orderNo: order.orderNo,
+            sellingUserId: funding.sellerUserId,
+          }).catch(() => undefined);
+        }
+        await revertAwaitingAgentFundingCasRepo(db, order.orderNo).catch(() => undefined);
+      } else if (
+        upAttempt &&
+        ['pending', 'timeout_unknown', 'orphan', 'succeeded'].includes(upAttempt.status)
+      ) {
+        await markTenantOrderFulfillResultRepo(db, order.orderNo, {
+          status: 'upstream_pending',
+          commissionAmount: 0,
+          deliveredPayload: '',
+          fulfillmentSource: 'upstream',
+          upstreamSourceId: upAttempt.sourceId,
+          upstreamOrderNo: upAttempt.upstreamOrderNo || '',
+          upstreamCostTotal: Number(upAttempt.upstreamCost || 0),
+          upstreamStatus: 'pending',
+          upstreamError: err instanceof Error ? err.message : '上游采购状态待轮询确认',
+        }).catch(() => undefined);
+      }
+    }
+    if (err instanceof AppError) throw err;
+    throw err;
   }
 
   let commissionAmount = 0;
@@ -396,7 +433,22 @@ export async function retryAgentOrderFunding(
   });
 
   if (fulfill.orderStatus === 'delivered' || fulfill.orderStatus === 'paid') {
-    await settleAffiliateRewardForOrder(env, order.orderNo).catch(() => undefined);
+    await dispatchBusinessWebhookEvent(
+      env,
+      fulfill.orderStatus === 'delivered' ? 'order.delivered' : 'order.created',
+      {
+        order_no: order.orderNo,
+        public_order_no: order.publicOrderNo || order.orderNo,
+        product_id: order.productId,
+        product_title: order.productTitle,
+        spec_id: selectedSpec.id,
+        quantity: qty,
+        total_amount: order.totalAmount,
+        contact_email: order.contactEmail,
+        status: fulfill.orderStatus,
+        custom_inputs: safeJsonParse<Record<string, string>>(order.customInputsJson || '{}', {}),
+      }
+    ).catch(() => undefined);
     if (order.publicOrderNo) {
       await sendQueuedOrderEmails(env, order.agentId ?? 0, order.publicOrderNo).catch(() => undefined);
     }
@@ -409,5 +461,6 @@ export async function retryAgentOrderFunding(
     `状态：${fulfill.orderStatus}`,
   ]);
 
+  bumpEdgeCacheVersion({ scope: 'catalog', tenantAgentId: ctx.agent.id });
   return { ok: true, status: fulfill.orderStatus };
 }

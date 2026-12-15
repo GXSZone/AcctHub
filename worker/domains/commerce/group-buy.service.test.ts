@@ -1,7 +1,7 @@
 import { parseUtcDateTimeMs } from '@shared/domain/commerce-modes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestD1Database } from '../../../tests/integration/helpers/test-d1';
-import { categories, categoryGroups, groupBuySessions, products, users } from '../../db/schema/index';
+import { categories, categoryGroups, groupBuySessions, orders, products, users } from '../../db/schema/index';
 import { hashPassword } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { joinGroupBuySessionAtomicRepo } from './group-buy.repo';
@@ -119,6 +119,19 @@ describe('group-buy.service UTC 时区解析与 SQLite datetime() 语义一致�
       code: 'GBTZ2026',
     });
     expect(checked.groupPrice).toBe(80);
+
+    await db.insert(orders).values({
+      orderNo: 'AH-TZ-BEFORE',
+      userId: member.id,
+      productId: prod.id,
+      productTitle: prod.title,
+      quantity: 1,
+      unitPrice: 80,
+      totalAmount: 80,
+      status: 'processing',
+      paymentMethod: 'balance',
+      contactEmail: member.email,
+    });
 
     const repoBeforeExpiry = await joinGroupBuySessionAtomicRepo(db, {
       sessionId: session.id,

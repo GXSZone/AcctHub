@@ -16,6 +16,8 @@ import type { AppDatabase } from '../../infra/db';
 import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
 import {
   buildMarkImmediateRiskFlashSaleStatement,
+  buildMarkImmediateRiskGroupBuyStatement,
+  buildMarkImmediateRiskSelectedCardStatement,
   clearBalanceOrderStock,
 } from './orders.balance-recovery.repo';
 import { orderAbortRequested, orderHasWalletActivity } from './orders.wallet.repo';
@@ -241,7 +243,15 @@ export async function finalizeProcessingOrderCas(
   db: AppDatabase,
   orderNo: string,
   patch: Partial<typeof orders.$inferInsert>,
-  options?: { guard?: SQL; clearStock?: boolean; riskFlashSaleQty?: number }
+  options?: {
+    guard?: SQL;
+    clearStock?: boolean;
+    riskFlashSaleQty?: number;
+    riskFlashSaleStartAt?: string;
+    riskFlashSaleEndAt?: string;
+    riskGroupBuyMarker?: number;
+    riskSelectedCardId?: number;
+  }
 ): Promise<{ updated: boolean; current: OrderRow | null }> {
   const finalize = db
     .update(orders)
@@ -261,10 +271,27 @@ export async function finalizeProcessingOrderCas(
       ? [countUpstreamSaleAfterDelivery(db, orderNo)]
       : [];
   const clear = options?.clearStock ? [clearBalanceOrderStock(db, orderNo)] : [];
-  const riskFlashMarkers =
-    patch.status === 'risk_review' && (options?.riskFlashSaleQty ?? 0) > 0
-      ? [buildMarkImmediateRiskFlashSaleStatement(db, orderNo, options?.riskFlashSaleQty)]
-      : [];
+  const riskFlashMarkers = [
+    ...(patch.status === 'risk_review' && (options?.riskFlashSaleQty ?? 0) > 0
+      ? [
+          buildMarkImmediateRiskFlashSaleStatement(
+            db,
+            orderNo,
+            options?.riskFlashSaleQty,
+            options?.riskFlashSaleStartAt,
+            options?.riskFlashSaleEndAt
+          ),
+        ]
+      : []),
+    ...(patch.status === 'risk_review' &&
+    options?.riskGroupBuyMarker !== undefined &&
+    options.riskGroupBuyMarker !== 0
+      ? [buildMarkImmediateRiskGroupBuyStatement(db, orderNo, options.riskGroupBuyMarker)]
+      : []),
+    ...(patch.status === 'risk_review' && (options?.riskSelectedCardId ?? 0) > 0
+      ? [buildMarkImmediateRiskSelectedCardStatement(db, orderNo, Number(options?.riskSelectedCardId))]
+      : []),
+  ];
   const rows =
     sales.length || rewards.length || clear.length || riskFlashMarkers.length
       ? (await db.batch([finalize, ...sales, ...rewards, ...clear, ...riskFlashMarkers]))[0]
@@ -327,7 +354,9 @@ export async function listUserOrdersOnSite(
   tenantAgentId: number | null,
   cursor?: number
 ): Promise<OrderWithProductWarranty[]> {
-  const siteCond = tenantAgentId ? eq(orders.agentId, tenantAgentId) : isNull(orders.agentId);
+  const siteCond = tenantAgentId
+    ? eq(orders.agentId, tenantAgentId)
+    : or(isNull(orders.agentId), eq(orders.agentId, 0));
   return db
     .select({
       order: orders,
@@ -348,7 +377,9 @@ export async function lookupOrdersOnSite(
   tenantAgentId: number | null,
   ownerId?: number
 ): Promise<OrderWithProductWarranty[]> {
-  const siteCond = tenantAgentId ? eq(orders.agentId, tenantAgentId) : isNull(orders.agentId);
+  const siteCond = tenantAgentId
+    ? eq(orders.agentId, tenantAgentId)
+    : or(isNull(orders.agentId), eq(orders.agentId, 0));
   return db
     .select({
       order: orders,
