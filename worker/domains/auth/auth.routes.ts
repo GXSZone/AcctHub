@@ -52,7 +52,7 @@ authRoutes.post('/forgot-password', async (c) => {
 
 authRoutes.post('/reset-password', async (c) => {
   const input = await parseJsonBody(c, authResetPasswordSchema);
-  return c.json(await confirmPasswordReset(c.env, c.get('tenant'), input));
+  return c.json(await confirmPasswordReset(c.env, c.get('tenant'), input, c.req.raw));
 });
 
 authRoutes.post('/change-password', async (c) => {
@@ -85,7 +85,7 @@ authRoutes.post('/sso/issue', async (c) => {
 
 authRoutes.post('/sso/exchange', async (c) => {
   const input = await parseJsonBody(c, ssoExchangeInputSchema);
-  return c.json(await exchangeTenantSsoTicket(c.env, c.get('tenant'), input.ticket));
+  return c.json(await exchangeTenantSsoTicket(c.env, c.get('tenant'), input.ticket, c.req.raw));
 });
 
 if (typeof __ACCTHUB_SANDBOX__ !== 'undefined' && __ACCTHUB_SANDBOX__) {

@@ -15,6 +15,7 @@ import { safeJsonParse } from '../../infra/http';
 import { drainMailOutbox } from '../../infra/mail.outbox';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { importInventoryCredentials } from '../catalog/inventory-credentials.repo';
+import { assertValidBundleItems } from '../commerce/bundle.service';
 import { findProductById } from '../payment/payment.order.repo';
 import {
   createProductRepo,
@@ -94,7 +95,12 @@ export async function createAdminProduct(
   const warrantySummary =
     String(b.warranty_summary || '').trim() || buildWarrantySummaryTemplate(warrantyType, warrantyDays);
 
-  const id = await createProductRepo(createDb(env.DB), {
+  const db = createDb(env.DB);
+  const normalizedBundleItems = normalizeBundleItems(b.bundle_items);
+  if (normalizedBundleItems.length > 0) {
+    await assertValidBundleItems(db, { ownerAgentId: 0, bundleItems: normalizedBundleItems });
+  }
+  const id = await createProductRepo(db, {
     categoryId: Number(b.category_id),
     slug,
     title: String(b.title || '新商品'),
@@ -139,7 +145,7 @@ export async function createAdminProduct(
     flashSaleStartAt: String(b.flash_sale_start_at || '').trim(),
     flashSaleEndAt: String(b.flash_sale_end_at || '').trim(),
     flashSaleLimit: Math.max(0, Math.floor(Number(b.flash_sale_limit || 0))),
-    bundleItemsJson: JSON.stringify(normalizeBundleItems(b.bundle_items)),
+    bundleItemsJson: JSON.stringify(normalizedBundleItems),
     groupBuyEnabled: b.group_buy_enabled ? 1 : 0,
     groupBuySize: Math.max(2, Math.min(20, Math.floor(Number(b.group_buy_size || 2)))),
     groupBuyPrice:
@@ -267,7 +273,15 @@ export async function updateAdminProduct(
     patch.flashSaleLimit = Math.max(0, Math.floor(Number(b.flash_sale_limit || 0)));
   }
   if (b.bundle_items !== undefined) {
-    patch.bundleItemsJson = JSON.stringify(normalizeBundleItems(b.bundle_items));
+    const normalizedBundleItems = normalizeBundleItems(b.bundle_items);
+    if (normalizedBundleItems.length > 0) {
+      await assertValidBundleItems(db, {
+        ownerAgentId: 0,
+        selfProductId: id,
+        bundleItems: normalizedBundleItems,
+      });
+    }
+    patch.bundleItemsJson = JSON.stringify(normalizedBundleItems);
   }
   if (b.group_buy_enabled !== undefined) patch.groupBuyEnabled = b.group_buy_enabled ? 1 : 0;
   if (b.group_buy_size !== undefined) {

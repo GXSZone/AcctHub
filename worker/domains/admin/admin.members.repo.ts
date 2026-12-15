@@ -1,17 +1,30 @@
 import { RECOGNIZED_ORDER_STATUSES } from '@shared/domain/order-finance';
 import type { AdminMembersQuery, UserAccountStatus } from '@shared/index';
-import { and, desc, eq, inArray, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, inArray, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import {
   agents,
+  oauthAuthStates,
+  oauthExchangeTickets,
   orders,
+  passwordResetCodes,
   promoTransactions,
   rechargeRecords,
+  tenantSsoTickets,
   userLoginLogs,
+  userOauthIdentities,
   userSessions,
   users,
+  userTotpVault,
   walletTransactions,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import { containsInsensitiveLike } from '../../infra/sql-like';
+import {
+  accountCanPost,
+  commitWalletEvent,
+  walletEventKey,
+  walletPosting,
+} from '../account/wallet-event.repo';
 
 /** 分页查询全站会员列表及关联分站、代理身份与消费统计（100% Drizzle ORM） */
 export async function queryAdminMembersRepo(db: AppDatabase, query: AdminMembersQuery) {
@@ -19,7 +32,7 @@ export async function queryAdminMembersRepo(db: AppDatabase, query: AdminMembers
   const roleCond = query.role !== 'all' ? eq(users.role, query.role) : undefined;
   const statusCond = query.status !== 'all' ? eq(users.status, query.status) : undefined;
   const searchCond = q
-    ? or(like(sql`lower(${users.email})`, `%${q}%`), like(sql`lower(${users.displayName})`, `%${q}%`))
+    ? or(containsInsensitiveLike(users.email, q), containsInsensitiveLike(users.displayName, q))
     : undefined;
   const whereCond = and(roleCond, statusCond, searchCond);
   const offset = (query.page - 1) * query.page_size;
@@ -151,35 +164,57 @@ export async function queryAdminMembersRepo(db: AppDatabase, query: AdminMembers
   };
 }
 
-/** 强制撤销指定会员的全部活跃登录会话并递增 sessionVersion */
-export async function revokeMemberSessionsRepo(db: AppDatabase, userId: number): Promise<void> {
+/** 强制撤销指定非管理员会员的全部活跃登录会话、未核销 SSO/OAuth 票据、在途绑定态与密码重置码，并递增 sessionVersion */
+export async function revokeMemberSessionsRepo(db: AppDatabase, userId: number): Promise<boolean> {
+  const updated = await db
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(and(eq(users.id, userId), ne(users.role, 'admin')))
+    .returning({ id: users.id });
+  if (updated.length !== 1) return false;
   await db.batch([
-    db
-      .update(users)
-      .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, userId)),
     db.delete(userSessions).where(eq(userSessions.userId, userId)),
+    db.delete(tenantSsoTickets).where(eq(tenantSsoTickets.userId, userId)),
+    db.delete(oauthExchangeTickets).where(eq(oauthExchangeTickets.userId, userId)),
+    db.delete(oauthAuthStates).where(eq(oauthAuthStates.bindUserId, userId)),
+    db
+      .delete(passwordResetCodes)
+      .where(and(eq(passwordResetCodes.userId, userId), isNull(passwordResetCodes.usedAt))),
   ]);
+  return true;
 }
 
-/** 原子更新会员风控状态（冻结或拉黑时同步递增 sessionVersion 并立即清空全部活跃会话） */
+/** 原子更新非管理员会员风控状态（冻结或拉黑时同步递增 sessionVersion 并立即清空全部活跃会话、SSO/OAuth 票据、绑定态与未用重置码） */
 export async function updateMemberStatusRepo(
   db: AppDatabase,
   userId: number,
   status: UserAccountStatus,
   statusNote: string
-): Promise<void> {
+): Promise<boolean> {
   if (status === 'active') {
-    await db.update(users).set({ status, statusNote }).where(eq(users.id, userId));
-    return;
-  }
-  await db.batch([
-    db
+    const updated = await db
       .update(users)
-      .set({ status, statusNote, sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, userId)),
+      .set({ status, statusNote })
+      .where(and(eq(users.id, userId), ne(users.role, 'admin')))
+      .returning({ id: users.id });
+    return updated.length === 1;
+  }
+  const updated = await db
+    .update(users)
+    .set({ status, statusNote, sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(and(eq(users.id, userId), ne(users.role, 'admin')))
+    .returning({ id: users.id });
+  if (updated.length !== 1) return false;
+  await db.batch([
     db.delete(userSessions).where(eq(userSessions.userId, userId)),
+    db.delete(tenantSsoTickets).where(eq(tenantSsoTickets.userId, userId)),
+    db.delete(oauthExchangeTickets).where(eq(oauthExchangeTickets.userId, userId)),
+    db.delete(oauthAuthStates).where(eq(oauthAuthStates.bindUserId, userId)),
+    db
+      .delete(passwordResetCodes)
+      .where(and(eq(passwordResetCodes.userId, userId), isNull(passwordResetCodes.usedAt))),
   ]);
+  return true;
 }
 
 /** 检查会员是否存在不可物理删除的财务/订单/代理关联记录（保障全站资金守恒不被破坏） */
@@ -206,11 +241,132 @@ export async function countMemberFinancialBindingsRepo(db: AppDatabase, userId: 
   };
 }
 
-/** 物理删除无财务关联的空/测试注册会员账号 */
-export async function deleteCleanMemberRepo(db: AppDatabase, userId: number): Promise<void> {
-  await db.batch([
-    db.delete(userSessions).where(eq(userSessions.userId, userId)),
-    db.delete(userLoginLogs).where(eq(userLoginLogs.userId, userId)),
-    db.delete(users).where(eq(users.id, userId)),
+/** 原子为非管理员会员执行余额调账（SQL 层强校验非管理员身份与余额下限，防止竞态提权改账） */
+export async function commitNonAdminMemberBalanceAdjustRepo(
+  db: AppDatabase,
+  input: { userId: number; amount: number; refNo: string; note: string }
+): Promise<{ applied: boolean }> {
+  const isNonAdminUser = exists(
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, input.userId), ne(users.role, 'admin')))
+  );
+  return commitWalletEvent(
+    db,
+    {
+      eventKey: walletEventKey('admin-balance-adjust', input.refNo),
+      amount: input.amount,
+      when: and(accountCanPost(db, input.userId, input.amount), isNonAdminUser),
+    },
+    (owned) =>
+      walletPosting(db, owned, {
+        userId: input.userId,
+        amount: input.amount,
+        type: 'admin_adjust',
+        refNo: input.refNo,
+        note: input.note,
+      })
+  );
+}
+
+/** 物理删除无财务关联的非管理员空/测试注册会员账号（单语句 SQL 原子校验非管理员、零余额及无订单/流水/代理绑定） */
+export async function deleteCleanMemberRepo(db: AppDatabase, userId: number): Promise<boolean> {
+  const cleanMemberGuard = and(
+    eq(users.id, userId),
+    ne(users.role, 'admin'),
+    sql`ABS(COALESCE(${users.balance}, 0)) <= 0.001 AND ABS(COALESCE(${users.promoBalance}, 0)) <= 0.001`,
+    notExists(db.select({ id: orders.id }).from(orders).where(eq(orders.userId, userId))),
+    notExists(
+      db
+        .select({ id: walletTransactions.id })
+        .from(walletTransactions)
+        .where(eq(walletTransactions.userId, userId))
+    ),
+    notExists(
+      db
+        .select({ id: promoTransactions.id })
+        .from(promoTransactions)
+        .where(eq(promoTransactions.userId, userId))
+    ),
+    notExists(
+      db.select({ id: rechargeRecords.id }).from(rechargeRecords).where(eq(rechargeRecords.userId, userId))
+    ),
+    notExists(db.select({ id: agents.id }).from(agents).where(eq(agents.userId, userId)))
+  );
+  const claimed = await db
+    .update(users)
+    .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(cleanMemberGuard)
+    .returning({ id: users.id });
+  if (claimed.length !== 1) return false;
+
+  const [deletedUser] = await db.batch([
+    db.delete(users).where(cleanMemberGuard).returning({ id: users.id }),
+    db
+      .delete(userSessions)
+      .where(
+        and(
+          eq(userSessions.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(tenantSsoTickets)
+      .where(
+        and(
+          eq(tenantSsoTickets.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(oauthExchangeTickets)
+      .where(
+        and(
+          eq(oauthExchangeTickets.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(oauthAuthStates)
+      .where(
+        and(
+          eq(oauthAuthStates.bindUserId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(userOauthIdentities)
+      .where(
+        and(
+          eq(userOauthIdentities.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(passwordResetCodes)
+      .where(
+        and(
+          eq(passwordResetCodes.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(userTotpVault)
+      .where(
+        and(
+          eq(userTotpVault.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
+    db
+      .delete(userLoginLogs)
+      .where(
+        and(
+          eq(userLoginLogs.userId, userId),
+          notExists(db.select({ id: users.id }).from(users).where(eq(users.id, userId)))
+        )
+      ),
   ]);
+  return deletedUser.length === 1;
 }

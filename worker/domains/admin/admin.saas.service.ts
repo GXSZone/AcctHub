@@ -1,11 +1,77 @@
 import type { Env } from '../../env';
-import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
+import { getCloudflareSaasConfig, isValidCustomDomain, normalizeHostname } from '../../infra/cloudflare-saas';
 import { maskSecret } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
+import { Errors } from '../../infra/errors';
 import { bumpEdgeCacheVersion } from '../../infra/security';
 import { sealSiteCredential } from '../../infra/site-credential';
+import { listActiveOrPendingCustomDomainHostnamesRepo } from '../tenant/domain-auth.repo';
 import { getGlobalSaasPolicyRepo, parseHostnameList } from '../tenant/tenant-settings.repo';
 import { upsertSiteSettingRepo } from './admin.catalog.repo';
+
+function sanitizeOptionalSaasDomain(raw: string, label: string): string {
+  const cleaned = normalizeHostname(raw);
+  if (!cleaned) return '';
+  if (!isValidCustomDomain(cleaned)) {
+    throw Errors.validation(`${label}格式无效，请填写合法的独立域名（如 edge.yourdomain.com）`);
+  }
+  return cleaned;
+}
+
+function isSameOrRelatedDomain(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+}
+
+function assertDisjointSaasDomains(params: {
+  mainHostnames: string[];
+  neutralBaseDomain: string;
+  cnameTarget: string;
+  existingTenantDomains?: string[];
+}): void {
+  const { mainHostnames, neutralBaseDomain, cnameTarget, existingTenantDomains = [] } = params;
+  if (neutralBaseDomain && cnameTarget && isSameOrRelatedDomain(neutralBaseDomain, cnameTarget)) {
+    throw Errors.validation(
+      '免费二级域基座与 SaaS CNAME 接入域不能相同或互为子域名，否则将触发反溯源 404 拦截'
+    );
+  }
+  if (cnameTarget) {
+    if (mainHostnames.some((h) => isSameOrRelatedDomain(h, cnameTarget))) {
+      throw Errors.validation('主站白名单域名不能与 SaaS CNAME 接入域相同或互为父子域名');
+    }
+    const tenantCnameConflict = existingTenantDomains.find((t) => isSameOrRelatedDomain(t, cnameTarget));
+    if (tenantCnameConflict) {
+      throw Errors.validation(
+        `SaaS CNAME 接入域与已绑定分站独立域名「${tenantCnameConflict}」冲突，将导致该分站触发反溯源 404 拦截`
+      );
+    }
+  }
+  if (neutralBaseDomain) {
+    if (mainHostnames.some((h) => isSameOrRelatedDomain(h, neutralBaseDomain))) {
+      throw Errors.validation(
+        '主站白名单域名不能与免费二级域基座相同或互为父子域名，否则将触发分站泛子域劫持'
+      );
+    }
+    const tenantNeutralConflict = existingTenantDomains.find((t) =>
+      isSameOrRelatedDomain(t, neutralBaseDomain)
+    );
+    if (tenantNeutralConflict) {
+      throw Errors.validation(
+        `免费二级域基座与已绑定分站独立域名「${tenantNeutralConflict}」冲突，请更换二级域基座`
+      );
+    }
+  }
+  if (existingTenantDomains.length > 0 && mainHostnames.length > 0) {
+    const mainTenantConflict = mainHostnames.find((h) =>
+      existingTenantDomains.some((t) => isSameOrRelatedDomain(h, t))
+    );
+    if (mainTenantConflict) {
+      throw Errors.validation(
+        `主站白名单域名「${mainTenantConflict}」与已绑定分站独立域名相同或互为父子域名，不可重叠`
+      );
+    }
+  }
+}
 
 /** 更新反溯源中性域、Cloudflare for SaaS、开户抽成与代理提现手续费比例 */
 export async function updateSaasConfig(
@@ -21,18 +87,33 @@ export async function updateSaasConfig(
   }
 ) {
   const db = createDb(env.DB);
-  const stripDomain = (v: string) =>
-    v
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '');
+  const [curCfg, curPolicy, existingTenantDomains] = await Promise.all([
+    getCloudflareSaasConfig(env),
+    getGlobalSaasPolicyRepo(db, env.MAIN_HOSTNAMES),
+    listActiveOrPendingCustomDomainHostnamesRepo(db),
+  ]);
+
+  const nextNeutral =
+    body.neutral_base_domain !== undefined
+      ? sanitizeOptionalSaasDomain(body.neutral_base_domain, '免费二级域基座')
+      : curCfg.neutralBaseDomain;
+  const nextCname =
+    body.saas_cname_target !== undefined
+      ? sanitizeOptionalSaasDomain(body.saas_cname_target, 'SaaS CNAME 接入域')
+      : curCfg.cnameTarget;
+
+  assertDisjointSaasDomains({
+    mainHostnames: curPolicy.mainHostnames,
+    neutralBaseDomain: nextNeutral,
+    cnameTarget: nextCname,
+    existingTenantDomains,
+  });
 
   if (body.neutral_base_domain !== undefined) {
-    await upsertSiteSettingRepo(db, 'neutral_base_domain', stripDomain(body.neutral_base_domain));
+    await upsertSiteSettingRepo(db, 'neutral_base_domain', nextNeutral);
   }
   if (body.saas_cname_target !== undefined) {
-    await upsertSiteSettingRepo(db, 'saas_cname_target', stripDomain(body.saas_cname_target));
+    await upsertSiteSettingRepo(db, 'saas_cname_target', nextCname);
   }
   if (body.cf_saas_zone_id !== undefined) {
     await upsertSiteSettingRepo(db, 'cf_saas_zone_id', body.cf_saas_zone_id.trim());
@@ -51,7 +132,7 @@ export async function updateSaasConfig(
     const wdPct = Number(Math.min(30, Math.max(0, Number(body.agent_withdrawal_fee_pct) || 0)).toFixed(2));
     await upsertSiteSettingRepo(db, 'agent_withdrawal_fee_pct', String(wdPct));
   }
-  bumpEdgeCacheVersion();
+  bumpEdgeCacheVersion({ scope: 'bootstrap' });
   return { ok: true };
 }
 
@@ -92,8 +173,31 @@ export async function updateAdminSaasPolicy(
 ) {
   const db = createDb(env.DB);
   if (body.main_hostnames !== undefined) {
-    const cleaned = parseHostnameList(body.main_hostnames).join(',');
-    await upsertSiteSettingRepo(db, 'main_hostnames', cleaned);
+    const parsedHosts = parseHostnameList(body.main_hostnames);
+    for (const h of parsedHosts) {
+      if (!isValidCustomDomain(h)) {
+        throw Errors.validation(`主站白名单域名「${h}」格式无效，请填写合法域名`);
+      }
+    }
+    const [curCfg, existingTenantDomains] = await Promise.all([
+      getCloudflareSaasConfig(env),
+      listActiveOrPendingCustomDomainHostnamesRepo(db),
+    ]);
+    const nextNeutral =
+      body.neutral_base_domain !== undefined
+        ? sanitizeOptionalSaasDomain(body.neutral_base_domain, '免费二级域基座')
+        : curCfg.neutralBaseDomain;
+    const nextCname =
+      body.saas_cname_target !== undefined
+        ? sanitizeOptionalSaasDomain(body.saas_cname_target, 'SaaS CNAME 接入域')
+        : curCfg.cnameTarget;
+    assertDisjointSaasDomains({
+      mainHostnames: [...new Set([...parseHostnameList(env.MAIN_HOSTNAMES), ...parsedHosts])],
+      neutralBaseDomain: nextNeutral,
+      cnameTarget: nextCname,
+      existingTenantDomains,
+    });
+    await upsertSiteSettingRepo(db, 'main_hostnames', parsedHosts.join(','));
   }
   if (body.saas_allow_own_payment_global !== undefined) {
     await upsertSiteSettingRepo(
@@ -124,6 +228,6 @@ export async function updateAdminSaasPolicy(
     cf_saas_api_token: body.cf_saas_api_token,
     clear_cf_token: body.clear_cf_saas_token,
   });
-  bumpEdgeCacheVersion();
+  bumpEdgeCacheVersion({ scope: ['bootstrap', 'catalog'] });
   return { ok: true, ...(await getAdminSaasPolicy(env)) };
 }

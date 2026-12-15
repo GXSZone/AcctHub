@@ -1,4 +1,5 @@
 import type { AccountAffiliateQuery } from '@shared/contracts/account.contract';
+import { normalizeCanonicalEmailIdentity } from '@shared/domain/email-identity';
 import { roundCurrency } from '@shared/domain/money';
 import type { Env } from '../../env';
 import { type AppDatabase, createDb } from '../../infra/db';
@@ -6,6 +7,7 @@ import {
   assignUserReferralCodeIfEmptyRepo,
   findUserByReferralCodeRepo,
   getUserPromoMetaRepo,
+  hasReferrerRecentIpOverlapRepo,
   loadAffiliateConfigRepo,
   loadUserAffiliateDashboardRepo,
   saveSiteAffiliateConfigRepo,
@@ -44,18 +46,35 @@ export async function ensureUserReferralCode(db: AppDatabase, userId: number): P
   return `AH${userId.toString(36).toUpperCase().padStart(6, '0')}`;
 }
 
-/** 注册时解析推荐码归因：仅在当前站点开启推广活动且同站存在该推荐人时绑定，严格跨站隔离 */
+/**
+ * 注册时解析推荐码归因：
+ * 1) 仅在当前站点开启推广活动且同站存在活跃非拉黑推荐人时允许绑定，严格跨站隔离；
+ * 2) 防马甲自邀：拦截与推荐人同邮箱主体（+tag 子地址 / Gmail 点号别名）及同真实客户端 IP 的自注册绑定。
+ */
 export async function resolveReferrerUserIdOnRegister(
   db: AppDatabase,
   referralCode: string | undefined,
-  siteAgentId: number
+  siteAgentId: number,
+  antiSybil?: { registrantEmail?: string; clientIp?: string }
 ): Promise<number | null> {
   const trimmed = (referralCode || '').trim();
   if (!trimmed) return null;
   const cfg = await loadAffiliateConfigRepo(db, siteAgentId);
   if (!cfg.enabled) return null;
   const referrer = await findUserByReferralCodeRepo(db, trimmed, siteAgentId);
-  return referrer ? referrer.id : null;
+  if (!referrer) return null;
+
+  if (antiSybil?.registrantEmail) {
+    const registrantIdentity = normalizeCanonicalEmailIdentity(antiSybil.registrantEmail);
+    const referrerIdentity = normalizeCanonicalEmailIdentity(referrer.email);
+    if (registrantIdentity && registrantIdentity === referrerIdentity) {
+      return null;
+    }
+  }
+  if (antiSybil?.clientIp && (await hasReferrerRecentIpOverlapRepo(db, referrer.id, antiSybil.clientIp))) {
+    return null;
+  }
+  return referrer.id;
 }
 
 /** 校验当前站点新注册会员是否需要发放专属邀请码 */
@@ -115,9 +134,9 @@ export async function reservePromoBalanceForOrder(
 
 /**
  * 订单付款并成功履约后，按当前站点独立推广规则为推荐人结算不可提现推广消费金：
- * 1. 仅按订单所属站点（主站 siteId=0 或分站 siteId=agentId）读取独立开关、比例与单笔封顶；
- * 2. 推荐关系严格跨站隔离（允许同站会员及分站所属活跃店长绑定各自站点普通买家）；
- * 3. 仅限普通会员（buyer.role === 'user'），代理/店主自购订单不产佣且禁用自邀；
+ * 1. 仅限平台代收零售订单（settlement_mode === 'platform_collect'），严禁分站直收凭空铸造平台消费金；
+ * 2. 分站订单返佣上限同步受该单分站零售毛利硬封顶，杜绝 0 加价高返佣套空备付金；
+ * 3. 推荐关系严格跨站隔离、推荐人须处于 active 状态，且成单实时拦截同收货邮箱主体与同真实 IP 马甲自买刷佣；
  * 4. 计佣基数仅为实付现金/主余额 totalAmount（排除推广金抵扣额，防循环滚雪球）且 >= 最低门槛。
  */
 export async function settleAffiliateRewardForOrder(env: Env, orderNo: string): Promise<number> {

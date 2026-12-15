@@ -1,8 +1,15 @@
-import { and, desc, eq, exists, inArray, ne, not, or, sql } from 'drizzle-orm';
-import { orders, paymentIntents, walletEvents } from '../../db/schema/index';
+import { and, desc, eq, exists, inArray, ne, notExists, or, sql } from 'drizzle-orm';
+import { orderRefunds, orders, paymentIntents } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
-import { walletEventKey } from '../account/wallet-event.repo';
-import { buildClearImmediateRiskFlashSaleStatement } from '../orders/orders.balance-recovery.repo';
+import { containsInsensitiveLike } from '../../infra/sql-like';
+import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
+import {
+  buildClearImmediateRiskFlashSaleStatement,
+  clearBalanceOrderStock,
+} from '../orders/orders.balance-recovery.repo';
+import { clearRefundedDirectCollectFloorEventsRepo } from '../payment/payment-posting.repo';
+
+export { clearRefundedDirectCollectFloorEventsRepo };
 
 export async function searchAdminOrdersRepo(
   db: AppDatabase,
@@ -10,14 +17,13 @@ export async function searchAdminOrdersRepo(
 ) {
   const conds = [];
   if (query.q) {
-    const pattern = `%${query.q.toLowerCase()}%`;
     conds.push(
       or(
-        sql`lower(${orders.orderNo}) LIKE ${pattern}`,
-        sql`lower(${orders.publicOrderNo}) LIKE ${pattern}`,
-        sql`lower(${orders.contactEmail}) LIKE ${pattern}`,
-        sql`lower(${orders.buyerIp}) LIKE ${pattern}`,
-        sql`lower(${orders.productTitle}) LIKE ${pattern}`
+        containsInsensitiveLike(orders.orderNo, query.q),
+        containsInsensitiveLike(orders.publicOrderNo, query.q),
+        containsInsensitiveLike(orders.contactEmail, query.q),
+        containsInsensitiveLike(orders.buyerIp, query.q),
+        containsInsensitiveLike(orders.productTitle, query.q)
       )
     );
   }
@@ -48,10 +54,14 @@ export async function lockOrderForAdminFulfillCasRepo(
   orderNo: string,
   allowedStatuses: string[]
 ): Promise<boolean> {
+  const activeRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
   const locked = await db
     .update(orders)
     .set({ status: 'processing' })
-    .where(and(eq(orders.orderNo, orderNo), inArray(orders.status, allowedStatuses)))
+    .where(and(eq(orders.orderNo, orderNo), inArray(orders.status, allowedStatuses), notExists(activeRefund)))
     .returning({ id: orders.id });
   return locked.length === 1;
 }
@@ -71,10 +81,19 @@ export async function completeAdminOrderFulfillRepo(
   db: AppDatabase,
   orderNo: string,
   patch: Partial<typeof orders.$inferInsert>
-): Promise<void> {
-  const updateOrder = db.update(orders).set(patch).where(eq(orders.orderNo, orderNo));
+): Promise<boolean> {
+  const activeRefund = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
+  const updateOrder = db
+    .update(orders)
+    .set(patch)
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing'), notExists(activeRefund)))
+    .returning({ id: orders.id });
   if (patch.status && patch.status !== 'risk_review') {
-    await db.batch([
+    const rewards = await prepareAffiliateRewardAfterOrderFinalization(db, orderNo, patch.status);
+    const [updated] = await db.batch([
       updateOrder,
       buildClearImmediateRiskFlashSaleStatement(
         db,
@@ -86,36 +105,11 @@ export async function completeAdminOrderFulfillRepo(
             .where(and(eq(orders.orderNo, orderNo), ne(orders.status, 'risk_review')))
         )
       ),
+      ...(patch.status !== 'processing' ? [clearBalanceOrderStock(db, orderNo)] : []),
+      ...rewards,
     ]);
-    return;
+    return updated.length === 1;
   }
-  await updateOrder;
-}
-
-/**
- * 仅当订单处于 processing 锁定态且同时存在直收底价扣款与退还事件（已借已还净额为 0）时，
- * 原子清除旧事件对，使管理员补货后二次放行可重新扣底价，同时完整保留不可变钱包流水。
- */
-export async function clearRefundedDirectCollectFloorEventsRepo(
-  db: AppDatabase,
-  orderNo: string
-): Promise<void> {
-  const debitKey = walletEventKey('direct-collect-floor', orderNo);
-  const refundKey = walletEventKey('direct-collect-floor-refund', orderNo);
-  const isProcessing = exists(
-    db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'processing')))
-  );
-  const hasRefund = exists(
-    db.select({ key: walletEvents.eventKey }).from(walletEvents).where(eq(walletEvents.eventKey, refundKey))
-  );
-  const hasDebit = exists(
-    db.select({ key: walletEvents.eventKey }).from(walletEvents).where(eq(walletEvents.eventKey, debitKey))
-  );
-  await db.batch([
-    db.delete(walletEvents).where(and(eq(walletEvents.eventKey, debitKey), isProcessing, hasRefund)),
-    db.delete(walletEvents).where(and(eq(walletEvents.eventKey, refundKey), isProcessing, not(hasDebit))),
-  ]);
+  const updated = await updateOrder;
+  return updated.length === 1;
 }

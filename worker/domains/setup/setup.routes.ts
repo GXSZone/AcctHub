@@ -6,6 +6,11 @@ import { getSetupStatus, initializeSystemSetup } from './setup.service';
 
 export const setupRoutes = new Hono<AppBindings>();
 
+setupRoutes.use('*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  await next();
+});
+
 setupRoutes.get('/status', async (c) => c.json(await getSetupStatus(c.env)));
 
 setupRoutes.post('/initialize', async (c) => {

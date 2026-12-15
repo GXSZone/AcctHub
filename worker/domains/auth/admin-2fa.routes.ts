@@ -24,11 +24,11 @@ admin2FaRoutes.post('/setup', async (c) => {
 admin2FaRoutes.post('/enable', async (c) => {
   const admin = c.get('user');
   const body = await parseJsonBody(c, admin2FaEnableSchema);
-  return c.json(await enableAdmin2Fa(c.env, admin?.id ?? 0, body));
+  return c.json(await enableAdmin2Fa(c.env, admin?.id ?? 0, body, c.req.raw));
 });
 
 admin2FaRoutes.post('/disable', async (c) => {
   const admin = c.get('user');
   const body = await parseJsonBody(c, admin2FaDisableSchema);
-  return c.json(await disableAdmin2Fa(c.env, admin?.id ?? 0, body));
+  return c.json(await disableAdmin2Fa(c.env, admin?.id ?? 0, body, c.req.raw));
 });

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
 import {
   agents,
   agentTiers,
@@ -13,6 +13,14 @@ import {
   users,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import {
+  ACTIVE_TICKET_STATUSES_LIST,
+  archiveCompletedTicketReplacementLockRepo,
+  buildAfterSaleActiveGuardSql,
+  buildNoInFlightReplacementGuardSql,
+  findCompletedTicketReplacementIdRepo,
+  hasInFlightTicketReplacementRepo,
+} from '../account/ticket-guards.repo';
 
 export async function createMainAnnouncementRepo(
   db: AppDatabase,
@@ -74,11 +82,14 @@ export async function updateHelpArticleRepo(
   patch: Partial<typeof helpArticles.$inferInsert>
 ): Promise<void> {
   if (Object.keys(patch).length === 0) return;
-  await db.update(helpArticles).set(patch).where(eq(helpArticles.id, id));
+  await db
+    .update(helpArticles)
+    .set(patch)
+    .where(and(eq(helpArticles.id, id), eq(helpArticles.ownerAgentId, 0)));
 }
 
 export async function deleteHelpArticleRepo(db: AppDatabase, id: number): Promise<void> {
-  await db.delete(helpArticles).where(eq(helpArticles.id, id));
+  await db.delete(helpArticles).where(and(eq(helpArticles.id, id), eq(helpArticles.ownerAgentId, 0)));
 }
 
 export async function findAgentByIdRepo(db: AppDatabase, agentId: number) {
@@ -184,21 +195,57 @@ export async function findWithdrawalByIdRepo(db: AppDatabase, id: number) {
   return rows[0] ?? null;
 }
 
+export async function findCouponByOwnerAndCodeInsensitiveRepo(
+  db: AppDatabase,
+  ownerAgentId: number,
+  code: string
+) {
+  const rows = await db
+    .select({ id: coupons.id })
+    .from(coupons)
+    .where(and(eq(coupons.ownerAgentId, ownerAgentId), sql`upper(${coupons.code}) = ${code.toUpperCase()}`))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 export async function createCouponRepo(
   db: AppDatabase,
   values: typeof coupons.$inferInsert
 ): Promise<number> {
-  const [ins] = await db.insert(coupons).values(values).returning({ id: coupons.id });
+  const [ins] = await db
+    .insert(coupons)
+    .values({ ...values, ownerAgentId: 0 })
+    .returning({ id: coupons.id });
   return ins.id;
 }
 
-export async function updateCouponActiveRepo(db: AppDatabase, id: number, isActive?: number): Promise<void> {
-  if (isActive === undefined) return;
-  await db.update(coupons).set({ isActive }).where(eq(coupons.id, id));
+export async function updateCouponActiveRepo(
+  db: AppDatabase,
+  id: number,
+  isActive?: number
+): Promise<boolean> {
+  if (isActive === undefined) {
+    const existing = await db
+      .select({ id: coupons.id })
+      .from(coupons)
+      .where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, 0)))
+      .limit(1);
+    return existing.length > 0;
+  }
+  const updated = await db
+    .update(coupons)
+    .set({ isActive })
+    .where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, 0)))
+    .returning({ id: coupons.id });
+  return updated.length > 0;
 }
 
-export async function deleteCouponRepo(db: AppDatabase, id: number): Promise<void> {
-  await db.delete(coupons).where(eq(coupons.id, id));
+export async function deleteCouponRepo(db: AppDatabase, id: number): Promise<boolean> {
+  const deleted = await db
+    .delete(coupons)
+    .where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, 0)))
+    .returning({ id: coupons.id });
+  return deleted.length > 0;
 }
 
 export async function insertRechargeCdksRepo(
@@ -270,28 +317,95 @@ export async function replyAdminTicketRepo(
   ticketId: number,
   content: string,
   nextStatus: string
-): Promise<void> {
+): Promise<'updated' | 'closed_ticket' | 'in_flight_replacement' | 'conflict' | 'not_found'> {
+  const [before] = await db
+    .select({ status: supportTickets.status })
+    .from(supportTickets)
+    .where(eq(supportTickets.id, ticketId))
+    .limit(1);
+  if (!before) return 'not_found';
+  if (before.status === 'closed') return 'closed_ticket';
+
+  const isTargetActive = (ACTIVE_TICKET_STATUSES_LIST as readonly string[]).includes(nextStatus);
+  const isTerminal = nextStatus === 'closed' || nextStatus === 'resolved';
+  const priorReplacementId =
+    isTargetActive && before.status === 'resolved'
+      ? await findCompletedTicketReplacementIdRepo(db, ticketId)
+      : null;
+  const activeGuard = isTargetActive ? buildAfterSaleActiveGuardSql() : sql`1`;
+  const closeGuard = isTerminal ? buildNoInFlightReplacementGuardSql() : sql`1`;
+
+  const [updated] = await db
+    .update(supportTickets)
+    .set({ status: nextStatus, updatedAt: sql`datetime('now')` })
+    .where(and(eq(supportTickets.id, ticketId), ne(supportTickets.status, 'closed'), activeGuard, closeGuard))
+    .returning({ id: supportTickets.id });
+  if (!updated) {
+    const [latest] = await db
+      .select({ status: supportTickets.status })
+      .from(supportTickets)
+      .where(eq(supportTickets.id, ticketId))
+      .limit(1);
+    if (!latest) return 'not_found';
+    if (latest.status === 'closed') return 'closed_ticket';
+    if (isTerminal && (await hasInFlightTicketReplacementRepo(db, ticketId))) {
+      return 'in_flight_replacement';
+    }
+    return 'conflict';
+  }
+  if (isTargetActive && before.status === 'resolved') {
+    await archiveCompletedTicketReplacementLockRepo(db, ticketId, priorReplacementId);
+  }
   await db.insert(ticketMessages).values({
     ticketId,
     senderRole: 'admin',
     senderName: '平台总控客服',
     content,
   });
-  await db
-    .update(supportTickets)
-    .set({ status: nextStatus, updatedAt: sql`datetime('now')` })
-    .where(eq(supportTickets.id, ticketId));
+  return 'updated';
 }
 
 export async function updateAdminTicketStatusRepo(
   db: AppDatabase,
   ticketId: number,
   status: string
-): Promise<void> {
-  await db
+): Promise<'updated' | 'not_found' | 'in_flight_replacement' | 'conflict'> {
+  const [before] = await db
+    .select({ status: supportTickets.status })
+    .from(supportTickets)
+    .where(eq(supportTickets.id, ticketId))
+    .limit(1);
+  if (!before) return 'not_found';
+
+  const isReopeningActive = (ACTIVE_TICKET_STATUSES_LIST as readonly string[]).includes(status);
+  const isTerminal = status === 'closed' || status === 'resolved';
+  const priorReplacementId =
+    isReopeningActive && (before.status === 'resolved' || before.status === 'closed')
+      ? await findCompletedTicketReplacementIdRepo(db, ticketId)
+      : null;
+  const noAfterSaleCollision = isReopeningActive ? buildAfterSaleActiveGuardSql() : sql`1`;
+  const closeGuard = isTerminal ? buildNoInFlightReplacementGuardSql() : sql`1`;
+  const [updated] = await db
     .update(supportTickets)
     .set({ status, updatedAt: sql`datetime('now')` })
-    .where(eq(supportTickets.id, ticketId));
+    .where(and(eq(supportTickets.id, ticketId), noAfterSaleCollision, closeGuard))
+    .returning({ id: supportTickets.id });
+  if (updated) {
+    if (isReopeningActive && (before.status === 'resolved' || before.status === 'closed')) {
+      await archiveCompletedTicketReplacementLockRepo(db, ticketId, priorReplacementId);
+    }
+    return 'updated';
+  }
+  const [existsRow] = await db
+    .select({ id: supportTickets.id })
+    .from(supportTickets)
+    .where(eq(supportTickets.id, ticketId))
+    .limit(1);
+  if (!existsRow) return 'not_found';
+  if (isTerminal && (await hasInFlightTicketReplacementRepo(db, ticketId))) {
+    return 'in_flight_replacement';
+  }
+  return 'conflict';
 }
 
 export async function findPaymentPluginByIdRepo(db: AppDatabase, id: string) {

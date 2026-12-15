@@ -1,14 +1,17 @@
-import type { Env, TenantContext } from '../../env';
-import { getCloudflareSaasConfig } from '../../infra/cloudflare-saas';
+import { type Env, isDevOrTestEnv, type TenantContext } from '../../env';
 import { sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { sanitizeSafeRedirectPath } from '../../infra/http';
+import { getClientIp } from '../../infra/security';
+import { isIpBlacklistedRepo } from '../risk/risk.repo';
 import { findPrimaryActiveHostname } from '../tenant/tenant.repo';
+import { loadTenantBootstrapSettingsRepo } from '../tenant/tenant-settings.repo';
 import {
   consumeTenantSsoTicketAtomicRepo,
   findAgentByUserId,
   findUserById,
+  insertLoginAuditLog,
   insertTenantSsoTicketRepo,
   isEmailBlacklisted,
   mapAgentRowWithSecret,
@@ -37,15 +40,19 @@ export async function resolveAgentTargetOrigin(
   agent: { id: number; slug: string }
 ): Promise<string> {
   const db = createDb(env.DB);
-  const [primaryHost, saasCfg] = await Promise.all([
+  const [primaryHost, { saasCfg }] = await Promise.all([
     findPrimaryActiveHostname(db, agent.id),
-    getCloudflareSaasConfig(env),
+    loadTenantBootstrapSettingsRepo(env, db, env.MAIN_HOSTNAMES),
   ]);
   const reqUrl = new URL(req.url);
-  const reqHost = reqUrl.hostname.toLowerCase();
-  const isLocal = reqHost === 'localhost' || reqHost === '127.0.0.1' || reqHost.endsWith('.localhost');
+  const reqHost = reqUrl.hostname.toLowerCase().replace(/\.+$/, '');
+  const isLocal =
+    reqHost === 'localhost' ||
+    reqHost === '127.0.0.1' ||
+    reqHost === '[::1]' ||
+    reqHost.endsWith('.localhost');
 
-  if (isLocal) {
+  if (isLocal && isDevOrTestEnv(env)) {
     const portSuffix = reqUrl.port ? `:${reqUrl.port}` : '';
     return `${reqUrl.protocol}//${agent.slug}.localhost${portSuffix}`;
   }
@@ -68,9 +75,18 @@ export async function issueTenantSsoTicket(
   tenant: TenantContext,
   redirectPath?: string
 ) {
+  if (tenant.isSuspended) {
+    throw Errors.forbidden('当前代理分站已暂停营业');
+  }
   const user = await getAuthUser(req, env, tenant);
   if (!user) throw Errors.unauthorized('请先登录账号');
+  if (user.role === 'admin') {
+    throw Errors.forbidden('管理员账号不支持跨站免登票据');
+  }
   const db = createDb(env.DB);
+  if (await isIpBlacklistedRepo(db, getClientIp(req, env))) {
+    throw Errors.forbidden('当前网络 IP 已被列入平台安全黑名单，禁止签发跨站免登票据');
+  }
   const agentRow = await findAgentByUserId(db, user.id);
   if (agentRow?.status !== 'active') {
     throw Errors.forbidden('您尚未开通活跃代理分站，无法签发分站免登票据');
@@ -107,7 +123,12 @@ export async function issueTenantSsoTicket(
  * 在目标分站域名下原子核销一次性 SSO 票据并签发当前分站独立会话：
  * 严格校验 target_agent_id === currentTenant.agentId、未过期、未使用（CAS 防重放）。
  */
-export async function exchangeTenantSsoTicket(env: Env, tenant: TenantContext, rawTicket: string) {
+export async function exchangeTenantSsoTicket(
+  env: Env,
+  tenant: TenantContext,
+  rawTicket: string,
+  req?: Request
+) {
   if (!tenant.isSubAgent || !tenant.agentId) {
     throw Errors.forbidden('免登票据仅允许在目标分站域名下核销');
   }
@@ -116,6 +137,9 @@ export async function exchangeTenantSsoTicket(env: Env, tenant: TenantContext, r
   }
 
   const db = createDb(env.DB);
+  if (req && (await isIpBlacklistedRepo(db, getClientIp(req, env)))) {
+    throw Errors.forbidden('当前网络 IP 已被列入平台安全黑名单，禁止核销跨站免登票据');
+  }
   const ticketHash = await sha256Hex(rawTicket.trim());
   const nowMs = Date.now();
 
@@ -153,6 +177,15 @@ export async function exchangeTenantSsoTicket(env: Env, tenant: TenantContext, r
     mapAgentRowWithSecret(env, agentRow),
     getUserAgentTier(env, userRow.id),
   ]);
+
+  if (req) {
+    await insertLoginAuditLog(
+      db,
+      userRow.id,
+      getClientIp(req, env),
+      (req.headers.get('User-Agent') || '').slice(0, 220)
+    ).catch(() => undefined);
+  }
 
   // 顺手清理过期历史票据（非致命）
   await purgeExpiredTenantSsoTicketsRepo(db, nowMs - 300_000);

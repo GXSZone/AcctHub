@@ -1,13 +1,26 @@
 import type { AccountAffiliateQuery } from '@shared/contracts/account.contract';
-import { and, desc, eq, exists, inArray, lt, or, sql } from 'drizzle-orm';
-import { affiliateLedgers, agents, promoTransactions, users } from '../../db/schema/index';
+import { isTrackableClientIp } from '@shared/domain/email-identity';
+import { and, desc, eq, exists, gte, inArray, lt, notExists, or, sql } from 'drizzle-orm';
+import {
+  affiliateLedgers,
+  agents,
+  orders,
+  promoTransactions,
+  userLoginLogs,
+  users,
+} from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { getTenantSettingsMapRepo, upsertTenantSettingsRepo } from '../tenant/tenant-settings.repo';
 
-/** 读取指定站点的合法推荐人（同站会员或本分站所属活跃店长，严格跨站隔离） */
+/** 读取指定站点的合法活跃推荐人（同站活跃会员或本分站所属活跃店长，拦截黑名单/封禁推荐码，严格跨站隔离） */
 export async function findUserByReferralCodeRepo(db: AppDatabase, referralCode: string, siteAgentId: number) {
   const code = referralCode.trim().toUpperCase();
   if (!code) return null;
+  const activeUserCond = or(eq(users.status, 'active'), eq(users.status, ''));
+  const blacklistedSameEmail = db
+    .select({ id: sql<number>`1` })
+    .from(sql`users u_blk`)
+    .where(sql`lower(u_blk.email) = lower(${users.email}) and u_blk.status = 'blacklisted'`);
   const siteCond =
     siteAgentId > 0
       ? or(
@@ -23,11 +36,64 @@ export async function findUserByReferralCodeRepo(db: AppDatabase, referralCode: 
         )
       : eq(users.siteAgentId, 0);
   const rows = await db
-    .select({ id: users.id, siteAgentId: users.siteAgentId, role: users.role })
+    .select({
+      id: users.id,
+      email: users.email,
+      siteAgentId: users.siteAgentId,
+      role: users.role,
+      status: users.status,
+    })
     .from(users)
-    .where(and(sql`upper(${users.referralCode}) = ${code}`, siteCond))
+    .where(
+      and(
+        sql`upper(${users.referralCode}) = ${code}`,
+        activeUserCond,
+        notExists(blacklistedSameEmail),
+        siteCond
+      )
+    )
     .limit(1);
   return rows[0] ?? null;
+}
+
+/**
+ * 检查推荐人在近 N 天内是否曾使用同一非回环真实客户端 IP 登录或下单：
+ * 用于阻断同设备 / 同住宅网络注册马甲号自邀自买套取推广消费金。
+ */
+export async function hasReferrerRecentIpOverlapRepo(
+  db: AppDatabase,
+  referrerUserId: number,
+  clientIp: string | null | undefined,
+  windowDays = 7
+): Promise<boolean> {
+  if (!isTrackableClientIp(clientIp)) return false;
+  const ip = String(clientIp).trim();
+  const windowExpr = `-${Math.max(1, windowDays)} days`;
+  const [loginHit, orderHit] = await Promise.all([
+    db
+      .select({ id: userLoginLogs.id })
+      .from(userLoginLogs)
+      .where(
+        and(
+          eq(userLoginLogs.userId, referrerUserId),
+          eq(userLoginLogs.ip, ip),
+          gte(userLoginLogs.createdAt, sql`datetime('now', ${windowExpr})`)
+        )
+      )
+      .limit(1),
+    db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.userId, referrerUserId),
+          eq(orders.buyerIp, ip),
+          gte(orders.createdAt, sql`datetime('now', ${windowExpr})`)
+        )
+      )
+      .limit(1),
+  ]);
+  return loginHit.length > 0 || orderHit.length > 0;
 }
 
 /** 幂等写入用户唯一邀请码（若尚未分配） */

@@ -15,6 +15,7 @@ import {
 } from '@shared/index';
 import { Hono } from 'hono';
 import { type AppBindings, isSandboxEnabled } from '../../env';
+import { getClientIp } from '../../infra/security';
 import { assertDemoAccountMutable } from '../../middleware/demo-guard.middleware';
 import { parseJsonBody, parseQueryParams, parseRouteParams } from '../../middleware/validate.middleware';
 import { listMemberOrdersPage } from '../orders/orders.lookup.service';
@@ -50,8 +51,9 @@ accountRoutes.use('*', async (c, next) => {
 });
 
 accountRoutes.get('/summary', async (c) => {
-  const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
-  return c.json(await getMemberSummary(c.env, user));
+  const tenant = c.get('tenant');
+  const user = await requireAuthUser(c.req.raw, c.env, tenant);
+  return c.json(await getMemberSummary(c.env, user, tenant));
 });
 
 accountRoutes.get('/affiliate', async (c) => {
@@ -100,8 +102,9 @@ accountRoutes.post('/redeem-cdk', async (c) => {
 });
 
 accountRoutes.get('/tickets', async (c) => {
-  const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
-  return c.json(await getMemberTickets(c.env, user));
+  const tenant = c.get('tenant');
+  const user = await requireAuthUser(c.req.raw, c.env, tenant);
+  return c.json(await getMemberTickets(c.env, user, tenant));
 });
 
 accountRoutes.post('/tickets', async (c) => {
@@ -112,22 +115,25 @@ accountRoutes.post('/tickets', async (c) => {
 });
 
 accountRoutes.get('/tickets/:id', async (c) => {
-  const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
+  const tenant = c.get('tenant');
+  const user = await requireAuthUser(c.req.raw, c.env, tenant);
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
-  return c.json(await getMemberTicketDetail(c.env, user, id));
+  return c.json(await getMemberTicketDetail(c.env, user, tenant, id));
 });
 
 accountRoutes.post('/tickets/:id/reply', async (c) => {
-  const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
+  const tenant = c.get('tenant');
+  const user = await requireAuthUser(c.req.raw, c.env, tenant);
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
   const input = await parseJsonBody(c, replyTicketInputSchema);
-  return c.json(await replyMemberTicket(c.env, user, id, input));
+  return c.json(await replyMemberTicket(c.env, user, tenant, id, input));
 });
 
 accountRoutes.post('/tickets/:id/close', async (c) => {
-  const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
+  const tenant = c.get('tenant');
+  const user = await requireAuthUser(c.req.raw, c.env, tenant);
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
-  return c.json(await closeOwnTicket(c.env, user, id));
+  return c.json(await closeOwnTicket(c.env, user, tenant, id));
 });
 
 accountRoutes.get('/security', async (c) => {
@@ -145,7 +151,13 @@ accountRoutes.put('/password', async (c) => {
   const user = await requireAuthUser(c.req.raw, c.env, c.get('tenant'));
   assertDemoAccountMutable(c.env, user.email);
   const input = await parseJsonBody(c, changePasswordInputSchema);
-  return c.json(await changeMemberPassword(c.env, user, input));
+  return c.json(
+    await changeMemberPassword(c.env, user, input, {
+      ip: getClientIp(c.req.raw, c.env),
+      userAgent: c.req.header('User-Agent') || '',
+      requestId: c.get('requestId'),
+    })
+  );
 });
 
 accountRoutes.get('/totp-vault', async (c) => {

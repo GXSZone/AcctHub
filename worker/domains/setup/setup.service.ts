@@ -4,7 +4,7 @@ import { hashPassword, verifyPassword } from '../../infra/auth-crypto';
 import { timingSafeEqual } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { AppError, Errors } from '../../infra/errors';
-import { getClientIp } from '../../infra/security';
+import { bumpEdgeCacheVersion, getClientIp } from '../../infra/security';
 import { findUserById } from '../auth/auth.repo';
 import { issueAuthSession } from '../auth/auth.session';
 import { commitSystemSetupRepo, getSetupAdminsRepo, getSetupCompletionRepo } from './setup.repo';
@@ -60,10 +60,11 @@ export async function initializeSystemSetup(env: Env, req: Request, input: Setup
     resume: Boolean(priorAdmin),
     brandName: input.brand_name.trim(),
     brandTagline: input.brand_tagline.trim(),
-    ip: getClientIp(req),
+    ip: getClientIp(req, env),
     userAgent: req.headers.get('User-Agent') || '',
   });
   if (!admin) throw locked();
+  bumpEdgeCacheVersion();
 
   const account = await findUserById(db, admin.id);
   if (account?.role !== 'admin' || account.siteAgentId !== 0 || account.passwordHash !== passwordHash) {

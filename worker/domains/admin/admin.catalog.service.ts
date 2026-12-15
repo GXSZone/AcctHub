@@ -275,7 +275,7 @@ export async function updateSiteSettings(env: Env, body: Record<string, string>)
       content: nextPopupContent,
     });
   }
-  bumpEdgeCacheVersion();
+  bumpEdgeCacheVersion({ scope: ['bootstrap', 'catalog'] });
   return { ok: true };
 }
 

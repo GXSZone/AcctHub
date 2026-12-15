@@ -1,6 +1,7 @@
 import { paymentPluginPublicFields, paymentPluginSecretFields } from '@shared/domain/payment-plugin-settings';
 import type { UpdateMailConfigInput } from '@shared/index';
 import { type Env, isSandboxEnabled } from '../../env';
+import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { assertSafeOutboundUrl } from '../../infra/http';
@@ -11,7 +12,7 @@ import {
   sendTestDeliveryEmail,
 } from '../../infra/mail';
 import { resendQueuedOrderEmail } from '../../infra/mail.outbox';
-import { dispatchOpsNotification } from '../../infra/notify';
+import { dispatchOpsNotification, sanitizeOpsNotifyEvents } from '../../infra/notify';
 import { sealPaymentPluginCredential } from '../../infra/payment-credential-storage';
 import { sealSiteCredential } from '../../infra/site-credential';
 import { attachOrderInfoToTickets } from '../orders/order-snapshot.repo';
@@ -162,16 +163,52 @@ export async function replyAdminTicket(
   if (!content) throw Errors.validation('回复内容不能为空');
 
   const nextStatus = body.status || 'admin_replied';
-  await replyAdminTicketRepo(db, id, content.slice(0, 3000), nextStatus);
+  const outcome = await replyAdminTicketRepo(db, id, content.slice(0, 3000), nextStatus);
+  if (outcome === 'not_found') throw Errors.notFound('工单不存在');
+  if (outcome === 'closed_ticket') {
+    throw Errors.validation('该工单已关闭，如需继续回复请先调整工单状态');
+  }
+  if (outcome === 'in_flight_replacement') {
+    throw Errors.conflict('该工单存在待确认的售后换新采购，请等待换新结果落定后再关闭工单');
+  }
+  if (outcome === 'conflict') {
+    throw Errors.conflict('关联订单已有另一张处理中的售后工单或已处于退款流程，禁止重开为活跃售后状态');
+  }
   return { ok: true, status: nextStatus };
 }
 
-export async function updateAdminTicketStatus(env: Env, id: number, status?: string) {
+export async function updateAdminTicketStatus(
+  env: Env,
+  id: number,
+  status?: string,
+  actor?: AuditActorContext
+) {
   const allowed = new Set(['open', 'agent_replied', 'escalated', 'admin_replied', 'resolved', 'closed']);
   if (!status || !allowed.has(status)) throw Errors.validation('无效工单状态');
-  await updateAdminTicketStatusRepo(createDb(env.DB), id, status);
+  const db = createDb(env.DB);
+  const before = actor ? await findAdminTicketByIdRepo(db, id) : null;
+  const outcome = await updateAdminTicketStatusRepo(db, id, status);
+  if (outcome === 'not_found') throw Errors.notFound('工单不存在');
+  if (outcome === 'in_flight_replacement') {
+    throw Errors.conflict('该工单存在待确认的售后换新采购，请等待换新结果落定后再关闭工单');
+  }
+  if (outcome === 'conflict') {
+    throw Errors.conflict('关联订单已有另一张处理中的售后工单或已处于退款流程，禁止重开为活跃售后状态');
+  }
+  if (actor && before && before.status !== status) {
+    await recordAdminAudit(db, actor, {
+      action: 'ticket.status_update',
+      targetType: 'ticket',
+      targetId: before.ticket_no || String(id),
+      summary: `变更工单 ${before.ticket_no || id} 状态（${before.status} → ${status}）`,
+      before: { status: before.status },
+      after: { status },
+    });
+  }
   return { ok: true };
 }
+
+const TG_BOT_TOKEN_RE = /^[^\s/\\?#]{4,160}$/;
 
 export async function updateAdminNotifyConfig(
   env: Env,
@@ -182,33 +219,59 @@ export async function updateAdminNotifyConfig(
     webhook_url?: string;
     events?: string[];
     low_stock_threshold?: number;
-  }
+  },
+  actor?: AuditActorContext
 ) {
   const db = createDb(env.DB);
+  const rawTgToken = body.tg_bot_token?.trim();
+  if (!body.clear_tg_token && rawTgToken && !TG_BOT_TOKEN_RE.test(rawTgToken)) {
+    throw Errors.validation('Telegram Bot Token 格式无效（形如 123456789:ABCdef...）');
+  }
   if (body.clear_tg_token) await upsertSiteSettingRepo(db, 'notify_tg_bot_token', '');
-  else if (body.tg_bot_token?.trim()) {
-    const token = await sealSiteCredential(env, 'notify_tg_bot_token', body.tg_bot_token.trim());
+  else if (rawTgToken) {
+    const token = await sealSiteCredential(env, 'notify_tg_bot_token', rawTgToken);
     await upsertSiteSettingRepo(db, 'notify_tg_bot_token', token);
   }
   if (body.tg_chat_id !== undefined) {
-    await upsertSiteSettingRepo(db, 'notify_tg_chat_id', body.tg_chat_id.trim());
+    await upsertSiteSettingRepo(db, 'notify_tg_chat_id', body.tg_chat_id.trim().slice(0, 64));
   }
+  let savedWebhookUrl: string | undefined;
   if (body.webhook_url !== undefined) {
     const cleanUrl = body.webhook_url.trim();
     if (cleanUrl) {
-      assertSafeOutboundUrl(cleanUrl);
+      const parsed = assertSafeOutboundUrl(cleanUrl);
+      if (parsed.hash) {
+        throw Errors.validation('运维通知 Webhook URL 不允许包含 # 片段');
+      }
+      savedWebhookUrl = parsed.toString();
+    } else {
+      savedWebhookUrl = '';
     }
-    await upsertSiteSettingRepo(db, 'notify_webhook_url', cleanUrl);
+    await upsertSiteSettingRepo(db, 'notify_webhook_url', savedWebhookUrl);
   }
+  let sanitizedEvents: string[] | undefined;
   if (Array.isArray(body.events)) {
-    await upsertSiteSettingRepo(db, 'notify_events_json', JSON.stringify(body.events));
+    sanitizedEvents = sanitizeOpsNotifyEvents(body.events);
+    await upsertSiteSettingRepo(db, 'notify_events_json', JSON.stringify(sanitizedEvents));
   }
   if (body.low_stock_threshold !== undefined) {
-    await upsertSiteSettingRepo(
-      db,
-      'notify_low_stock_threshold',
-      String(Math.max(0, Math.floor(Number(body.low_stock_threshold) || 3)))
-    );
+    const rawThr = Number(body.low_stock_threshold);
+    const safeThr = Number.isFinite(rawThr) ? Math.min(10000, Math.max(0, Math.floor(rawThr))) : 3;
+    await upsertSiteSettingRepo(db, 'notify_low_stock_threshold', String(safeThr));
+  }
+  if (actor) {
+    await recordAdminAudit(db, actor, {
+      action: 'notify.config_update',
+      targetType: 'notify_config',
+      targetId: 'global',
+      summary: '更新全站 Telegram 与运维 Webhook 告警通道配置',
+      before: {},
+      after: {
+        tg_token_changed: Boolean(body.clear_tg_token || rawTgToken),
+        ...(savedWebhookUrl !== undefined ? { webhook_url: savedWebhookUrl } : {}),
+        ...(sanitizedEvents !== undefined ? { events: sanitizedEvents } : {}),
+      },
+    });
   }
   return { ok: true };
 }

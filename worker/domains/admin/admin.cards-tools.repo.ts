@@ -4,12 +4,30 @@ import type { AppDatabase } from '../../infra/db';
 
 const ADMIN_CARDS_TOOLS_IN_CHUNK_SIZE = 50;
 
-/** 分页查询近期卡密记录用于明文反查 */
+/** 分页查询近期主站自有卡密记录用于明文反查（严格限定 owner_agent_id = 0 隔离分站私有卡密） */
 export async function listRecentCardsForLookupRepo(db: AppDatabase, limit = 1000) {
-  return db.select().from(productCards).orderBy(desc(productCards.id)).limit(limit);
+  return db
+    .select()
+    .from(productCards)
+    .where(eq(productCards.ownerAgentId, 0))
+    .orderBy(desc(productCards.id))
+    .limit(limit);
 }
 
-/** 按命中的商品 ID 集合分片按需查询商品标题，避免全表扫描与超过 D1 100 绑定参数上限 */
+/** 校验目标商品是否归属主站（owner_agent_id = 0） */
+export async function findMainProductForCardExportRepo(
+  db: AppDatabase,
+  productId: number
+): Promise<{ id: number } | null> {
+  const [row] = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(and(eq(products.id, productId), eq(products.ownerAgentId, 0)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** 按命中的商品 ID 集合分片按需查询商品标题 */
 export async function listProductTitlesByIdsRepo(
   db: AppDatabase,
   productIds: number[]
@@ -22,7 +40,7 @@ export async function listProductTitlesByIdsRepo(
     const rows = await db
       .select({ id: products.id, title: products.title })
       .from(products)
-      .where(inArray(products.id, chunk));
+      .where(and(inArray(products.id, chunk), eq(products.ownerAgentId, 0)));
     for (const row of rows) {
       out.set(row.id, row.title);
     }
@@ -30,7 +48,7 @@ export async function listProductTitlesByIdsRepo(
   return out;
 }
 
-/** 按命中的订单号分片批量查询买家联系邮箱、IP 与订单状态（单片 <= 50 防 D1 参数上限） */
+/** 按命中的订单号分片批量查询买家联系邮箱、IP 与订单状态 */
 export async function listOrdersContactByOrderNosRepo(db: AppDatabase, orderNos: string[]) {
   const uniqueNos = Array.from(new Set(orderNos)).filter(Boolean);
   if (uniqueNos.length === 0) return [];
@@ -56,14 +74,18 @@ export async function listOrdersContactByOrderNosRepo(db: AppDatabase, orderNos:
   return rows;
 }
 
-/** 查询指定商品的未售可用卡密 */
+/** 查询指定主站商品的未售可用卡密 */
 export async function listAvailableCardsByProductRepo(
   db: AppDatabase,
   productId: number,
   specId?: string,
   limit = 5000
 ) {
-  const conds = [eq(productCards.productId, productId), eq(productCards.status, 'available')];
+  const conds = [
+    eq(productCards.ownerAgentId, 0),
+    eq(productCards.productId, productId),
+    eq(productCards.status, 'available'),
+  ];
   if (specId?.trim()) conds.push(eq(productCards.specId, specId.trim()));
   return db
     .select({ cardContent: productCards.cardContent })

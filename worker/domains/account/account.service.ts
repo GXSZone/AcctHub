@@ -8,11 +8,15 @@ import {
 } from '@shared/index';
 import type { AuthUser } from '../../db/types';
 import { type Env, isSandboxEnabled, type TenantContext } from '../../env';
+import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
 import { hashPassword, verifyPassword } from '../../infra/auth-crypto';
 import { generateBizNo } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { verifyTurnstileIfConfigured } from '../../infra/security';
+import { assertDemoAccountMutable } from '../../middleware/demo-guard.middleware';
+import { assertAdminLogin2FaIfEnabled } from '../auth/admin-2fa.service';
+import { findUserById } from '../auth/auth.repo';
 import { getAuthUser } from '../auth/auth.service';
 import { sanitizeOrderForUser } from '../orders/order-snapshot.repo';
 import { createPaymentIntent } from '../payment/payment.service';
@@ -27,7 +31,7 @@ import {
   updateUserPasswordHash,
 } from './account.repo';
 import { postSandboxRechargeWithWalletPosting, redeemCdkWithWalletPosting } from './account-posting.repo';
-import { listUserWalletTransactions } from './wallet.repo';
+import { getUserBalance, listUserWalletTransactions } from './wallet.repo';
 
 /** 要求有效登录态，未登录时统一抛出 401 */
 export async function requireAuthUser(req: Request, env: Env, tenant: TenantContext): Promise<AuthUser> {
@@ -36,29 +40,31 @@ export async function requireAuthUser(req: Request, env: Env, tenant: TenantCont
   return user;
 }
 
-/** 会员中心首页概览（严格按 user_id 隔离） */
-export async function getMemberSummary(env: Env, user: AuthUser) {
+/** 会员中心首页概览（严格按 user_id + 当前站点 siteAgentId 租户隔离） */
+export async function getMemberSummary(env: Env, user: AuthUser, tenant?: TenantContext) {
   const db = createDb(env.DB);
   const monthIso = `${new Date().toISOString().slice(0, 7)}-01`;
+  const siteAgentId = tenant?.isSubAgent && tenant.agentId ? tenant.agentId : 0;
 
-  const [stats, recentOrdersRaw, recentTx] = await Promise.all([
-    loadAccountSummaryStats(db, user.id, monthIso),
-    listMemberOrdersWithWarranty(db, user.id, 5),
+  const [liveBalance, stats, recentOrdersRaw, recentTx] = await Promise.all([
+    getUserBalance(db, user.id),
+    loadAccountSummaryStats(db, user.id, monthIso, siteAgentId),
+    listMemberOrdersWithWarranty(db, user.id, 5, siteAgentId),
     listUserWalletTransactions(db, user.id, { limit: 8 }),
   ]);
 
   const recentOrders = await Promise.all(
     recentOrdersRaw.map((r) =>
       sanitizeOrderForUser(env, r.order, {
-        warranty_type: r.order.warrantyType || r.prodWarrantyType || 'full_period',
-        warranty_days: r.order.warrantyDays ?? r.prodWarrantyDays ?? 30,
-        warranty_summary: r.order.warrantySummary || r.prodWarrantySummary || '',
+        prodWarrantyType: r.prodWarrantyType,
+        prodWarrantyDays: r.prodWarrantyDays,
+        prodWarrantySummary: r.prodWarrantySummary,
       })
     )
   );
 
   return {
-    balance: user.balance,
+    balance: liveBalance,
     monthly_spend: stats.monthlySpend,
     total_orders: stats.totalOrders,
     open_tickets: stats.openTickets,
@@ -68,14 +74,17 @@ export async function getMemberSummary(env: Env, user: AuthUser) {
   };
 }
 
-/** 会员资金账单流水 */
+/** 会员资金账单流水（实时读取最新主余额，消除鉴权快照与最新流水 balance_after 读偏斜） */
 export async function getMemberTransactions(env: Env, user: AuthUser, txType: string) {
   const db = createDb(env.DB);
-  const transactions = await listUserWalletTransactions(db, user.id, {
-    type: txType || undefined,
-    limit: 100,
-  });
-  return { balance: user.balance, transactions };
+  const [liveBalance, transactions] = await Promise.all([
+    getUserBalance(db, user.id),
+    listUserWalletTransactions(db, user.id, {
+      type: txType || undefined,
+      limit: 100,
+    }),
+  ]);
+  return { balance: liveBalance, transactions };
 }
 
 /** 发起会员钱包异步在线充值支付单 */
@@ -176,11 +185,12 @@ export async function redeemMemberCdk(env: Env, req: Request, user: AuthUser, in
 /** 获取账号安全信息与近期登录审计日志 */
 export async function getMemberSecurityInfo(env: Env, user: AuthUser) {
   const db = createDb(env.DB);
-  const logs = await listUserLoginLogs(db, user.id);
+  const [logs, fullUser] = await Promise.all([listUserLoginLogs(db, user.id), findUserById(db, user.id)]);
   return {
     email: user.email,
     display_name: user.display_name,
     role: user.role,
+    totp_enabled: Number(fullUser?.totpEnabled || 0) === 1,
     login_logs: logs,
   };
 }
@@ -193,16 +203,50 @@ export async function updateMemberProfile(env: Env, user: AuthUser, input: Updat
   return { ok: true, display_name: name };
 }
 
-/** 验证原密码后原子更新密码哈希及会话版本 */
-export async function changeMemberPassword(env: Env, user: AuthUser, input: ChangePasswordInput) {
+/** 验证原密码（及管理员 2FA）后原子更新密码哈希、递增会话版本并清理旧会话、在途 SSO 票据与重置码 */
+export async function changeMemberPassword(
+  env: Env,
+  user: AuthUser,
+  input: ChangePasswordInput,
+  actor?: Partial<AuditActorContext>
+) {
+  assertDemoAccountMutable(env, user.email);
   const db = createDb(env.DB);
-  const currentHash = await findUserPasswordHash(db, user.id);
+  const fullUser = await findUserById(db, user.id);
+  const currentHash = fullUser?.passwordHash ?? (await findUserPasswordHash(db, user.id));
   if (!currentHash || !(await verifyPassword(input.current_password, currentHash))) {
     throw Errors.validation('当前原密码验证失败');
+  }
+  if (fullUser) {
+    await assertAdminLogin2FaIfEnabled(env, fullUser, input.totp_code);
   }
   const newHash = await hashPassword(input.new_password);
   if (!(await updateUserPasswordHash(db, user.id, currentHash, newHash))) {
     throw Errors.conflict('密码已发生变化，请重新登录');
+  }
+  if (fullUser?.role === 'admin') {
+    await recordAdminAudit(
+      db,
+      {
+        actorUserId: fullUser.id,
+        actorEmail: fullUser.email,
+        actorRole: fullUser.role,
+        ip: actor?.ip || '',
+        userAgent: actor?.userAgent || '',
+        requestId: actor?.requestId,
+      },
+      {
+        action: 'admin.change_password',
+        targetType: 'user',
+        targetId: fullUser.id,
+        summary: `管理员 ${fullUser.email} 通过账户安全中心修改登录密码并吊销全部旧会话`,
+        after: {
+          sessions_revoked: true,
+          totp_verified: Number(fullUser.totpEnabled || 0) === 1,
+          via: 'account_security',
+        },
+      }
+    );
   }
   return { ok: true };
 }

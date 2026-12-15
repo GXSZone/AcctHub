@@ -57,9 +57,13 @@ export async function readAuthSession(req: Request, env: Env) {
     Math.floor(Date.now() / 1000)
   );
   if (!user) return null;
-  // 后台权限必须来自管理员重新登录签发的会话，会员令牌不可随账号提权。
-  if (user.role === 'admin' && payload.role !== 'admin') return null;
-  return user;
+  // 管理员角色必须双向一致：会员令牌不可随账号提权，被降级管理员的旧令牌亦立即失效。
+  if ((user.role === 'admin') !== (payload.role === 'admin')) return null;
+  const loginSiteAgentId =
+    typeof payload.login_site_agent_id === 'number' && Number.isInteger(payload.login_site_agent_id)
+      ? payload.login_site_agent_id
+      : Number(user.siteAgentId || 0);
+  return { user, loginSiteAgentId };
 }
 
 export async function revokeAuthSession(req: Request, env: Env) {

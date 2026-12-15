@@ -16,6 +16,8 @@ import {
   issueReferralCodeIfEnabledForSite,
   resolveReferrerUserIdOnRegister,
 } from '../account/affiliate.service';
+import { getAgentLineageNodeRepo } from '../agent/settlement.repo';
+import { isIpBlacklistedRepo } from '../risk/risk.repo';
 import { resolveTenantContext } from '../tenant/tenant.service';
 import { assertAdminLogin2FaIfEnabled } from './admin-2fa.service';
 import {
@@ -54,12 +56,18 @@ export async function getAuthUser(
   env: Env,
   preResolvedTenant?: TenantContext
 ): Promise<AuthUser | null> {
-  const userRow = await readAuthSession(req, env);
-  if (!userRow) return null;
+  const session = await readAuthSession(req, env);
+  if (!session) return null;
+  const { user: userRow, loginSiteAgentId } = session;
 
   const tenant = preResolvedTenant ?? (await resolveTenantContext(req, env));
   if (userRow.role === 'admin' && tenant.isSubAgent) return null;
   const currentSiteAgentId = tenant.isSubAgent && tenant.agentId ? tenant.agentId : 0;
+
+  // 在特定分站签发的独立会话令牌（login_site_agent_id > 0）严禁跨站逃逸回主站或其他分站
+  if (loginSiteAgentId > 0 && loginSiteAgentId !== currentSiteAgentId) {
+    return null;
+  }
 
   const sameSite = Number(userRow.siteAgentId || 0) === currentSiteAgentId;
   const isOwnerVisitingOwnStore =
@@ -89,10 +97,9 @@ export async function getUserAgentTier(env: Env, userId: number): Promise<AgentT
 
   let parentFloor = 0;
   if (agent.parentAgentId) {
-    const parentAgent = await findActiveAgentById(db, agent.parentAgentId);
-    if (parentAgent?.tierId) {
-      const parentTier = await findAgentTierById(db, parentAgent.tierId);
-      if (parentTier) parentFloor = Number(parentTier.discountRate || 0);
+    const parentNode = await getAgentLineageNodeRepo(db, agent.parentAgentId);
+    if (parentNode?.status === 'active') {
+      parentFloor = Number(parentNode.discount_rate || 0);
     }
   }
 
@@ -253,6 +260,7 @@ export async function syncUserTierByRecharge(
 
 /** 会员注册业务编排（含租户隔离、Turnstile 校验与沙盒体验余额发放） */
 export async function registerUser(env: Env, req: Request, tenant: TenantContext, input: RegisterInput) {
+  if (tenant.isSuspended) throw Errors.forbidden('当前代理分站已暂停营业');
   const tsCheck = await verifyTurnstileIfConfigured(
     req,
     env,
@@ -267,6 +275,11 @@ export async function registerUser(env: Env, req: Request, tenant: TenantContext
   const displayName = (input.display_name || email.split('@')[0] || '会员用户').trim();
   const welcomeBonus = getRegistrationWelcomeCredit(env);
 
+  const clientIp = getClientIp(req, env);
+  if (await isIpBlacklistedRepo(db, clientIp)) {
+    throw Errors.forbidden('当前网络 IP 已被列入平台安全黑名单，禁止注册账号');
+  }
+
   // 全站跨分站黑名单联防：只要该邮箱在主站或任一分站被拉黑，全站禁止再注册
   if (await isEmailBlacklisted(db, email)) {
     throw Errors.forbidden('该邮箱已被列入平台黑名单，禁止注册与访问');
@@ -278,7 +291,12 @@ export async function registerUser(env: Env, req: Request, tenant: TenantContext
   }
 
   const passwordHash = await hashPassword(input.password);
-  const referredByUserId = await resolveReferrerUserIdOnRegister(db, input.referral_code, currentSiteAgentId);
+  const referredByUserId = await resolveReferrerUserIdOnRegister(
+    db,
+    input.referral_code,
+    currentSiteAgentId,
+    { registrantEmail: email, clientIp }
+  );
   let userId: number;
   try {
     userId = await createUserRecord(db, {
@@ -318,7 +336,7 @@ export async function registerUser(env: Env, req: Request, tenant: TenantContext
   await insertLoginAuditLog(
     db,
     userId,
-    getClientIp(req),
+    getClientIp(req, env),
     (req.headers.get('User-Agent') || '').slice(0, 180)
   );
 
@@ -369,6 +387,9 @@ export async function loginUser(env: Env, req: Request, tenant: TenantContext, i
   if (!(await verifyPassword(input.password, userRow.passwordHash))) {
     throw Errors.unauthorized('邮箱或密码不正确');
   }
+  if (userRow.role !== 'admin' && (await isIpBlacklistedRepo(db, getClientIp(req, env)))) {
+    throw Errors.forbidden('当前网络 IP 已被列入平台安全黑名单，禁止登录账号');
+  }
   if (
     userRow.status === 'blacklisted' ||
     (userRow.role !== 'admin' && (await isEmailBlacklisted(db, email)))
@@ -381,9 +402,17 @@ export async function loginUser(env: Env, req: Request, tenant: TenantContext, i
   if (currentSiteAgentId > 0 && userRow.role === 'admin') {
     throw Errors.unauthorized('邮箱或密码不正确');
   }
-  await assertAdminLogin2FaIfEnabled(env, userRow, input.totp_code);
+  const latestUserRow =
+    userRow.role === 'admin' ? ((await findUserById(db, userRow.id)) ?? userRow) : userRow;
+  if (latestUserRow.status && latestUserRow.status !== 'active') {
+    throw Errors.forbidden('该账号已被限制访问，请联系平台客服处理');
+  }
+  if (currentSiteAgentId > 0 && latestUserRow.role === 'admin') {
+    throw Errors.unauthorized('邮箱或密码不正确');
+  }
+  await assertAdminLogin2FaIfEnabled(env, latestUserRow, input.totp_code);
 
-  const token = await issueAuthSession(db, env, userRow, currentSiteAgentId);
+  const token = await issueAuthSession(db, env, latestUserRow, currentSiteAgentId);
 
   const [agentRow, agentTier] = await Promise.all([
     findAgentByUserId(db, userRow.id),
@@ -393,7 +422,7 @@ export async function loginUser(env: Env, req: Request, tenant: TenantContext, i
   await insertLoginAuditLog(
     db,
     userRow.id,
-    getClientIp(req),
+    getClientIp(req, env),
     (req.headers.get('User-Agent') || '').slice(0, 180)
   );
 

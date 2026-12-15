@@ -406,7 +406,13 @@ export async function loadAdminOverviewRaw(db: AppDatabase) {
       fee_rate: Number(w.feeRate || 0),
       fee_amount: Number(w.feeAmount || 0),
       net_amount:
-        w.netAmount > 0 ? Number(w.netAmount) : Number((w.amount - Number(w.feeAmount || 0)).toFixed(2)),
+        w.netAmount > 0
+          ? Number(w.netAmount)
+          : w.netAmount === 0 &&
+              (Number(w.feeAmount || 0) >= w.amount ||
+                (w.status === 'paid' && (w.adminNote || '').includes('抵扣退款欠款')))
+            ? 0
+            : Number(Math.max(0, w.amount - Number(w.feeAmount || 0)).toFixed(2)),
       channel: w.channel,
       account_info: w.accountInfo,
       account_name: w.accountName,

@@ -14,6 +14,7 @@ import type { z } from 'zod';
 import type { AppBindings } from '../../env';
 import { buildAdminAuditCsv, queryAdminAuditLogs } from '../../infra/audit';
 import { Errors } from '../../infra/errors';
+import { EDGE_CACHE_SKIP_INVALIDATION_HEADER, getClientIp } from '../../infra/security';
 import { parseJsonBody, parseQueryParams, parseRouteParams } from '../../middleware/validate.middleware';
 import {
   buildFinanceReconciliationCsv,
@@ -277,7 +278,9 @@ adminRoutes.delete('/help/:id', async (c) => {
 adminRoutes.put('/agents/:id', async (c) => {
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
   const body = await parseJsonBody(c, adminUpdateAgentSchema);
-  return c.json(await updateAdminAgent(c.env, id, body));
+  const res = await updateAdminAgent(c.env, id, body);
+  c.header(EDGE_CACHE_SKIP_INVALIDATION_HEADER, '1');
+  return c.json(res);
 });
 
 // SaaS 多租户域名授权与全局多租户开关策略
@@ -291,7 +294,9 @@ adminRoutes.post('/domains/:id/authorize', async (c) => {
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
   const body = await parseJsonBody(c, adminAuthorizeDomainSchema);
   const adminUser = c.get('user');
-  return c.json(await adminAuthorizeDomain(c.env, adminUser?.id ?? 0, id, body));
+  const res = await adminAuthorizeDomain(c.env, adminUser?.id ?? 0, id, body);
+  c.header(EDGE_CACHE_SKIP_INVALIDATION_HEADER, '1');
+  return c.json(res);
 });
 
 adminRoutes.get('/saas-policy', async (c) => {
@@ -427,12 +432,32 @@ adminRoutes.post('/tickets/:id/reply', async (c) => {
 adminRoutes.put('/tickets/:id/status', async (c) => {
   const { id } = parseRouteParams(c, positiveIntIdParamSchema);
   const body = await parseJsonBody(c, adminUpdateTicketStatusSchema);
-  return c.json(await updateAdminTicketStatus(c.env, id, body.status));
+  const adminUser = c.get('user');
+  return c.json(
+    await updateAdminTicketStatus(c.env, id, body.status, {
+      actorUserId: adminUser?.id ?? 0,
+      actorEmail: adminUser?.email ?? 'admin',
+      actorRole: adminUser?.role ?? 'admin',
+      ip: getClientIp(c.req.raw, c.env),
+      userAgent: c.req.header('User-Agent') || '',
+      requestId: c.get('requestId'),
+    })
+  );
 });
 
 adminRoutes.put('/notify-config', async (c) => {
   const body = await parseJsonBody(c, adminUpdateNotifyConfigSchema);
-  return c.json(await updateAdminNotifyConfig(c.env, body));
+  const adminUser = c.get('user');
+  return c.json(
+    await updateAdminNotifyConfig(c.env, body, {
+      actorUserId: adminUser?.id ?? 0,
+      actorEmail: adminUser?.email ?? 'admin',
+      actorRole: adminUser?.role ?? 'admin',
+      ip: getClientIp(c.req.raw, c.env),
+      userAgent: c.req.header('User-Agent') || '',
+      requestId: c.get('requestId'),
+    })
+  );
 });
 
 adminRoutes.post('/notify-test', async (c) => c.json(await sendAdminNotifyTest(c.env)));
@@ -488,6 +513,7 @@ adminRoutes.get('/finance/reconciliation/csv', async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': 'private, no-store',
     },
   });
 });
@@ -514,6 +540,7 @@ adminRoutes.get('/audit-logs/csv', async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="accthub-admin-audit-logs.csv"',
+      'Cache-Control': 'private, no-store',
     },
   });
 });

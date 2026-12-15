@@ -1,3 +1,4 @@
+import { parseUtcDateTimeMs } from '@shared/domain/commerce-modes';
 import { discountDisplay } from '@shared/domain/money';
 import { type Env, getRequiredJwtSecret } from '../../env';
 import { generateRandomCode } from '../../infra/auth-crypto';
@@ -18,6 +19,7 @@ import {
   deleteCouponRepo,
   deleteMainAgentTierRepo,
   findAgentByIdRepo,
+  findCouponByOwnerAndCodeInsensitiveRepo,
   findMainAgentTierByIdRepo,
   findWithdrawalByIdRepo,
   insertRechargeCdksRepo,
@@ -80,7 +82,7 @@ export async function updateAdminAgent(
     patch.allowOwnPaymentOverride = body.allow_own_payment_override;
   }
   await updateAgentAndCascadeFloorRepo(db, agentId, patch);
-  bumpEdgeCacheVersion();
+  bumpEdgeCacheVersion({ scope: 'all', tenantAgentId: agentId });
   return { ok: true };
 }
 
@@ -257,7 +259,7 @@ export async function updateAdminAgentTier(
   if (Array.isArray(b.perks)) patch.perksJson = JSON.stringify(b.perks);
 
   await updateMainAgentTierAndCascadeRepo(createDb(env.DB), id, patch);
-  bumpEdgeCacheVersion();
+  bumpEdgeCacheVersion({ scope: 'catalog' });
   return { status: 200, body: { ok: true, ...lossAudit } };
 }
 
@@ -313,8 +315,12 @@ export async function createAdminCoupon(
     expires_at?: string;
   }
 ) {
-  const code = (body.code || generateRandomCode('CPN', 8).replace(/-/g, '')).trim().toUpperCase();
-  const name = (body.name || `优惠券 ${code}`).trim();
+  const rawCode = (body.code || generateRandomCode('CPN', 8).replace(/-/g, '')).trim().toUpperCase();
+  const code = rawCode.replace(/[^A-Z0-9_-]/g, '');
+  if (code.length < 3 || code.length > 32) {
+    throw Errors.validation('优惠券码需为 3–32 位字母、数字、下划线或短横线');
+  }
+  const name = (body.name || `优惠券 ${code}`).trim().slice(0, 80);
   const discountType = body.discount_type === 'percent' ? 'percent' : 'fixed';
   const discountValue = Number(body.discount_value ?? 5);
   if (
@@ -329,27 +335,49 @@ export async function createAdminCoupon(
   if (!Number.isFinite(minOrderAmount) || minOrderAmount < 0 || !Number.isFinite(maxUses) || maxUses < 0) {
     throw Errors.validation('最低订单金额或可用次数必须为有效非负数字');
   }
+  const rawExpires = (body.expires_at || '').trim();
+  let normalizedExpiresAt: string | null = null;
+  if (rawExpires) {
+    const expMs = parseUtcDateTimeMs(rawExpires);
+    if (!Number.isFinite(expMs)) {
+      throw Errors.validation('优惠券过期时间格式无效');
+    }
+    normalizedExpiresAt = new Date(expMs).toISOString();
+  }
 
-  const id = await createCouponRepo(createDb(env.DB), {
-    code,
-    name,
-    discountType,
-    discountValue,
-    minOrderAmount: Math.max(0, minOrderAmount),
-    maxUses: Math.max(0, Math.floor(maxUses)),
-    expiresAt: (body.expires_at || '').trim() || null,
-    isActive: 1,
-  });
-  return { ok: true, id, code };
+  const db = createDb(env.DB);
+  if (await findCouponByOwnerAndCodeInsensitiveRepo(db, 0, code)) {
+    throw Errors.conflict(`主站已存在同名优惠券码「${code}」`);
+  }
+  try {
+    const id = await createCouponRepo(db, {
+      code,
+      name,
+      discountType,
+      discountValue,
+      minOrderAmount: Math.max(0, minOrderAmount),
+      maxUses: Math.max(0, Math.floor(maxUses)),
+      expiresAt: normalizedExpiresAt,
+      isActive: 1,
+    });
+    return { ok: true, id, code };
+  } catch (err) {
+    if (/unique/i.test(err instanceof Error ? err.message : String(err))) {
+      throw Errors.conflict(`主站已存在同名优惠券码「${code}」`);
+    }
+    throw err;
+  }
 }
 
 export async function updateAdminCoupon(env: Env, id: number, isActive?: number) {
-  await updateCouponActiveRepo(createDb(env.DB), id, isActive);
+  const updated = await updateCouponActiveRepo(createDb(env.DB), id, isActive);
+  if (!updated) throw Errors.notFound('未找到该主站优惠券');
   return { ok: true };
 }
 
 export async function deleteAdminCoupon(env: Env, id: number) {
-  await deleteCouponRepo(createDb(env.DB), id);
+  const deleted = await deleteCouponRepo(createDb(env.DB), id);
+  if (!deleted) throw Errors.notFound('未找到该主站优惠券');
   return { ok: true };
 }
 

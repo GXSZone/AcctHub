@@ -3,6 +3,7 @@ import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from '../../infra/cr
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import {
+  findMainProductForCardExportRepo,
   listAvailableCardsByProductRepo,
   listOrdersContactByOrderNosRepo,
   listProductTitlesByIdsRepo,
@@ -82,7 +83,12 @@ export async function lookupAdminCardsByContent(env: Env, query: string) {
 
 /** 一键导出商品未售可用卡密纯文本 TXT */
 export async function exportAvailableProductCardsTxt(env: Env, productId: number, specId?: string) {
-  const rows = await listAvailableCardsByProductRepo(createDb(env.DB), productId, specId, 5000);
+  const db = createDb(env.DB);
+  const owned = await findMainProductForCardExportRepo(db, productId);
+  if (!owned) {
+    throw Errors.notFound('主站商品不存在或属于分站私有商品，无法在主站导出卡密');
+  }
+  const rows = await listAvailableCardsByProductRepo(db, productId, specId, 5000);
   const lines = await Promise.all(
     rows.map((r) => readStoredCredential(env, r.cardContent, INVENTORY_CREDENTIAL_SCOPE))
   );

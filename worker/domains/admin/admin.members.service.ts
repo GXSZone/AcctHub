@@ -10,14 +10,9 @@ import { generateBizNo } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { getUserBalance, listUserWalletTransactions } from '../account/wallet.repo';
-import {
-  accountCanPost,
-  commitWalletEvent,
-  walletEventKey,
-  walletPosting,
-} from '../account/wallet-event.repo';
 import { findUserById } from '../auth/auth.repo';
 import {
+  commitNonAdminMemberBalanceAdjustRepo,
   countMemberFinancialBindingsRepo,
   deleteCleanMemberRepo,
   queryAdminMembersRepo,
@@ -58,6 +53,9 @@ export async function adjustAdminMemberBalance(
   const db = createDb(env.DB);
   const user = await findUserById(db, userId);
   if (!user) throw Errors.notFound('会员账号不存在');
+  if (user.role === 'admin' || user.id === actor.actorUserId) {
+    throw Errors.forbidden('不可通过会员调账接口修改管理员账号余额');
+  }
 
   const amount = roundCurrency(input.amount);
   const beforeBalance = Number(user.balance || 0);
@@ -68,22 +66,12 @@ export async function adjustAdminMemberBalance(
   }
 
   const refNo = generateBizNo('ADJ');
-  const event = await commitWalletEvent(
-    db,
-    {
-      eventKey: walletEventKey('admin-balance-adjust', refNo),
-      amount,
-      when: accountCanPost(db, userId, amount),
-    },
-    (owned) =>
-      walletPosting(db, owned, {
-        userId,
-        amount,
-        type: 'admin_adjust',
-        refNo,
-        note: `总控调账（${actor.actorEmail}）：${input.reason}`,
-      })
-  );
+  const event = await commitNonAdminMemberBalanceAdjustRepo(db, {
+    userId,
+    amount,
+    refNo,
+    note: `总控调账（${actor.actorEmail}）：${input.reason}`,
+  });
 
   if (!event.applied) {
     throw Errors.conflict('调账失败，账户余额已变动或不足，请刷新后重试');
@@ -107,16 +95,20 @@ export async function revokeAdminMemberSessions(env: Env, actor: AuditActorConte
   const db = createDb(env.DB);
   const user = await findUserById(db, userId);
   if (!user) throw Errors.notFound('会员账号不存在');
-  if (user.id === actor.actorUserId) {
-    throw Errors.validation('无法强制下线当前正在使用的管理员自身会话');
+  if (user.role === 'admin' || user.id === actor.actorUserId) {
+    throw Errors.forbidden('不可通过会员管理接口强制下线管理员会话');
   }
 
-  await revokeMemberSessionsRepo(db, userId);
+  const revoked = await revokeMemberSessionsRepo(db, userId);
+  if (!revoked) {
+    throw Errors.forbidden('不可通过会员管理接口强制下线管理员会话');
+  }
   await recordAdminAudit(db, actor, {
     action: 'member.revoke_sessions',
     targetType: 'user',
     targetId: userId,
     summary: `强制下线会员 ${user.email} 的全部登录会话`,
+    after: { sessions_revoked: true },
   });
   return { ok: true };
 }
@@ -137,7 +129,10 @@ export async function updateAdminMemberStatus(
 
   const beforeStatus = user.status || 'active';
   const note = (input.reason || '').trim().slice(0, 180);
-  await updateMemberStatusRepo(db, userId, input.status, note);
+  const updated = await updateMemberStatusRepo(db, userId, input.status, note);
+  if (!updated) {
+    throw Errors.forbidden('不可拉黑管理员账号');
+  }
 
   const labelMap = { active: '解除拉黑', blacklisted: '加入全站黑名单' } as const;
   await recordAdminAudit(db, actor, {
@@ -173,13 +168,21 @@ export async function deleteAdminMember(env: Env, actor: AuditActorContext, user
     );
   }
 
-  await deleteCleanMemberRepo(db, userId);
+  const deleted = await deleteCleanMemberRepo(db, userId);
+  if (!deleted) {
+    const latest = await findUserById(db, userId);
+    if (latest?.role === 'admin') {
+      throw Errors.forbidden('不可删除管理员账号');
+    }
+    throw Errors.conflict('该会员存在并发新增的余额、订单或代理绑定，不可物理删除，请改用「拉黑」');
+  }
   await recordAdminAudit(db, actor, {
     action: 'member.delete',
     targetType: 'user',
     targetId: userId,
     summary: `物理删除无交易空会员账号 ${user.email} (#${userId})`,
     before: { email: user.email, display_name: user.displayName, role: user.role },
+    after: { deleted: true, role: user.role },
   });
 
   return { ok: true };
