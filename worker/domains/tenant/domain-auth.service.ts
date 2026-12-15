@@ -3,24 +3,30 @@ import type { Env } from '../../env';
 import {
   deleteCloudflareCustomHostname,
   getCloudflareSaasConfig,
+  isDomainExpiryPassed,
   isValidCustomDomain,
+  normalizeDomainExpiryUtcSql,
   normalizeHostname,
   registerOrSyncCustomHostname,
 } from '../../infra/cloudflare-saas';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { isRedirectStatus } from '../../infra/http';
+import { bumpEdgeCacheVersion } from '../../infra/security';
 import type { ActiveAgentContext } from '../agent/agent.guard';
 import {
   countAgentCustomDomainsRepo,
-  deleteTenantDomainRepo,
+  deleteAgentDomainNonRevokedCasRepo,
   findDomainByHostnameRepo,
   findDomainByIdRepo,
-  insertTenantDomainRepo,
+  insertTenantDomainWithQuotaCasRepo,
   listAdminDomainsRepo,
   listAgentDomainsRepo,
   mapTenantDomainRow,
+  promoteFallbackActivePrimaryDomainRepo,
   setPrimaryTenantDomainRepo,
+  updateTenantDomainByExpectedStatusCasRepo,
+  updateTenantDomainNonRevokedCasRepo,
   updateTenantDomainRepo,
 } from './domain-auth.repo';
 import { findTenantBySlug, resolveTenantCapabilities } from './tenant.repo';
@@ -87,6 +93,11 @@ async function checkCnameTargetViaDoh(hostname: string, expectedTarget: string):
   }
 }
 
+function isSameOrRelatedDomain(candidate: string, reserved: string): boolean {
+  if (!candidate || !reserved) return false;
+  return candidate === reserved || candidate.endsWith(`.${reserved}`) || reserved.endsWith(`.${candidate}`);
+}
+
 /** 列出当前分站绑定的所有域名及等级配额信息 */
 export async function listAgentDomains(env: Env, ctx: ActiveAgentContext) {
   const db = createDb(env.DB);
@@ -131,13 +142,13 @@ export async function bindAgentDomain(env: Env, ctx: ActiveAgentContext, input: 
     throw Errors.forbidden('您当前的代理等级暂不支持绑定独立域名，请先升级代理等级');
   }
 
-  if (
-    (saasCfg.cnameTarget && hostname === saasCfg.cnameTarget) ||
-    policy.mainHostnames.includes(hostname) ||
-    (saasCfg.neutralBaseDomain &&
-      (hostname === saasCfg.neutralBaseDomain || hostname.endsWith(`.${saasCfg.neutralBaseDomain}`)))
-  ) {
-    throw Errors.validation('不能绑定平台主站或系统保留域名，请填写您自己的独立域名');
+  const matchesMainOrRelated = policy.mainHostnames.some((mainHost) =>
+    isSameOrRelatedDomain(hostname, mainHost)
+  );
+  const matchesCnameOrRelated = isSameOrRelatedDomain(hostname, saasCfg.cnameTarget);
+  const matchesNeutralOrRelated = isSameOrRelatedDomain(hostname, saasCfg.neutralBaseDomain);
+  if (matchesCnameOrRelated || matchesMainOrRelated || matchesNeutralOrRelated) {
+    throw Errors.validation('不能绑定平台主站、其父子域名或系统保留域名，请填写您自己的独立域名');
   }
 
   const existing = await findDomainByHostnameRepo(db, hostname);
@@ -145,6 +156,9 @@ export async function bindAgentDomain(env: Env, ctx: ActiveAgentContext, input: 
     throw Errors.conflict('该独立域名已被其他分站绑定');
   }
   if (existing && existing.agentId === ctx.agent.id) {
+    if (existing.status === 'revoked') {
+      throw Errors.forbidden('该域名授权已被平台吊销，禁止重新绑定，请联系平台客服处理');
+    }
     return {
       ok: true,
       domain: mapTenantDomainRow(existing),
@@ -167,23 +181,50 @@ export async function bindAgentDomain(env: Env, ctx: ActiveAgentContext, input: 
   const status = sync ? (sync.status === 'active' ? 'active' : 'pending_dns') : 'pending_review';
   const sslStatus = sync ? (sync.status === 'active' ? 'active' : 'pending') : 'manual';
 
-  const inserted = await insertTenantDomainRepo(db, {
-    agentId: ctx.agent.id,
-    hostname,
-    domainType: 'custom',
-    isPrimary: input.is_primary || usedCount === 0 ? 1 : 0,
-    authMode,
-    status,
-    verificationToken,
-    cfHostnameId: sync?.cfHostnameId ?? '',
-    sslStatus,
-    authorizedAt: status === 'active' ? new Date().toISOString().replace('T', ' ').slice(0, 19) : null,
-    errorMessage: sync?.error ?? '',
-  });
+  let inserted: NonNullable<Awaited<ReturnType<typeof insertTenantDomainWithQuotaCasRepo>>>;
+  try {
+    const row = await insertTenantDomainWithQuotaCasRepo(
+      db,
+      {
+        agentId: ctx.agent.id,
+        hostname,
+        domainType: 'custom',
+        isPrimary: status === 'active' && (input.is_primary || usedCount === 0) ? 1 : 0,
+        authMode,
+        status,
+        verificationToken,
+        cfHostnameId: sync?.cfHostnameId ?? '',
+        sslStatus,
+        authorizedAt: status === 'active' ? new Date().toISOString().replace('T', ' ').slice(0, 19) : null,
+        errorMessage: sync?.error ?? '',
+      },
+      capabilities.max_custom_domains
+    );
+    if (!row) {
+      if (sync?.cfHostnameId) {
+        await deleteCloudflareCustomHostname(env, sync.cfHostnameId);
+      }
+      throw Errors.forbidden(
+        `您当前等级最多可绑定 ${capabilities.max_custom_domains} 个独立域名，请先解绑旧域名或升级等级`
+      );
+    }
+    inserted = row;
+  } catch (err) {
+    const cause = err instanceof Error ? err.cause : undefined;
+    const msg = `${err instanceof Error ? err.message : String(err)} ${cause instanceof Error ? cause.message : String(cause ?? '')}`;
+    if (/UNIQUE constraint failed/i.test(msg)) {
+      if (sync?.cfHostnameId) {
+        await deleteCloudflareCustomHostname(env, sync.cfHostnameId);
+      }
+      throw Errors.conflict('该独立域名已被占用，请勿重复提交');
+    }
+    throw err;
+  }
 
-  if (input.is_primary || usedCount === 0) {
+  if (status === 'active' && (input.is_primary || usedCount === 0)) {
     await setPrimaryTenantDomainRepo(db, ctx.agent.id, inserted.id);
   }
+  bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: ctx.agent.id });
 
   return {
     ok: true,
@@ -192,28 +233,55 @@ export async function bindAgentDomain(env: Env, ctx: ActiveAgentContext, input: 
   };
 }
 
-/** 设为分站主域名 */
+function isDomainRecordExpired(expiresAt: string | null): boolean {
+  return isDomainExpiryPassed(expiresAt);
+}
+
+/** 设为分站主域名（禁止将已吊销或已过期域名设为主域） */
 export async function setPrimaryAgentDomain(env: Env, ctx: ActiveAgentContext, domainId: number) {
   const db = createDb(env.DB);
   const target = await findDomainByIdRepo(db, domainId);
   if (!target || target.agentId !== ctx.agent.id) {
     throw Errors.notFound('未找到该绑定域名记录');
   }
-  await setPrimaryTenantDomainRepo(db, ctx.agent.id, domainId);
+  if (target.status === 'revoked') {
+    throw Errors.forbidden('已吊销的域名不可设为分站主域名');
+  }
+  if (target.status === 'expired' || isDomainRecordExpired(target.expiresAt)) {
+    throw Errors.conflict('已过期的域名不可设为分站主域名，请先联系平台续期');
+  }
+  if (target.status !== 'active') {
+    throw Errors.conflict('仅已激活生效的域名可设为分站主域名，请先完成 DNS 验证与平台授权');
+  }
+  const promoted = await setPrimaryTenantDomainRepo(db, ctx.agent.id, domainId);
+  if (!promoted) {
+    throw Errors.conflict('该域名状态已变更（已吊销、过期或未激活），无法设为分站主域名');
+  }
+  bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: ctx.agent.id });
   return { ok: true };
 }
 
-/** 解绑分站域名（同时清理 Cloudflare Custom Hostname） */
+/** 解绑分站域名（SQL CAS 严防并发吊销后删库绕过封禁，先原子删库再清理 Cloudflare Custom Hostname） */
 export async function deleteAgentDomain(env: Env, ctx: ActiveAgentContext, domainId: number) {
   const db = createDb(env.DB);
   const target = await findDomainByIdRepo(db, domainId);
   if (!target || target.agentId !== ctx.agent.id) {
     throw Errors.notFound('未找到该绑定域名记录');
   }
+  if (target.status === 'revoked') {
+    throw Errors.forbidden('该域名授权已被平台吊销，禁止自行解绑删除，请联系平台客服处理');
+  }
+  const deleted = await deleteAgentDomainNonRevokedCasRepo(db, ctx.agent.id, domainId);
+  if (!deleted) {
+    throw Errors.forbidden('该域名授权已被平台吊销或已解绑，禁止自行删除，请联系平台客服处理');
+  }
   if (target.cfHostnameId) {
     await deleteCloudflareCustomHostname(env, target.cfHostnameId);
   }
-  await deleteTenantDomainRepo(db, domainId);
+  if (target.isPrimary === 1) {
+    await promoteFallbackActivePrimaryDomainRepo(db, ctx.agent.id);
+  }
+  bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: ctx.agent.id });
   return { ok: true };
 }
 
@@ -227,27 +295,47 @@ export async function verifyAgentDomainById(env: Env, ctx: ActiveAgentContext, d
   if (target.status === 'revoked') {
     throw Errors.forbidden('该域名授权已被平台吊销，请联系平台客服处理');
   }
+  if (target.status === 'expired' || isDomainRecordExpired(target.expiresAt)) {
+    throw Errors.conflict('该域名授权已过期，请联系平台续期后再触发校验');
+  }
 
   const saasCfg = await getCloudflareSaasConfig(env);
   if (saasCfg.zoneId && saasCfg.apiToken) {
     const sync = await registerOrSyncCustomHostname(env, target.hostname, target.cfHostnameId || null);
     const nextStatus = sync.status === 'active' ? 'active' : 'pending_dns';
-    const updated = await updateTenantDomainRepo(db, target.id, {
-      authMode: 'cloudflare_saas',
-      status: nextStatus,
-      cfHostnameId: sync.cfHostnameId,
-      sslStatus: sync.status === 'active' ? 'active' : 'pending',
-      authorizedAt:
-        nextStatus === 'active'
-          ? target.authorizedAt || new Date().toISOString().replace('T', ' ').slice(0, 19)
-          : target.authorizedAt,
-      errorMessage: sync.error ?? '',
-    });
+    const updated = await updateTenantDomainNonRevokedCasRepo(
+      db,
+      target.id,
+      {
+        authMode: 'cloudflare_saas',
+        status: nextStatus,
+        cfHostnameId: sync.cfHostnameId,
+        sslStatus: sync.status === 'active' ? 'active' : 'pending',
+        authorizedAt:
+          nextStatus === 'active'
+            ? target.authorizedAt || new Date().toISOString().replace('T', ' ').slice(0, 19)
+            : target.authorizedAt,
+        errorMessage: sync.error ?? '',
+      },
+      { rejectExpired: true }
+    );
+    if (!updated) {
+      if (sync.cfHostnameId && sync.cfHostnameId !== target.cfHostnameId) {
+        await deleteCloudflareCustomHostname(env, sync.cfHostnameId);
+      }
+      throw Errors.conflict('该域名状态已变更（已吊销、过期或已解绑），本次校验结果未写入');
+    }
+    if (nextStatus === 'active') {
+      await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+    }
+    if (nextStatus !== target.status || updated.sslStatus !== target.sslStatus) {
+      bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: target.agentId });
+    }
     return {
       ok: true,
       status: nextStatus,
       message: sync.message,
-      domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+      domain: mapTenantDomainRow(updated),
     };
   }
 
@@ -255,10 +343,18 @@ export async function verifyAgentDomainById(env: Env, ctx: ActiveAgentContext, d
     ? await checkTxtOwnershipViaDoh(target.hostname, target.verificationToken)
     : false;
   const nextStatus = target.status === 'active' ? 'active' : 'pending_review';
-  const updated = await updateTenantDomainRepo(db, target.id, {
-    status: nextStatus,
-    errorMessage: txtOk ? '' : '尚未检测到 _accthub-verify TXT 记录（您仍可联系平台人工授权）',
-  });
+  const updated = await updateTenantDomainNonRevokedCasRepo(
+    db,
+    target.id,
+    {
+      status: nextStatus,
+      errorMessage: txtOk ? '' : '尚未检测到 _accthub-verify TXT 记录（您仍可联系平台人工授权）',
+    },
+    { rejectExpired: true }
+  );
+  if (!updated) {
+    throw Errors.conflict('该域名状态已变更（已吊销、过期或已解绑），本次校验结果未写入');
+  }
   return {
     ok: true,
     status: nextStatus,
@@ -266,7 +362,7 @@ export async function verifyAgentDomainById(env: Env, ctx: ActiveAgentContext, d
     message: txtOk
       ? 'TXT 域名所有权校验已通过，正在等待平台总控最终授权放行。'
       : '尚未检测到 TXT 验证记录生效，请确认解析已生效或联系平台总控人工授权。',
-    domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+    domain: mapTenantDomainRow(updated),
   };
 }
 
@@ -289,6 +385,12 @@ export async function adminAuthorizeDomain(
   if (!target) throw Errors.notFound('未找到该域名绑定记录');
 
   if (input.action === 'sync') {
+    if (target.status === 'revoked') {
+      throw Errors.conflict('该域名已被吊销，请使用批准授权操作重新核验激活，不可直接同步覆盖状态');
+    }
+    if (target.status === 'expired' || isDomainRecordExpired(target.expiresAt)) {
+      throw Errors.conflict('该域名授权已过期，请先续期或重新批准授权，不可直接同步覆盖状态');
+    }
     const saasCfg = await getCloudflareSaasConfig(env);
     if (!saasCfg.zoneId || !saasCfg.apiToken) {
       return {
@@ -312,62 +414,115 @@ export async function adminAuthorizeDomain(
         : target.status === 'active' && target.authMode === 'manual_approval'
           ? 'active'
           : 'pending_dns';
-    const updated = await updateTenantDomainRepo(db, target.id, {
-      authMode: sync.cfHostnameId ? 'cloudflare_saas' : target.authMode,
-      status: nextStatus,
-      cfHostnameId: sync.cfHostnameId || target.cfHostnameId,
-      sslStatus:
-        sync.status === 'active' ? 'active' : target.status === 'active' ? target.sslStatus : 'pending',
-      errorMessage: sync.error ?? '',
-    });
+    const updated = await updateTenantDomainNonRevokedCasRepo(
+      db,
+      target.id,
+      {
+        authMode: sync.cfHostnameId ? 'cloudflare_saas' : target.authMode,
+        status: nextStatus,
+        cfHostnameId: sync.cfHostnameId || target.cfHostnameId,
+        sslStatus:
+          sync.status === 'active' ? 'active' : target.status === 'active' ? target.sslStatus : 'pending',
+        errorMessage: sync.error ?? '',
+      },
+      { rejectExpired: true }
+    );
+    if (!updated) {
+      if (sync.cfHostnameId && sync.cfHostnameId !== target.cfHostnameId) {
+        await deleteCloudflareCustomHostname(env, sync.cfHostnameId);
+      }
+      throw Errors.conflict('该域名状态已变更（已吊销、过期或已解绑），本次同步结果未写入');
+    }
+    if (nextStatus === 'active') {
+      await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+    }
+    if (nextStatus !== target.status || updated.sslStatus !== target.sslStatus) {
+      bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: target.agentId });
+    }
     return {
       ok: true,
       message: sync.message,
-      domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+      domain: mapTenantDomainRow(updated),
     };
   }
 
   if (input.action === 'revoke') {
-    if (target.cfHostnameId) {
-      await deleteCloudflareCustomHostname(env, target.cfHostnameId);
-    }
+    const prevCfHostnameId = target.cfHostnameId;
     const updated = await updateTenantDomainRepo(db, target.id, {
       status: 'revoked',
+      isPrimary: 0,
       cfHostnameId: '',
       sslStatus: 'revoked',
       errorMessage: input.note || '管理员已吊销该域名授权',
     });
+    if (!updated) throw Errors.notFound('该域名绑定记录已被删除，无法执行吊销');
+    if (prevCfHostnameId) {
+      await deleteCloudflareCustomHostname(env, prevCfHostnameId);
+    }
+    if (target.isPrimary === 1) {
+      await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+    }
+    bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: target.agentId });
     return {
       ok: true,
       message: '已吊销该分站域名授权并即时生效拦截',
-      domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+      domain: mapTenantDomainRow(updated),
     };
   }
 
   if (input.action === 'set_expiry') {
-    const expiresAt = input.expires_at?.trim() ? input.expires_at.trim() : null;
-    const updated = await updateTenantDomainRepo(db, target.id, { expiresAt });
+    if (target.status === 'revoked') {
+      throw Errors.conflict('该域名已被吊销，请使用批准授权操作重新核验激活，不可直接修改到期时间');
+    }
+    const expiresAt = normalizeDomainExpiryUtcSql(input.expires_at);
+    const expiredNow = isDomainRecordExpired(expiresAt);
+    const nextStatus =
+      expiredNow && target.status === 'active'
+        ? 'expired'
+        : !expiredNow && target.status === 'expired'
+          ? 'active'
+          : target.status;
+    const updated = await updateTenantDomainNonRevokedCasRepo(db, target.id, {
+      expiresAt,
+      status: nextStatus,
+      ...(expiredNow && target.isPrimary === 1 ? { isPrimary: 0 } : {}),
+    });
+    if (!updated) {
+      throw Errors.conflict('该域名已被吊销或已解绑，无法修改授权有效期');
+    }
+    if (expiredNow && target.isPrimary === 1) {
+      await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+    } else if (!expiredNow && nextStatus === 'active') {
+      await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+    }
+    bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: target.agentId });
     return {
       ok: true,
-      status: updated?.status ?? target.status,
+      status: updated.status,
       message: expiresAt ? `已更新授权有效期至 ${expiresAt}` : '已设置为永久有效',
-      domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+      domain: mapTenantDomainRow(updated),
     };
   }
 
   // approve：总控授权激活（支持设置到期日），强制按 DNS 事实证据核验后再放行
   const isOfflineUnitTest = String(env.APP_ENV || '').toLowerCase() === 'test';
+  let approvedCfHostnameId = target.cfHostnameId;
+  let approvedAuthMode = target.authMode;
   if (!isOfflineUnitTest) {
     const saasCfg = await getCloudflareSaasConfig(env);
     if (saasCfg.zoneId && saasCfg.apiToken) {
       const sync = await registerOrSyncCustomHostname(env, target.hostname, target.cfHostnameId || null);
       if (sync.status !== 'active') {
         const failMsg = `DNS / SSL 实测未通过，暂无法激活：${sync.message}`;
-        await updateTenantDomainRepo(db, target.id, {
+        await updateTenantDomainByExpectedStatusCasRepo(db, target.id, target.status, {
           cfHostnameId: sync.cfHostnameId || target.cfHostnameId,
           errorMessage: failMsg,
         });
         throw Errors.conflict(failMsg);
+      }
+      if (sync.cfHostnameId) {
+        approvedCfHostnameId = sync.cfHostnameId;
+        approvedAuthMode = 'cloudflare_saas';
       }
     } else {
       const [txtOk, cnameOk] = await Promise.all([
@@ -389,28 +544,43 @@ export async function adminAuthorizeDomain(
       }
       if (missing.length > 0) {
         const failMsg = `DNS 事实检测未通过，无法激活授权，请确认代理已生效以下解析：${missing.join('；')}`;
-        await updateTenantDomainRepo(db, target.id, { errorMessage: failMsg });
+        await updateTenantDomainByExpectedStatusCasRepo(db, target.id, target.status, {
+          errorMessage: failMsg,
+        });
         throw Errors.conflict(failMsg);
       }
     }
   }
 
-  const expiresAt = input.expires_at?.trim() ? input.expires_at.trim() : null;
+  const expiresAt = normalizeDomainExpiryUtcSql(input.expires_at);
+  if (expiresAt && isDomainRecordExpired(expiresAt)) {
+    throw Errors.validation('批准授权的到期时间必须晚于当前时间');
+  }
   const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const updated = await updateTenantDomainRepo(db, target.id, {
+  const updated = await updateTenantDomainByExpectedStatusCasRepo(db, target.id, target.status, {
+    authMode: approvedAuthMode,
+    cfHostnameId: approvedCfHostnameId,
     status: 'active',
     authorizedByAdminId: adminUserId,
     authorizedAt: nowStr,
     expiresAt,
-    sslStatus: target.authMode === 'cloudflare_saas' ? target.sslStatus || 'active' : 'active',
+    sslStatus: 'active',
     errorMessage: '',
   });
+  if (!updated) {
+    if (approvedCfHostnameId && approvedCfHostnameId !== target.cfHostnameId) {
+      await deleteCloudflareCustomHostname(env, approvedCfHostnameId);
+    }
+    throw Errors.conflict('该域名状态已变更（已吊销、过期或已解绑），本次批准授权未生效');
+  }
+  await promoteFallbackActivePrimaryDomainRepo(db, target.agentId);
+  bumpEdgeCacheVersion({ scope: 'bootstrap', tenantAgentId: target.agentId });
   return {
     ok: true,
     status: 'active',
     message: expiresAt
       ? `DNS 核验通过，已批准域名授权（有效期至 ${expiresAt}）`
       : 'DNS 核验通过，已永久批准该域名授权并即时生效',
-    domain: updated ? mapTenantDomainRow(updated) : mapTenantDomainRow(target),
+    domain: mapTenantDomainRow(updated),
   };
 }

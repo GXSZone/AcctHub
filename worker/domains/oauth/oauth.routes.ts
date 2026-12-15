@@ -12,6 +12,7 @@ import {
   exchangeOAuthTicket,
   getSiteOAuthConfig,
   handleOAuthCallback,
+  handleOAuthCancelCallback,
   listMyOAuthBindings,
   listPublicOAuthProviders,
   startOAuthAuthorize,
@@ -42,10 +43,16 @@ oauthPublicRoutes.get('/:provider/callback', async (c) => {
   const code = (c.req.query('code') || '').trim();
   const state = (c.req.query('state') || '').trim();
   if (!code || !state) {
-    const errDesc = c.req.query('error_description') || c.req.query('error') || '授权已取消';
-    const fallback = new URL('/oauth/callback', new URL(c.req.url).origin);
-    fallback.searchParams.set('error', errDesc);
-    return c.redirect(fallback.toString(), 302);
+    const cancelUrl = await handleOAuthCancelCallback(
+      c.env,
+      c.req.raw,
+      c.get('tenant'),
+      parsed.data,
+      state,
+      c.req.query('error'),
+      c.req.query('error_description')
+    );
+    return c.redirect(cancelUrl, 302);
   }
   const redirectUrl = await handleOAuthCallback(c.env, c.req.raw, c.get('tenant'), parsed.data, code, state);
   return c.redirect(redirectUrl, 302);

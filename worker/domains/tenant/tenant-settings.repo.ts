@@ -1,9 +1,8 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { siteSettings, tenantSettings } from '../../db/schema/index';
 import type { Env } from '../../env';
-import type { CloudflareSaasConfig } from '../../infra/cloudflare-saas';
+import { type CloudflareSaasConfig, normalizeHostname } from '../../infra/cloudflare-saas';
 import type { AppDatabase } from '../../infra/db';
-import { readSiteCredential } from '../../infra/site-credential';
 
 export interface GlobalSaasPolicy {
   mainHostnames: string[];
@@ -19,22 +18,14 @@ const GLOBAL_SAAS_POLICY_KEYS = [
   'private_product_platform_fee_pct',
 ] as const;
 
-/** 解析逗号/空白分隔的主站白名单域名列表 */
+/** 解析逗号/空白分隔的主站白名单域名列表（统一复用 normalizeHostname 剥离协议、凭据、查询参数与 FQDN 尾点） */
 export function parseHostnameList(raw?: string | null): string[] {
   if (!raw) return [];
   return Array.from(
     new Set(
       raw
         .split(/[\s,;]+/)
-        .map((s) =>
-          s
-            .trim()
-            .toLowerCase()
-            .replace(/^https?:\/\//, '')
-            .replace(/\/.*$/, '')
-            .replace(/:\d+$/, '')
-            .replace(/\.+$/, '')
-        )
+        .map((s) => normalizeHostname(s))
         .filter(Boolean)
     )
   );
@@ -103,28 +94,26 @@ function buildGlobalSaasPolicyFromMap(map: Map<string, string>, envMainHostnames
 
 const TENANT_BOOTSTRAP_SETTING_KEYS = [
   ...GLOBAL_SAAS_POLICY_KEYS,
-  'cf_saas_zone_id',
-  'cf_saas_api_token',
   'saas_cname_target',
   'neutral_base_domain',
 ] as const;
 
-/** 合并单次查询读取租户路由所需全部 SaaS 配置与全局策略（减少一半每请求 D1 读取） */
+export type TenantRoutingSaasConfig = Pick<CloudflareSaasConfig, 'cnameTarget' | 'neutralBaseDomain'>;
+
+/** 合并单次查询读取租户路由所需域名接入配置与全局策略（不读取亦不解密 Cloudflare API Token） */
 export async function loadTenantBootstrapSettingsRepo(
-  env: Env,
+  _env: Env,
   db: AppDatabase,
   envMainHostnames?: string
-): Promise<{ saasCfg: CloudflareSaasConfig; policy: GlobalSaasPolicy }> {
+): Promise<{ saasCfg: TenantRoutingSaasConfig; policy: GlobalSaasPolicy }> {
   const rows = await db
     .select({ key: siteSettings.key, value: siteSettings.value })
     .from(siteSettings)
     .where(inArray(siteSettings.key, [...TENANT_BOOTSTRAP_SETTING_KEYS]));
   const map = new Map(rows.map((r) => [r.key, r.value]));
-  const saasCfg: CloudflareSaasConfig = {
-    zoneId: (map.get('cf_saas_zone_id') || '').trim(),
-    apiToken: await readSiteCredential(env, 'cf_saas_api_token', map.get('cf_saas_api_token') || ''),
-    cnameTarget: (map.get('saas_cname_target') || '').trim().toLowerCase(),
-    neutralBaseDomain: (map.get('neutral_base_domain') || '').trim().toLowerCase(),
+  const saasCfg: TenantRoutingSaasConfig = {
+    cnameTarget: normalizeHostname(map.get('saas_cname_target') || ''),
+    neutralBaseDomain: normalizeHostname(map.get('neutral_base_domain') || ''),
   };
   return {
     saasCfg,

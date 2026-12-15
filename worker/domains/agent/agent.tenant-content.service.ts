@@ -1,3 +1,4 @@
+import { parseUtcDateTimeMs } from '@shared/domain/commerce-modes';
 import { sanitizeHeaderLinksJson } from '@shared/domain/header-links';
 import type { Env } from '../../env';
 import { createDb } from '../../infra/db';
@@ -10,6 +11,7 @@ import {
   createAgentHelpArticleRepo,
   deleteAgentCouponRepo,
   deleteAgentHelpArticleRepo,
+  findAgentCouponByCodeInsensitiveRepo,
   listAgentCouponsRepo,
   listAgentHelpArticlesRepo,
   toggleAgentCouponRepo,
@@ -50,7 +52,7 @@ export async function updateAgentSitePreferences(
   }
   if (entries.length > 0) {
     await upsertTenantSettingsRepo(db, ctx.agent.id, entries);
-    bumpEdgeCacheVersion();
+    bumpEdgeCacheVersion({ scope: 'all', tenantAgentId: ctx.agent.id });
   }
   return { ok: true, ...(await getAgentSitePreferences(env, ctx)) };
 }
@@ -106,8 +108,28 @@ export async function createAgentCoupon(
   if (!Number.isFinite(rawVal) || rawVal <= 0) {
     throw Errors.validation('优惠面额/折扣值必须大于 0');
   }
+  if (discountType === 'percent' && rawVal > 90) {
+    throw Errors.validation('百分比优惠券折扣比例限 1–90%');
+  }
   const discountValue = discountType === 'percent' ? Math.min(90, rawVal) : rawVal;
+  const minOrderAmount = Number(body.min_order_amount ?? 0);
+  const maxUses = Number(body.max_uses ?? 100);
+  if (!Number.isFinite(minOrderAmount) || minOrderAmount < 0 || !Number.isFinite(maxUses) || maxUses < 0) {
+    throw Errors.validation('最低订单金额或可用次数必须为有效非负数字');
+  }
+  const rawExpires = body.expires_at?.trim() || '';
+  let normalizedExpiresAt: string | null = null;
+  if (rawExpires) {
+    const expMs = parseUtcDateTimeMs(rawExpires);
+    if (!Number.isFinite(expMs)) {
+      throw Errors.validation('优惠券过期时间格式无效');
+    }
+    normalizedExpiresAt = new Date(expMs).toISOString();
+  }
   const db = createDb(env.DB);
+  if (await findAgentCouponByCodeInsensitiveRepo(db, ctx.agent.id, code)) {
+    throw Errors.conflict(`本店已存在优惠券码「${code}」`);
+  }
   try {
     const id = await createAgentCouponRepo(db, {
       ownerAgentId: ctx.agent.id,
@@ -115,9 +137,9 @@ export async function createAgentCoupon(
       name,
       discountType,
       discountValue,
-      minOrderAmount: Math.max(0, Number(body.min_order_amount || 0)),
-      maxUses: Math.max(0, Number(body.max_uses ?? 100)),
-      expiresAt: body.expires_at?.trim() ? body.expires_at.trim() : null,
+      minOrderAmount: Math.max(0, minOrderAmount),
+      maxUses: Math.max(0, Math.floor(maxUses)),
+      expiresAt: normalizedExpiresAt,
     });
     return { ok: true, id };
   } catch (err) {
@@ -137,7 +159,8 @@ export async function toggleAgentCoupon(env: Env, ctx: ActiveAgentContext, id: n
 
 export async function deleteAgentCoupon(env: Env, ctx: ActiveAgentContext, id: number) {
   const db = createDb(env.DB);
-  await deleteAgentCouponRepo(db, id, ctx.agent.id);
+  const deleted = await deleteAgentCouponRepo(db, id, ctx.agent.id);
+  if (!deleted) throw Errors.notFound('未找到该分站优惠券');
   return { ok: true };
 }
 

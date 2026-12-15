@@ -1,3 +1,4 @@
+import { resolveRequestLocale, translateApiErrorMessage } from '@shared/constants/error-codes';
 import { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
@@ -30,24 +31,51 @@ resellerApiRoutes.use('*', async (c, next) => {
   await next();
 });
 
+function localizeResellerAuthError(headers: Headers, rawError: string, status = 403): string {
+  const code = status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN';
+  return translateApiErrorMessage(rawError, code, resolveRequestLocale(headers), status);
+}
+
 resellerApiRoutes.get('/balance', async (c) => {
   const authRes = await authenticateResellerKey(c.req.raw, c.env);
-  if ('error' in authRes) return c.json({ error: authRes.error }, authRes.status);
+  if ('error' in authRes) {
+    return c.json({ error: localizeResellerAuthError(c.req.raw.headers, authRes.error) }, authRes.status);
+  }
   return c.json(buildResellerBalancePayload(authRes.agent));
 });
 
 resellerApiRoutes.get('/products', async (c) => {
   const authRes = await authenticateResellerKey(c.req.raw, c.env);
-  if ('error' in authRes) return c.json({ error: authRes.error }, authRes.status);
+  if ('error' in authRes) {
+    return c.json({ error: localizeResellerAuthError(c.req.raw.headers, authRes.error) }, authRes.status);
+  }
   const data = await listResellerProducts(c.env, authRes.agent);
   return c.json(data);
 });
 
-resellerApiRoutes.post('/order', async (c) => {
-  const authRes = await authenticateResellerKey(c.req.raw, c.env);
-  if ('error' in authRes) return c.json({ error: authRes.error }, authRes.status);
+const MAX_RESELLER_ORDER_BODY_BYTES = 32 * 1024;
 
-  const rawJson = await c.req.json().catch(() => null);
+resellerApiRoutes.post('/order', async (c) => {
+  const contentLen = Number(c.req.header('content-length') || '0');
+  if (Number.isFinite(contentLen) && contentLen > MAX_RESELLER_ORDER_BODY_BYTES) {
+    return c.json({ error: 'Request body exceeds 32KB limit' }, 413);
+  }
+  const rawBody = await c.req.text();
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_RESELLER_ORDER_BODY_BYTES) {
+    return c.json({ error: 'Request body exceeds 32KB limit' }, 413);
+  }
+
+  const authRes = await authenticateResellerKey(c.req.raw, c.env, rawBody);
+  if ('error' in authRes) {
+    return c.json({ error: localizeResellerAuthError(c.req.raw.headers, authRes.error) }, authRes.status);
+  }
+
+  let rawJson: unknown = null;
+  try {
+    rawJson = JSON.parse(rawBody);
+  } catch {
+    rawJson = null;
+  }
   if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
     return c.json({ error: 'Invalid JSON request body' }, 400);
   }
@@ -68,7 +96,9 @@ resellerApiRoutes.post('/order', async (c) => {
 
 resellerApiRoutes.get('/order', async (c) => {
   const authRes = await authenticateResellerKey(c.req.raw, c.env);
-  if ('error' in authRes) return c.json({ error: authRes.error }, authRes.status);
+  if ('error' in authRes) {
+    return c.json({ error: localizeResellerAuthError(c.req.raw.headers, authRes.error) }, authRes.status);
+  }
   const result = await getResellerOrderStatus(c.env, authRes.agent, {
     orderNo: c.req.query('order_no'),
     idempotencyKey: c.req.query('idempotency_key'),
@@ -80,7 +110,10 @@ resellerApiRoutes.get('/order', async (c) => {
 resellerApiRoutes.get('/compat/catalog', async (c) => {
   const authRes = await authenticateResellerKey(c.req.raw, c.env);
   if ('error' in authRes) {
-    return c.json({ code: authRes.status, msg: authRes.error }, authRes.status);
+    return c.json(
+      { code: authRes.status, msg: localizeResellerAuthError(c.req.raw.headers, authRes.error) },
+      authRes.status
+    );
   }
   return c.json(await getResellerCompatCatalog(c.env, authRes.agent));
 });

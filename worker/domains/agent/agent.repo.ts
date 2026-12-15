@@ -17,6 +17,7 @@ import {
 import type { Env } from '../../env';
 import type { AppDatabase } from '../../infra/db';
 import type { OutboxStatus } from '../../infra/mail.outbox.repo';
+import { containsInsensitiveLike } from '../../infra/sql-like';
 import { mapAgentRow, mapAgentRowWithSecret, mapAgentTierRow } from '../auth/auth.repo';
 
 export async function listAgentTiersByOwner(db: AppDatabase, ownerAgentId: number) {
@@ -188,7 +189,15 @@ export async function loadAgentWorkbenchData(db: AppDatabase, agentId: number) {
 export function mapWithdrawalRow(w: typeof agentWithdrawals.$inferSelect) {
   const amount = Number(w.amount || 0);
   const feeAmount = Number(w.feeAmount || 0);
-  const netAmount = w.netAmount > 0 ? Number(w.netAmount) : Number((amount - feeAmount).toFixed(2));
+  const hasExplicitZeroNet =
+    w.netAmount === 0 &&
+    (feeAmount >= amount || (w.status === 'paid' && (w.adminNote || '').includes('抵扣退款欠款')));
+  const netAmount =
+    w.netAmount > 0
+      ? Number(w.netAmount)
+      : hasExplicitZeroNet
+        ? 0
+        : Number(Math.max(0, amount - feeAmount).toFixed(2));
   return {
     id: w.id,
     agent_id: w.agentId,
@@ -355,12 +364,11 @@ export async function searchAgentOrdersRepo(
 ) {
   const conds = [eq(orders.agentId, agentId)];
   if (query.q) {
-    const pat = `%${query.q.toLowerCase()}%`;
     const searchCond = or(
-      sql`lower(${orders.orderNo}) LIKE ${pat}`,
-      sql`lower(${orders.publicOrderNo}) LIKE ${pat}`,
-      sql`lower(${orders.contactEmail}) LIKE ${pat}`,
-      sql`lower(${orders.productTitle}) LIKE ${pat}`
+      containsInsensitiveLike(orders.orderNo, query.q),
+      containsInsensitiveLike(orders.publicOrderNo, query.q),
+      containsInsensitiveLike(orders.contactEmail, query.q),
+      containsInsensitiveLike(orders.productTitle, query.q)
     );
     if (searchCond) conds.push(searchCond);
   }
@@ -385,10 +393,9 @@ export async function listAgentStoreMembersRepo(
 ) {
   const conds = [eq(users.siteAgentId, agentId)];
   if (query.q) {
-    const pat = `%${query.q.toLowerCase()}%`;
     const searchCond = or(
-      sql`lower(${users.email}) LIKE ${pat}`,
-      sql`lower(${users.displayName}) LIKE ${pat}`
+      containsInsensitiveLike(users.email, query.q),
+      containsInsensitiveLike(users.displayName, query.q)
     );
     if (searchCond) conds.push(searchCond);
   }

@@ -4,6 +4,19 @@ import { isRedirectStatus } from '../../infra/http';
 
 const OAUTH_FETCH_TIMEOUT_MS = 10_000;
 
+/** 校验第三方头像 URL 仅允许标准 http(s) 协议，阻断 javascript:/data: 等危险协议落库 */
+export function sanitizeOAuthAvatarUrl(raw?: string): string {
+  const cleaned = (raw || '').replace(/[\p{Cc}]/gu, '').trim();
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString().slice(0, 300);
+  } catch {
+    return '';
+  }
+}
+
 async function fetchOAuthJson(
   url: string,
   init?: RequestInit
@@ -150,7 +163,7 @@ export async function fetchOAuthUserProfile(params: {
       email: (u.email || '').trim().toLowerCase(),
       emailVerified: Boolean(u.email_verified),
       nickname: (u.name || u.email?.split('@')[0] || 'Google User').slice(0, 32),
-      avatarUrl: (u.picture || '').slice(0, 300),
+      avatarUrl: sanitizeOAuthAvatarUrl(u.picture),
     };
   }
 
@@ -201,7 +214,7 @@ export async function fetchOAuthUserProfile(params: {
       email,
       emailVerified: Boolean(primaryVerified?.verified),
       nickname: (u.name || u.login || 'GitHub User').slice(0, 32),
-      avatarUrl: (u.avatar_url || '').slice(0, 300),
+      avatarUrl: sanitizeOAuthAvatarUrl(u.avatar_url),
     };
   }
 
@@ -240,7 +253,7 @@ export async function fetchOAuthUserProfile(params: {
       email: '',
       emailVerified: false,
       nickname: (info.nickname || `QQ_${me.openid.slice(-6)}`).slice(0, 32),
-      avatarUrl: (info.figureurl_qq_2 || info.figureurl_qq_1 || '').slice(0, 300),
+      avatarUrl: sanitizeOAuthAvatarUrl(info.figureurl_qq_2 || info.figureurl_qq_1),
     };
   }
 
@@ -278,6 +291,6 @@ export async function fetchOAuthUserProfile(params: {
     email: '',
     emailVerified: false,
     nickname: (info.nickname || `WX_${tokenData.openid.slice(-6)}`).slice(0, 32),
-    avatarUrl: (info.headimgurl || '').slice(0, 300),
+    avatarUrl: sanitizeOAuthAvatarUrl(info.headimgurl),
   };
 }

@@ -287,14 +287,23 @@ export async function replyAgentTicket(
   if (ticket.status === 'closed') throw Errors.validation('该工单已关闭，无法继续回复');
 
   const nextStatus = body.mark_resolved ? 'resolved' : 'agent_replied';
-  await replyAgentTicketRepo(
+  const replied = await replyAgentTicketRepo(
     db,
     ticketId,
+    ctx.agent.id,
     `${ctx.agent.brand_name} 站长`,
     body.content.trim().slice(0, 3000),
     nextStatus
   );
-  return { ok: true, status: nextStatus };
+  if (replied.outcome === 'not_found') throw Errors.notFound('工单不存在或非本店工单');
+  if (replied.outcome === 'closed_ticket') throw Errors.validation('该工单已关闭，无法继续回复');
+  if (replied.outcome === 'in_flight_replacement') {
+    throw Errors.conflict('该工单存在待确认的售后换新采购，请等待换新结果落定后再标记已解决');
+  }
+  if (replied.outcome === 'conflict') {
+    throw Errors.conflict('关联订单已有另一张处理中的售后工单或已处于退款流程，禁止重开为活跃售后状态');
+  }
+  return { ok: true, status: replied.status };
 }
 
 export async function escalateAgentTicket(
@@ -307,9 +316,16 @@ export async function escalateAgentTicket(
   const ticket = await findAgentTicketByIdRepo(db, ticketId, ctx.agent.id);
   if (!ticket) throw Errors.notFound('工单不存在或非本店工单');
   if (ticket.status === 'closed') throw Errors.validation('该工单已关闭，无法升级转交');
+  if (ticket.status === 'escalated') throw Errors.conflict('该工单已升级转交平台总控，请勿重复提交');
 
   const note = (body.note || '').trim() || '涉及卡密核验或退款回库，分站长已一键转交平台总控介入处理。';
-  await escalateAgentTicketRepo(db, ticketId, note.slice(0, 500));
+  const outcome = await escalateAgentTicketRepo(db, ticketId, ctx.agent.id, note.slice(0, 500));
+  if (outcome === 'not_found') throw Errors.notFound('工单不存在或非本店工单');
+  if (outcome === 'closed_ticket') throw Errors.validation('该工单已关闭，无法升级转交');
+  if (outcome === 'already_escalated') throw Errors.conflict('该工单已升级转交平台总控，请勿重复提交');
+  if (outcome === 'conflict') {
+    throw Errors.conflict('关联订单已有另一张处理中的售后工单或已处于退款流程，禁止升级重开为活跃售后状态');
+  }
 
   void dispatchOpsNotification(env, 'new_ticket', '分站工单升级转交总控', [
     `工单号：${ticket.ticket_no}`,

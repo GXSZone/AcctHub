@@ -9,6 +9,7 @@ export interface ActiveResellerAgent {
   slug: string;
   brandName: string;
   apiIpWhitelist: string;
+  apiKeyEnc?: string;
   totalCommission: number;
   balance: number;
   totalRecharged: number;
@@ -19,42 +20,46 @@ export interface ActiveResellerAgent {
   tierDiscountRate: number;
 }
 
-/** 按 API Key 的 SHA-256 哈希单次查询活跃 B2B 代理，并应用上级拿货折扣底线 */
-export async function findActiveResellerByApiKey(
-  db: AppDatabase,
-  apiKey: string
-): Promise<ActiveResellerAgent | null> {
-  const keyHash = await sha256Hex(apiKey);
-  const [row] = await db
-    .select({
-      id: agents.id,
-      userId: agents.userId,
-      slug: agents.slug,
-      brandName: agents.brandName,
-      apiIpWhitelist: agents.apiIpWhitelist,
-      totalCommission: agents.totalCommission,
-      balance: users.balance,
-      totalRecharged: users.totalRecharged,
-      ownerEmail: users.email,
-      tierName: agentTiers.name,
-      tierCode: agentTiers.code,
-      levelRank: agentTiers.levelRank,
-      rawDiscountRate: agentTiers.discountRate,
-      parentDiscountRate: sql<number | null>`(
-        SELECT pt.discount_rate FROM agents pa
-        LEFT JOIN agent_tiers pt ON pt.id = pa.tier_id
-        WHERE pa.id = ${agents.parentAgentId}
-        LIMIT 1
-      )`,
-    })
-    .from(agents)
-    .innerJoin(users, eq(users.id, agents.userId))
-    .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
-    .where(and(eq(agents.apiKeyHash, keyHash), eq(agents.status, 'active'), eq(users.status, 'active')))
-    .limit(1);
+const activeResellerProjection = {
+  id: agents.id,
+  userId: agents.userId,
+  slug: agents.slug,
+  brandName: agents.brandName,
+  apiIpWhitelist: agents.apiIpWhitelist,
+  apiKeyEnc: agents.apiKeyEnc,
+  totalCommission: agents.totalCommission,
+  balance: users.balance,
+  totalRecharged: users.totalRecharged,
+  ownerEmail: users.email,
+  tierName: agentTiers.name,
+  tierCode: agentTiers.code,
+  levelRank: agentTiers.levelRank,
+  rawDiscountRate: agentTiers.discountRate,
+  parentDiscountRate: sql<number | null>`(
+    SELECT pt.discount_rate FROM agents pa
+    LEFT JOIN agent_tiers pt ON pt.id = pa.tier_id
+    WHERE pa.id = ${agents.parentAgentId}
+    LIMIT 1
+  )`,
+};
 
-  if (!row) return null;
-
+function mapActiveResellerRow(row: {
+  id: number;
+  userId: number;
+  slug: string;
+  brandName: string;
+  apiIpWhitelist: string | null;
+  apiKeyEnc: string | null;
+  totalCommission: number | null;
+  balance: number | null;
+  totalRecharged: number | null;
+  ownerEmail: string;
+  tierName: string | null;
+  tierCode: string | null;
+  levelRank: number | null;
+  rawDiscountRate: number | null;
+  parentDiscountRate: number | null;
+}): ActiveResellerAgent {
   const parentRate = Number(row.parentDiscountRate ?? 0);
   const selfRate = Number(row.rawDiscountRate ?? 0.9);
   const tierDiscountRate = parentRate > 0 ? Math.max(selfRate, parentRate) : selfRate;
@@ -65,6 +70,7 @@ export async function findActiveResellerByApiKey(
     slug: row.slug,
     brandName: row.brandName,
     apiIpWhitelist: row.apiIpWhitelist || '',
+    apiKeyEnc: row.apiKeyEnc || '',
     totalCommission: Number(row.totalCommission || 0),
     balance: Number(row.balance || 0),
     totalRecharged: Number(row.totalRecharged || 0),
@@ -74,6 +80,49 @@ export async function findActiveResellerByApiKey(
     levelRank: Number(row.levelRank ?? 1),
     tierDiscountRate,
   };
+}
+
+/** 按 API Key 的 SHA-256 哈希单次查询活跃 B2B 代理，并应用上级拿货折扣底线 */
+export async function findActiveResellerByApiKey(
+  db: AppDatabase,
+  apiKey: string
+): Promise<ActiveResellerAgent | null> {
+  const keyHash = await sha256Hex(apiKey);
+  const [row] = await db
+    .select(activeResellerProjection)
+    .from(agents)
+    .innerJoin(users, eq(users.id, agents.userId))
+    .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
+    .where(and(eq(agents.apiKeyHash, keyHash), eq(agents.status, 'active'), eq(users.status, 'active')))
+    .limit(1);
+
+  return row ? mapActiveResellerRow(row) : null;
+}
+
+/** 按分站 slug 查询已启用 API Key 的活跃 B2B 代理（供零明文密钥传输的 HMAC 签名鉴权使用） */
+export async function findActiveResellerBySlug(
+  db: AppDatabase,
+  slug: string
+): Promise<ActiveResellerAgent | null> {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!cleanSlug) return null;
+  const [row] = await db
+    .select(activeResellerProjection)
+    .from(agents)
+    .innerJoin(users, eq(users.id, agents.userId))
+    .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
+    .where(
+      and(
+        eq(agents.slug, cleanSlug),
+        ne(agents.apiKeyHash, ''),
+        ne(agents.apiKeyEnc, ''),
+        eq(agents.status, 'active'),
+        eq(users.status, 'active')
+      )
+    )
+    .limit(1);
+
+  return row ? mapActiveResellerRow(row) : null;
 }
 
 /** 批量加载主站开放批采的在售商品及主站可用卡密库存（严格排除分站私有商品、隐藏、口令、套餐与 api_key 商品） */

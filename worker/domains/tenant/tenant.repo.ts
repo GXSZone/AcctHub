@@ -1,5 +1,5 @@
 import type { TenantCapabilitiesDto } from '@shared/index';
-import { eq, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { agents, agentTiers, tenantDomains } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import { type GlobalSaasPolicy, getTenantSettingsMapRepo } from './tenant-settings.repo';
@@ -131,17 +131,17 @@ export async function findTenantBySlug(db: AppDatabase, slug: string): Promise<T
   return (rows[0] as TenantAgentRecord | undefined) ?? null;
 }
 
-/** 查询分站当前生效的主域名（用于生成跳转链接与 canonical SEO） */
+/** 查询分站当前生效的主域名（优先 isPrimary=1，无主域时确定性递补最新活跃域名，统一走 SQLite datetime 归一化比较） */
 export async function findPrimaryActiveHostname(db: AppDatabase, agentId: number): Promise<string | null> {
   const rows = await db
-    .select({ hostname: tenantDomains.hostname, isPrimary: tenantDomains.isPrimary })
+    .select({ hostname: tenantDomains.hostname })
     .from(tenantDomains)
     .where(
-      sql`${tenantDomains.agentId} = ${agentId} AND ${tenantDomains.status} = 'active' AND (${tenantDomains.expiresAt} IS NULL OR ${tenantDomains.expiresAt} > datetime('now'))`
-    );
-  if (rows.length === 0) return null;
-  const primary = rows.find((r) => r.isPrimary === 1) ?? rows[0];
-  return primary?.hostname ?? null;
+      sql`${tenantDomains.agentId} = ${agentId} AND ${tenantDomains.status} = 'active' AND (${tenantDomains.expiresAt} IS NULL OR trim(${tenantDomains.expiresAt}) = '' OR datetime(${tenantDomains.expiresAt}) > datetime('now'))`
+    )
+    .orderBy(desc(tenantDomains.isPrimary), desc(tenantDomains.id))
+    .limit(1);
+  return rows[0]?.hostname ?? null;
 }
 
 /** 计算指定租户的有效能力集（合并主站全局开关 → 代理等级 → 单店覆写 → 站点展示设置） */

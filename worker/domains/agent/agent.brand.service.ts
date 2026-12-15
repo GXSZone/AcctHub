@@ -3,6 +3,7 @@ import { generateRandomCode, normalizeSubdomainSlug, RESERVED_SUBDOMAINS } from 
 import { encryptSecret, sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
+import { normalizeClientIpLiteral } from '../../infra/security';
 import { sanitizeHexColor, sanitizeSafeMediaUrl } from '../../infra/seo';
 import { findAgentByUserId } from '../auth/auth.repo';
 import { getAuthUser } from '../auth/auth.service';
@@ -192,21 +193,25 @@ export async function rotateAgentApiKey(env: Env, ctx: ActiveAgentContext) {
   return { api_key: newKey };
 }
 
-/** 更新 B2B API 调用 IP 白名单 */
+/** 更新 B2B API 调用 IP 白名单（严格校验并按 IPv4 / RFC 5952 IPv6 规范化去重） */
 export async function updateAgentApiWhitelist(env: Env, ctx: ActiveAgentContext, rawWhitelist: string) {
-  const lines = rawWhitelist
+  const rawLines = rawWhitelist
     .split(/[\r\n,;]+/)
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 50);
 
-  for (const ip of lines) {
-    if (!/^[0-9a-f.:]+$/.test(ip)) {
-      throw Errors.validation(`IP 格式无效：${ip}（请填写 IPv4 或 IPv6 地址，每行一个）`);
+  const canonicalSet = new Set<string>();
+  for (const rawIp of rawLines) {
+    const canonical = normalizeClientIpLiteral(rawIp);
+    if (!canonical) {
+      throw Errors.validation(`IP 格式无效：${rawIp}（请填写合法的 IPv4 或 IPv6 地址，每行一个）`);
     }
+    canonicalSet.add(canonical);
   }
-  const normalized = lines.join('\n');
+  const canonicalLines = [...canonicalSet];
+  const normalized = canonicalLines.join('\n');
   const db = createDb(env.DB);
   await updateAgentBrandRecord(db, ctx.agent.id, { apiIpWhitelist: normalized });
-  return { ok: true, api_ip_whitelist: normalized, count: lines.length };
+  return { ok: true, api_ip_whitelist: normalized, count: canonicalLines.length };
 }

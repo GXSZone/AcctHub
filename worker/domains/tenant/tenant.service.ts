@@ -1,5 +1,6 @@
 import type { TenantCapabilitiesDto } from '@shared/index';
-import type { Env, TenantContext } from '../../env';
+import { type Env, isDevOrTestEnv, type TenantContext } from '../../env';
+import { isDomainExpiryPassed } from '../../infra/cloudflare-saas';
 import { createDb } from '../../infra/db';
 import {
   findPrimaryActiveHostname,
@@ -80,10 +81,7 @@ function buildUnauthorizedDomainContext(host: string, reason: string): TenantCon
 }
 
 function isDomainExpired(expiresAt: string | null): boolean {
-  if (!expiresAt) return false;
-  const normalized = expiresAt.includes('T') ? expiresAt : `${expiresAt.replace(' ', 'T')}Z`;
-  const ts = Date.parse(normalized);
-  return Number.isFinite(ts) && ts <= Date.now();
+  return isDomainExpiryPassed(expiresAt);
 }
 
 /** 构造对外公开的租户信息（剔除内部 ownerUserId 与敏感字段） */
@@ -168,7 +166,7 @@ function normalizeRequestHost(rawHost: string): string {
     const endBracket = trimmed.indexOf(']');
     if (endBracket > 0) return trimmed.slice(0, endBracket + 1);
   }
-  return trimmed.split(':')[0] ?? trimmed;
+  return (trimmed.split(':')[0] ?? trimmed).replace(/\.+$/, '');
 }
 
 export async function resolveTenantContext(req: Request, env: Env): Promise<TenantContext> {
@@ -179,15 +177,44 @@ export async function resolveTenantContext(req: Request, env: Env): Promise<Tena
   const isLocalSubdomain = host.endsWith('.localhost') && host.length > '.localhost'.length;
 
   const db = createDb(env.DB);
+  if (isLoopbackRoot && isDevOrTestEnv(env)) {
+    const [{ saasCfg: loopSaasCfg }, mainCapabilities] = await Promise.all([
+      loadTenantBootstrapSettingsRepo(env, db, env.MAIN_HOSTNAMES),
+      resolveTenantCapabilities(db, null, {
+        mainHostnames: [],
+        allowPrivateProductsGlobal: true,
+        allowOwnPaymentGlobal: true,
+        privateProductPlatformFeePct: 0,
+      }),
+    ]);
+    if (
+      loopSaasCfg.cnameTarget &&
+      host &&
+      (host === loopSaasCfg.cnameTarget || host.endsWith(`.${loopSaasCfg.cnameTarget}`))
+    ) {
+      return buildMainTenantContext({ matchedHostname: host, isBlockedCnameHost: true });
+    }
+    return buildMainTenantContext({
+      matchedHostname: host || 'localhost',
+      capabilities: mainCapabilities,
+    });
+  }
   const { saasCfg, policy } = await loadTenantBootstrapSettingsRepo(env, db, env.MAIN_HOSTNAMES);
 
-  // 1. 直接访问中性 CNAME 接入域返回 404 反溯源
-  if (saasCfg.cnameTarget && host && host === saasCfg.cnameTarget) {
+  // 1. 直接访问中性 CNAME 接入域或其任意子域名均返回 404 反溯源
+  if (
+    saasCfg.cnameTarget &&
+    host &&
+    (host === saasCfg.cnameTarget || host.endsWith(`.${saasCfg.cnameTarget}`))
+  ) {
     return buildMainTenantContext({ matchedHostname: host, isBlockedCnameHost: true });
   }
 
-  // 2. 本地多域名开发：<slug>.localhost 直接解析为对应分站（不存在则硬拦截，不回落主站）
+  // 2. 本地多域名开发：<slug>.localhost 仅在开发/测试环境解析为对应分站，生产环境一律硬拦截
   if (isLocalSubdomain) {
+    if (!isDevOrTestEnv(env)) {
+      return buildUnauthorizedDomainContext(host, '生产环境禁止使用本地分站子域名访问');
+    }
     const localSlug = host.slice(0, -'.localhost'.length);
     if (!localSlug || localSlug.includes('.')) {
       return buildUnauthorizedDomainContext(host, '本地分站子域名格式无效');
@@ -208,8 +235,8 @@ export async function resolveTenantContext(req: Request, env: Env): Promise<Tena
     });
   }
 
-  // 3. 线上/自定义域名匹配（先查 tenant_domains 授权表，再查中性泛子域，再核对主站白名单）
-  if (!isLoopbackRoot && host) {
+  // 3. 线上/自定义域名匹配（先查 tenant_domains 授权表，再查中性泛子域，再核对主站白名单；生产环境回环地址同样受主站白名单约束）
+  if (host && (!isLoopbackRoot || !isDevOrTestEnv(env))) {
     const domainHit = await findTenantDomainByHost(db, host);
     if (domainHit) {
       if (!domainHit.agent) {
@@ -236,7 +263,14 @@ export async function resolveTenantContext(req: Request, env: Env): Promise<Tena
       });
     }
 
-    // 3.2 中性泛子域池（<slug>.<neutralBaseDomain>）
+    // 3.2 中性泛子域基座及泛子域池（未显式列入主站白名单的裸基座禁止回落主站反溯源，子域精确匹配 <slug>.<neutralBaseDomain>）
+    if (
+      saasCfg.neutralBaseDomain &&
+      host === saasCfg.neutralBaseDomain &&
+      !policy.mainHostnames.includes(host)
+    ) {
+      return buildUnauthorizedDomainContext(host, '中性泛子域基座不允许直接访问');
+    }
     if (saasCfg.neutralBaseDomain && host.endsWith(`.${saasCfg.neutralBaseDomain}`)) {
       const sub = host.slice(0, -(saasCfg.neutralBaseDomain.length + 1));
       if (sub && !sub.includes('.')) {

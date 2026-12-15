@@ -1,3 +1,4 @@
+import { resolvePositiveUnitCost } from '@shared/domain/money';
 import { buildWarrantySummaryTemplate, normalizeWarrantyType, roundCurrency } from '@shared/index';
 import type { ProductSpec } from '../../db/types';
 import type { Env } from '../../env';
@@ -5,7 +6,7 @@ import { readDeliveryPayload, sealDeliveryPayload } from '../../infra/credential
 import { generateBizNo, sha256Hex } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { safeJsonParse } from '../../infra/http';
-import { getClientIp } from '../../infra/security';
+import { bumpEdgeCacheVersion } from '../../infra/security';
 import { getUserBalance } from '../account/wallet.repo';
 import { settleRecursiveOrderProfits } from '../agent/settlement.service';
 import { checkSpecAvailability, executeUnifiedFulfillment } from '../fulfillment/fulfillment.service';
@@ -23,16 +24,20 @@ import {
   renewBalanceOrder,
   requestImmediateOrderAbort,
 } from '../orders/orders.wallet.repo';
+import { evaluateB2bResellerRiskGate } from '../risk/risk.service';
 import {
   type ActiveResellerAgent,
-  findActiveResellerByApiKey,
   findResellerIdempotentOrder,
   findResellerOrderByNo,
 } from './reseller.repo';
 
+export {
+  authenticateResellerKey,
+  computeResellerHmacHex,
+  type ResellerAuthResult,
+  resetResellerNonceCacheForTest,
+} from './reseller.auth';
 export { getResellerCompatCatalog, listResellerProducts } from './reseller.catalog.service';
-
-export type ResellerAuthResult = { agent: ActiveResellerAgent } | { error: string; status: 401 | 403 };
 
 /** 校验并归一化 B2B 批采 customer_ref（兼容邮箱与客户参考号，限制长度且禁止控制字符与危险标签字符）。 */
 export function normalizeResellerCustomerRef(
@@ -111,48 +116,6 @@ export async function getResellerOrderStatus(
   if (!row) return { status: 404, body: { error: 'Order not found' } };
   const latestBalance = await getUserBalance(db, agent.userId);
   return buildIdempotentReplayResponse(env, row, { ...agent, balance: latestBalance });
-}
-
-/** B2B 批采 API Key 鉴权（仅支持 Bearer / X-API-Key 请求头，禁止 URL ?api_key= 防日志泄露，并执行 IP 白名单校验） */
-export async function authenticateResellerKey(req: Request, env: Env): Promise<ResellerAuthResult> {
-  const auth = req.headers.get('Authorization') || '';
-  const url = new URL(req.url);
-  let apiKey = '';
-  if (auth.startsWith('Bearer ')) apiKey = auth.slice(7).trim();
-  else if (req.headers.get('X-API-Key')) apiKey = (req.headers.get('X-API-Key') || '').trim();
-  if (!apiKey) {
-    if (url.searchParams.has('api_key')) {
-      return {
-        error:
-          'Passing API key via URL query (?api_key=) is disabled; use Authorization: Bearer or X-API-Key header',
-        status: 401,
-      };
-    }
-    return { error: 'Invalid or missing reseller API key', status: 401 };
-  }
-
-  const db = createDb(env.DB);
-  const agent = await findActiveResellerByApiKey(db, apiKey);
-  if (!agent) return { error: 'Invalid or suspended reseller API key', status: 401 };
-
-  const rawWl = agent.apiIpWhitelist.trim();
-  if (rawWl) {
-    const allowed = new Set(
-      rawWl
-        .split(/[\r\n,;]+/)
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const callerIp = getClientIp(req).trim().toLowerCase();
-    if (allowed.size > 0 && !allowed.has(callerIp)) {
-      return {
-        error: `IP_NOT_IN_WHITELIST: 请求 IP (${callerIp}) 不在对接白名单中`,
-        status: 403,
-      };
-    }
-  }
-
-  return { agent };
 }
 
 /** 构造代理余额与折扣信息响应 */
@@ -303,6 +266,19 @@ export async function createResellerOrder(
   });
   if (!availability.available) {
     return { status: 409, body: { error: availability.errorMessage || 'Insufficient stock' } };
+  }
+
+  const b2bRisk = await evaluateB2bResellerRiskGate(env, db, {
+    agentSlug: agent.slug,
+    contactEmail,
+    totalAmount,
+    quantity: qty,
+    unitCost: resolvePositiveUnitCost(spec.cost_price, product.costPrice, product.upstreamCost),
+    usesUpstream:
+      availability.forceUpstreamOnly || (stockMode === 'cards' && availability.localCardAvail < qty),
+  });
+  if (!b2bRisk.ok) {
+    return { status: b2bRisk.status, body: { error: b2bRisk.error } };
   }
 
   const snapWarrantyType = normalizeWarrantyType(product.warrantyType);
@@ -470,6 +446,7 @@ export async function createResellerOrder(
             .split('\n')
             .filter(Boolean);
 
+  bumpEdgeCacheVersion({ scope: 'catalog' });
   const remainingBalance = await getUserBalance(db, agent.userId);
 
   return {

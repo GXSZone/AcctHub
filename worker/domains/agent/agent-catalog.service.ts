@@ -8,11 +8,16 @@ import {
 } from '@shared/index';
 import type { z } from 'zod';
 import type { Env } from '../../env';
-import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from '../../infra/credential-storage';
-import { encryptSecret } from '../../infra/crypto';
+import {
+  INVENTORY_CREDENTIAL_SCOPE,
+  isBuiltInSampleCredential,
+  readStoredCredential,
+} from '../../infra/credential-storage';
+import { encryptSecret, keyedDataDigest } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { safeJsonParse } from '../../infra/http';
+import { assertValidBundleItems } from '../commerce/bundle.service';
 import { listEnabledTenantPaymentMethods } from '../payment/tenant-payment.service';
 import type { ActiveAgentContext } from './agent.guard';
 import {
@@ -158,6 +163,14 @@ export async function createAgentPrivateProduct(
   const warrantySummary =
     String(body.warranty_summary || '').trim() || buildWarrantySummaryTemplate(warrantyType, warrantyDays);
 
+  const normalizedBundleItems = normalizeBundleItems(body.bundle_items);
+  if (normalizedBundleItems.length > 0) {
+    await assertValidBundleItems(db, {
+      ownerAgentId: ctx.agent.id,
+      bundleItems: normalizedBundleItems,
+    });
+  }
+
   try {
     const inserted = await insertAgentPrivateProductRepo(db, {
       ownerAgentId: ctx.agent.id,
@@ -203,7 +216,7 @@ export async function createAgentPrivateProduct(
       flashSaleStartAt: String(body.flash_sale_start_at || '').trim(),
       flashSaleEndAt: String(body.flash_sale_end_at || '').trim(),
       flashSaleLimit: Math.max(0, Math.floor(Number(body.flash_sale_limit || 0))),
-      bundleItemsJson: JSON.stringify(normalizeBundleItems(body.bundle_items)),
+      bundleItemsJson: JSON.stringify(normalizedBundleItems),
       groupBuyEnabled: toFlag(body.group_buy_enabled, 0),
       groupBuySize: Math.max(2, Math.min(20, Math.floor(Number(body.group_buy_size || 2)))),
       groupBuyPrice: body.group_buy_price ?? null,
@@ -288,7 +301,15 @@ export async function updateAgentPrivateProduct(
     patch.flashSaleLimit = Math.max(0, Math.floor(Number(body.flash_sale_limit || 0)));
   }
   if (body.bundle_items !== undefined) {
-    patch.bundleItemsJson = JSON.stringify(normalizeBundleItems(body.bundle_items));
+    const normalizedBundleItems = normalizeBundleItems(body.bundle_items);
+    if (normalizedBundleItems.length > 0) {
+      await assertValidBundleItems(db, {
+        ownerAgentId: ctx.agent.id,
+        selfProductId: productId,
+        bundleItems: normalizedBundleItems,
+      });
+    }
+    patch.bundleItemsJson = JSON.stringify(normalizedBundleItems);
   }
   if (body.group_buy_enabled !== undefined) patch.groupBuyEnabled = toFlag(body.group_buy_enabled, 0);
   if (body.group_buy_size !== undefined) {
@@ -375,9 +396,11 @@ export async function importAgentPrivateCards(
     .filter(Boolean);
   if (rawLines.length === 0) throw Errors.validation('请至少输入一条有效卡密');
   if (rawLines.length > 500) throw Errors.validation('单次最多导入 500 条自有卡密');
+  const validLines = rawLines.filter((line) => !isBuiltInSampleCredential(line));
+  if (validLines.length === 0) throw Errors.validation('检测到内置演示样本卡密，请导入真实自有卡密');
 
   const dedupe = body.dedupe !== false;
-  let toInsert = rawLines;
+  let toInsert = validLines;
   if (dedupe) {
     const existingRows = await listAgentPrivateCardSecretsRepo(db, ctx.agent.id, productId);
     const existingSet = new Set(
@@ -394,19 +417,29 @@ export async function importAgentPrivateCards(
       return true;
     });
   }
-  const duplicates = rawLines.length - toInsert.length;
+  const duplicates = validLines.length - toInsert.length;
   if (toInsert.length > 0) {
-    const sealed = await Promise.all(
-      toInsert.map((line) => encryptSecret(env, line, INVENTORY_CREDENTIAL_SCOPE))
+    const sealedRows = await Promise.all(
+      toInsert.map(async (line, idx) => ({
+        cardContent: await encryptSecret(env, line, INVENTORY_CREDENTIAL_SCOPE),
+        credentialFingerprint: dedupe
+          ? await keyedDataDigest(env, 'inventory', JSON.stringify([productId, line]))
+          : await keyedDataDigest(
+              env,
+              'inventory-raw',
+              JSON.stringify([productId, line, Date.now(), idx, crypto.randomUUID()])
+            ),
+      }))
     );
     const isLoop = body.is_loop ? 1 : 0;
     await insertAgentPrivateCardsBatchRepo(
       db,
-      sealed.map((cardContent: string) => ({
+      sealedRows.map((item) => ({
         ownerAgentId: ctx.agent.id,
         productId,
         specId,
-        cardContent,
+        cardContent: item.cardContent,
+        credentialFingerprint: item.credentialFingerprint,
         status: 'available',
         isLoop,
       }))

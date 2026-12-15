@@ -180,13 +180,14 @@ export async function insertAgentPrivateCardsBatchRepo(
     productId: number;
     specId: string;
     cardContent: string;
+    credentialFingerprint?: string | null;
     status: string;
     isLoop: number;
   }>
 ): Promise<void> {
   if (rows.length === 0) return;
-  for (let i = 0; i < rows.length; i += 100) {
-    await db.insert(productCards).values(rows.slice(i, i + 100));
+  for (let i = 0; i < rows.length; i += 12) {
+    await db.insert(productCards).values(rows.slice(i, i + 12));
   }
 }
 

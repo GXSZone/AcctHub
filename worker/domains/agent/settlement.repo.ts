@@ -60,15 +60,6 @@ function lineageSelect(db: AppDatabase) {
     .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId));
 }
 
-/** 单次主键关联查询加载单个代理节点及相对父级底线钳位后的有效拿货折率（4 次查询合并为 1 次）。 */
-export async function getAgentLineageNodeRepo(
-  db: AppDatabase,
-  agentId: number
-): Promise<AgentLineageNode | null> {
-  const [row] = await lineageSelect(db).where(eq(agents.id, agentId)).limit(1);
-  return row ? mapJoinedLineageRow(row) : null;
-}
-
 export function parseAncestorIds(ancestorPath: string, excludeAgentId: number): number[] {
   const seen = new Set<number>();
   return String(ancestorPath || '/')
@@ -84,7 +75,57 @@ export function parseAncestorIds(ancestorPath: string, excludeAgentId: number): 
 }
 
 /**
- * 批量加载代理祖先链（含环路保护与 maxDepth 截断）：
+ * 自根祖先（ancestors 末尾）向直属父级（ancestors[0]）再到卖方节点逐层单调下推折率底线：
+ * 严格保障任意 1..16 级代理树满足 root.discount_rate <= ... <= parent.discount_rate <= seller.discount_rate，
+ * 杜绝中间某级折率配置失误时下级越过更高祖先底线造成多级折率倒挂。
+ */
+function propagateMonotonicLineageFloor(seller: AgentLineageNode, ancestors: AgentLineageNode[]): void {
+  let runningFloor = 0;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const anc = ancestors[i];
+    if (anc.discount_rate < runningFloor) {
+      anc.discount_rate = runningFloor;
+    } else {
+      runningFloor = anc.discount_rate;
+    }
+  }
+  if (seller.discount_rate < runningFloor) {
+    seller.discount_rate = runningFloor;
+  }
+}
+
+/**
+ * 单次主键查询加载代理节点及其相对全祖先链钳位后的有效拿货折率：
+ * - 1~2 级节点：单条 SQL 内联直属父级折率即可完成精确钳位；
+ * - 3 级及以上节点：批量补查更高层祖先折率并自顶向下传播底线，彻底消除隔代倒挂。
+ */
+export async function getAgentLineageNodeRepo(
+  db: AppDatabase,
+  agentId: number
+): Promise<AgentLineageNode | null> {
+  const [row] = await lineageSelect(db).where(eq(agents.id, agentId)).limit(1);
+  if (!row) return null;
+  const node = mapJoinedLineageRow(row);
+  const ancestorIds = parseAncestorIds(node.ancestor_path, node.id).slice(0, 16);
+  if (ancestorIds.length <= 1) {
+    return node;
+  }
+  const ancRows = await db
+    .select({ id: agents.id, discountRate: agentTiers.discountRate })
+    .from(agents)
+    .leftJoin(agentTiers, eq(agentTiers.id, agents.tierId))
+    .where(inArray(agents.id, ancestorIds));
+  for (const anc of ancRows) {
+    const rate = anc.discountRate !== null ? Number(anc.discountRate) : 0.9;
+    if (rate > node.discount_rate) {
+      node.discount_rate = rate;
+    }
+  }
+  return node;
+}
+
+/**
+ * 批量加载代理祖先链（含环路保护、maxDepth 截断与自顶向下单调折率钳位）：
  * - 一级直属分站：1 次查询直接返回；
  * - 多级分站：2 次查询（1 次卖方节点 + 1 次 inArray 批量拉回全部祖先）代替 4*(N+1) 次串行往返。
  */
@@ -93,8 +134,9 @@ export async function loadAgentLineageChainRepo(
   sellingAgentId: number,
   maxDepth = 16
 ): Promise<{ seller: AgentLineageNode; ancestors: AgentLineageNode[] } | null> {
-  const seller = await getAgentLineageNodeRepo(db, sellingAgentId);
-  if (!seller) return null;
+  const [sellerRow] = await lineageSelect(db).where(eq(agents.id, sellingAgentId)).limit(1);
+  if (!sellerRow) return null;
+  const seller = mapJoinedLineageRow(sellerRow);
 
   if (!seller.parent_agent_id && seller.ancestor_path === '/') {
     return { seller, ancestors: [] };
@@ -109,6 +151,7 @@ export async function loadAgentLineageChainRepo(
       const node = nodeMap.get(ancId);
       if (node) ancestors.push(node);
     }
+    propagateMonotonicLineageFloor(seller, ancestors);
     return { seller, ancestors };
   }
 
@@ -118,11 +161,13 @@ export async function loadAgentLineageChainRepo(
   let curParentId: number | null = seller.parent_agent_id;
   while (curParentId && !visited.has(curParentId) && ancestors.length < maxDepth) {
     visited.add(curParentId);
-    const pNode = await getAgentLineageNodeRepo(db, curParentId);
-    if (!pNode) break;
+    const [pRow] = await lineageSelect(db).where(eq(agents.id, curParentId)).limit(1);
+    if (!pRow) break;
+    const pNode = mapJoinedLineageRow(pRow);
     ancestors.push(pNode);
     curParentId = pNode.parent_agent_id;
   }
+  propagateMonotonicLineageFloor(seller, ancestors);
   return { seller, ancestors };
 }
 

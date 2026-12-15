@@ -1,5 +1,5 @@
 import { OAUTH_PROVIDERS, type OAuthProvider } from '@shared/contracts/oauth.contract';
-import { and, eq, gt, inArray, isNull, lt } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
 import {
   oauthAuthStates,
   oauthExchangeTickets,
@@ -7,6 +7,7 @@ import {
   userOauthIdentities,
 } from '../../db/schema/index';
 import type { Env } from '../../env';
+import { canonicalizeHttpOrigin } from '../../infra/cloudflare-saas';
 import { decryptSecret, encryptSecret, maskSecret } from '../../infra/crypto';
 import type { AppDatabase } from '../../infra/db';
 import { Errors } from '../../infra/errors';
@@ -91,7 +92,7 @@ export async function saveOAuthConfigsByOwnerRepo(
     ) {
       throw Errors.validation('OAuth 回调基础域名仅支持纯 http(s):// Origin（不含路径、查询参数或凭据）');
     }
-    cleanBase = parsed.origin;
+    cleanBase = canonicalizeHttpOrigin(parsed.origin);
   }
   await db
     .insert(tenantSettings)
@@ -133,6 +134,30 @@ export async function saveOAuthConfigsByOwnerRepo(
 
 export async function insertOAuthStateRepo(db: AppDatabase, row: typeof oauthAuthStates.$inferInsert) {
   await db.insert(oauthAuthStates).values(row);
+}
+
+/** 只读预检同租户未消费且未过期的 OAuth State（在核验回调到达域名与回跳归属通过前绝不提前烧毁 State） */
+export async function findActiveOAuthStateRepo(
+  db: AppDatabase,
+  stateHash: string,
+  provider: OAuthProvider,
+  siteAgentId: number
+) {
+  const nowMs = Date.now();
+  const rows = await db
+    .select()
+    .from(oauthAuthStates)
+    .where(
+      and(
+        eq(oauthAuthStates.stateHash, stateHash),
+        eq(oauthAuthStates.provider, provider),
+        eq(oauthAuthStates.siteAgentId, siteAgentId),
+        isNull(oauthAuthStates.usedAt),
+        gt(oauthAuthStates.expiresAt, nowMs)
+      )
+    )
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 /** CAS 原子消费 OAuth State（严格校验同租户 siteAgentId，防 CSRF、重放与跨站混用） */
@@ -217,46 +242,126 @@ export async function findOAuthIdentityRepo(
   return rows[0] ?? null;
 }
 
-/** 微信双端（PC 扫码 + 微信内公众号）按 union_id 跨端识别同一会员 */
-export async function findOAuthIdentityByUnionIdRepo(db: AppDatabase, siteAgentId: number, unionId: string) {
+/** 按同生态命名空间检索 union_id（微信双端 wechat_open/wechat_mp 互通，QQ 仅限 qq，严禁跨生态误匹配） */
+export async function findOAuthIdentityByUnionIdRepo(
+  db: AppDatabase,
+  siteAgentId: number,
+  provider: OAuthProvider,
+  unionId: string
+) {
   if (!unionId) return null;
+  const family: OAuthProvider[] =
+    provider === 'wechat_open' || provider === 'wechat_mp'
+      ? ['wechat_open', 'wechat_mp']
+      : provider === 'qq'
+        ? ['qq']
+        : [];
+  if (family.length === 0) return null;
   const rows = await db
     .select()
     .from(userOauthIdentities)
-    .where(and(eq(userOauthIdentities.siteAgentId, siteAgentId), eq(userOauthIdentities.unionId, unionId)))
+    .where(
+      and(
+        eq(userOauthIdentities.siteAgentId, siteAgentId),
+        inArray(userOauthIdentities.provider, family),
+        eq(userOauthIdentities.unionId, unionId)
+      )
+    )
     .limit(1);
   return rows[0] ?? null;
 }
 
-export async function listUserOAuthIdentitiesRepo(db: AppDatabase, userId: number) {
-  return db.select().from(userOauthIdentities).where(eq(userOauthIdentities.userId, userId));
+export async function listUserOAuthIdentitiesRepo(db: AppDatabase, userId: number, siteAgentId: number) {
+  return db
+    .select()
+    .from(userOauthIdentities)
+    .where(and(eq(userOauthIdentities.userId, userId), eq(userOauthIdentities.siteAgentId, siteAgentId)));
 }
 
+/** 查询会员在当前站点指定第三方平台下已绑定的身份记录（防同平台重复绑号与同邮箱异号静默挂接） */
+export async function findUserOAuthIdentityByProviderRepo(
+  db: AppDatabase,
+  siteAgentId: number,
+  userId: number,
+  provider: OAuthProvider
+) {
+  const rows = await db
+    .select()
+    .from(userOauthIdentities)
+    .where(
+      and(
+        eq(userOauthIdentities.siteAgentId, siteAgentId),
+        eq(userOauthIdentities.userId, userId),
+        eq(userOauthIdentities.provider, provider)
+      )
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/**
+ * 幂等写入或更新站点级第三方绑定身份，并返回数据库中该 (siteAgentId, provider, providerUserId) 实际绑定的 userId：
+ * - ON CONFLICT 仅在 user_id 一致时刷新资料，绝不跨账号静默夺取已绑定身份。
+ */
 export async function upsertUserOAuthIdentityRepo(
   db: AppDatabase,
   input: typeof userOauthIdentities.$inferInsert
-) {
-  await db
-    .insert(userOauthIdentities)
-    .values(input)
-    .onConflictDoUpdate({
-      target: [
-        userOauthIdentities.siteAgentId,
-        userOauthIdentities.provider,
-        userOauthIdentities.providerUserId,
-      ],
-      set: {
-        unionId: input.unionId,
-        email: input.email,
-        nickname: input.nickname,
-        avatarUrl: input.avatarUrl,
-      },
-    });
+): Promise<number | null> {
+  const siteAgentId = Number(input.siteAgentId || 0);
+  const unionId = input.unionId ?? '';
+  const email = input.email ?? '';
+  const nickname = input.nickname ?? '';
+  const avatarUrl = input.avatarUrl ?? '';
+  await db.run(sql`
+    INSERT INTO ${userOauthIdentities} (
+      site_agent_id, user_id, provider, provider_user_id, union_id, email, nickname, avatar_url
+    )
+    SELECT ${siteAgentId}, ${input.userId}, ${input.provider}, ${input.providerUserId}, ${unionId}, ${email}, ${nickname}, ${avatarUrl}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ${userOauthIdentities}
+      WHERE ${userOauthIdentities.siteAgentId} = ${siteAgentId}
+        AND ${userOauthIdentities.userId} = ${input.userId}
+        AND ${userOauthIdentities.provider} = ${input.provider}
+        AND ${userOauthIdentities.providerUserId} != ${input.providerUserId}
+    )
+    ON CONFLICT (site_agent_id, provider, provider_user_id) DO UPDATE SET
+      union_id = excluded.union_id,
+      email = excluded.email,
+      nickname = excluded.nickname,
+      avatar_url = excluded.avatar_url
+    WHERE ${userOauthIdentities.userId} = excluded.user_id
+  `);
+  const actual = await findOAuthIdentityRepo(
+    db,
+    siteAgentId,
+    input.provider as OAuthProvider,
+    input.providerUserId
+  );
+  return actual?.userId ?? null;
 }
 
-export async function deleteUserOAuthIdentityRepo(db: AppDatabase, userId: number, provider: OAuthProvider) {
-  return db
-    .delete(userOauthIdentities)
-    .where(and(eq(userOauthIdentities.userId, userId), eq(userOauthIdentities.provider, provider)))
-    .returning({ id: userOauthIdentities.id });
+/**
+ * 原子解绑指定第三方登录身份：
+ * 当 requireRemainingBinding 为 true（如尚未设置独立邮箱密码的 @oauth.local 账号）时，
+ * 在单条 SQLite DELETE WHERE 条件内联计数校验，杜绝并发双解绑导致账号彻底锁死。
+ */
+export async function deleteUserOAuthIdentityRepo(
+  db: AppDatabase,
+  userId: number,
+  siteAgentId: number,
+  provider: OAuthProvider,
+  requireRemainingBinding = false
+) {
+  const baseCond = and(
+    eq(userOauthIdentities.userId, userId),
+    eq(userOauthIdentities.siteAgentId, siteAgentId),
+    eq(userOauthIdentities.provider, provider)
+  );
+  const whereCond = requireRemainingBinding
+    ? and(
+        baseCond,
+        sql`(SELECT count(*) FROM ${userOauthIdentities} WHERE ${userOauthIdentities.userId} = ${userId} AND ${userOauthIdentities.siteAgentId} = ${siteAgentId}) > 1`
+      )
+    : baseCond;
+  return db.delete(userOauthIdentities).where(whereCond).returning({ id: userOauthIdentities.id });
 }

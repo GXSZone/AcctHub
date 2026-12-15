@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import {
   agents,
   announcements,
@@ -11,6 +11,13 @@ import {
   ticketMessages,
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import {
+  archiveCompletedTicketReplacementLockRepo,
+  buildAfterSaleActiveGuardSql,
+  buildNoInFlightReplacementGuardSql,
+  findCompletedTicketReplacementIdRepo,
+  hasInFlightTicketReplacementRepo,
+} from '../account/ticket-guards.repo';
 
 /** 加载分站自身公告、直属上级渠道通知与弹窗配置 */
 export async function loadAgentNoticeSettingsData(db: AppDatabase, agentId: number, parentAgentId: number) {
@@ -210,37 +217,126 @@ export async function findAgentTicketByIdRepo(db: AppDatabase, ticketId: number,
 export async function replyAgentTicketRepo(
   db: AppDatabase,
   ticketId: number,
+  agentId: number,
   senderName: string,
   content: string,
   nextStatus: string
-): Promise<void> {
+): Promise<{
+  outcome: 'updated' | 'closed_ticket' | 'in_flight_replacement' | 'conflict' | 'not_found';
+  status: string;
+}> {
+  const [before] = await db
+    .select({ status: supportTickets.status })
+    .from(supportTickets)
+    .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.siteAgentId, agentId)))
+    .limit(1);
+  if (!before) return { outcome: 'not_found', status: nextStatus };
+  if (before.status === 'closed') return { outcome: 'closed_ticket', status: 'closed' };
+
+  const priorReplacementId =
+    nextStatus === 'agent_replied' && before.status === 'resolved'
+      ? await findCompletedTicketReplacementIdRepo(db, ticketId)
+      : null;
+  const activeGuard = nextStatus === 'agent_replied' ? buildAfterSaleActiveGuardSql() : sql`1`;
+  const terminalGuard =
+    nextStatus === 'resolved' || nextStatus === 'closed' ? buildNoInFlightReplacementGuardSql() : sql`1`;
+  const [updated] = await db
+    .update(supportTickets)
+    .set({
+      status:
+        nextStatus === 'agent_replied'
+          ? sql`CASE WHEN ${supportTickets.status} = 'escalated' THEN 'escalated' ELSE 'agent_replied' END`
+          : nextStatus,
+      updatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        eq(supportTickets.id, ticketId),
+        eq(supportTickets.siteAgentId, agentId),
+        ne(supportTickets.status, 'closed'),
+        activeGuard,
+        terminalGuard
+      )
+    )
+    .returning({ id: supportTickets.id, status: supportTickets.status });
+  if (!updated) {
+    const [latest] = await db
+      .select({ status: supportTickets.status })
+      .from(supportTickets)
+      .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.siteAgentId, agentId)))
+      .limit(1);
+    if (!latest) return { outcome: 'not_found', status: nextStatus };
+    if (latest.status === 'closed') return { outcome: 'closed_ticket', status: 'closed' };
+    if (
+      (nextStatus === 'resolved' || nextStatus === 'closed') &&
+      (await hasInFlightTicketReplacementRepo(db, ticketId))
+    ) {
+      return { outcome: 'in_flight_replacement', status: latest.status };
+    }
+    return { outcome: 'conflict', status: latest.status };
+  }
+  if (nextStatus === 'agent_replied' && before.status === 'resolved') {
+    await archiveCompletedTicketReplacementLockRepo(db, ticketId, priorReplacementId);
+  }
   await db.insert(ticketMessages).values({
     ticketId,
     senderRole: 'agent',
     senderName,
     content,
   });
-  await db
-    .update(supportTickets)
-    .set({ status: nextStatus, updatedAt: sql`datetime('now')` })
-    .where(eq(supportTickets.id, ticketId));
+  return { outcome: 'updated', status: updated.status };
 }
 
 export async function escalateAgentTicketRepo(
   db: AppDatabase,
   ticketId: number,
+  agentId: number,
   note: string
-): Promise<void> {
-  await db
+): Promise<'escalated' | 'already_escalated' | 'closed_ticket' | 'conflict' | 'not_found'> {
+  const [before] = await db
+    .select({ status: supportTickets.status })
+    .from(supportTickets)
+    .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.siteAgentId, agentId)))
+    .limit(1);
+  if (!before) return 'not_found';
+  if (before.status === 'closed') return 'closed_ticket';
+  if (before.status === 'escalated') return 'already_escalated';
+  const priorReplacementId =
+    before.status === 'resolved' ? await findCompletedTicketReplacementIdRepo(db, ticketId) : null;
+
+  const [updated] = await db
     .update(supportTickets)
     .set({ escalatedToAdmin: 1, status: 'escalated', updatedAt: sql`datetime('now')` })
-    .where(eq(supportTickets.id, ticketId));
+    .where(
+      and(
+        eq(supportTickets.id, ticketId),
+        eq(supportTickets.siteAgentId, agentId),
+        notInArray(supportTickets.status, ['closed', 'escalated']),
+        buildAfterSaleActiveGuardSql()
+      )
+    )
+    .returning({ id: supportTickets.id });
+  if (!updated) {
+    const [latest] = await db
+      .select({ status: supportTickets.status })
+      .from(supportTickets)
+      .where(and(eq(supportTickets.id, ticketId), eq(supportTickets.siteAgentId, agentId)))
+      .limit(1);
+    if (!latest) return 'not_found';
+    if (latest.status === 'closed') return 'closed_ticket';
+    if (latest.status === 'escalated') return 'already_escalated';
+    return 'conflict';
+  }
+  if (before.status === 'resolved') {
+    await archiveCompletedTicketReplacementLockRepo(db, ticketId, priorReplacementId);
+  }
   await db.insert(ticketMessages).values({
     ticketId,
     senderRole: 'system',
     senderName: '系统流转',
     content: note,
   });
+  return 'escalated';
 }
 
 /** 列出分站专属优惠券（按 owner_agent_id 严格隔离）。 */
@@ -289,9 +385,23 @@ export async function toggleAgentCouponRepo(
   return updated.length > 0;
 }
 
-/** 删除分站专属优惠券。 */
-export async function deleteAgentCouponRepo(db: AppDatabase, id: number, agentId: number): Promise<void> {
-  await db.delete(coupons).where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, agentId)));
+/** 按分站与大小写无关券码查询是否已存在同名优惠券。 */
+export async function findAgentCouponByCodeInsensitiveRepo(db: AppDatabase, agentId: number, code: string) {
+  const rows = await db
+    .select({ id: coupons.id })
+    .from(coupons)
+    .where(and(eq(coupons.ownerAgentId, agentId), sql`upper(${coupons.code}) = ${code.toUpperCase()}`))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/** 删除分站专属优惠券（严格校验 owner_agent_id 归属）。 */
+export async function deleteAgentCouponRepo(db: AppDatabase, id: number, agentId: number): Promise<boolean> {
+  const deleted = await db
+    .delete(coupons)
+    .where(and(eq(coupons.id, id), eq(coupons.ownerAgentId, agentId)))
+    .returning({ id: coupons.id });
+  return deleted.length > 0;
 }
 
 /** 列出分站专属帮助文章。 */

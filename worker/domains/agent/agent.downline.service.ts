@@ -10,6 +10,7 @@ import { createDb } from '../../infra/db';
 import { AppError, Errors } from '../../infra/errors';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { bumpEdgeCacheVersion } from '../../infra/security';
+import { getUserBalance } from '../account/wallet.repo';
 import { getAgentTotalReceivableRepo } from '../refund/recovery-offset.repo';
 import {
   cascadeLiftDescendantTiersRepo,
@@ -206,20 +207,23 @@ export async function updateDirectDownline(
     await cascadeLiftDescendantTiersRepo(db, downlineId, nextFloorRate);
   }
   if (Object.keys(patch).length > 0) {
-    bumpEdgeCacheVersion();
+    bumpEdgeCacheVersion({ scope: 'all', tenantAgentId: downlineId });
   }
   return { ok: true };
 }
 
+const TRON_TRC20_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+
 /** 查询代理收益提现历史及当前退款分润欠款余额 */
 export async function listAgentWithdrawals(env: Env, ctx: ActiveAgentContext) {
   const db = createDb(env.DB);
-  const [withdrawals, receivableAmount] = await Promise.all([
+  const [liveBalance, withdrawals, receivableAmount] = await Promise.all([
+    getUserBalance(db, ctx.user.id),
     listAgentWithdrawalsRepo(db, ctx.agent.id),
     getAgentTotalReceivableRepo(db, ctx.agent.id),
   ]);
   return {
-    balance: ctx.user.balance,
+    balance: liveBalance,
     receivable_amount: receivableAmount,
     withdrawals,
   };
@@ -227,14 +231,22 @@ export async function listAgentWithdrawals(env: Env, ctx: ActiveAgentContext) {
 
 /** 申请代理佣金提现（余额需覆盖提现金额 + 全部历史欠款，并原子核销欠款后冻结提现） */
 export async function createAgentWithdrawal(env: Env, ctx: ActiveAgentContext, body: AgentWithdrawalInput) {
+  const channel = body.channel;
+  const accountInfo = body.account_info.trim();
+  const accountName = (body.account_name || '').trim();
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: 拦截收款账号/姓名中的控制字符防通知与导出污染
+  if (/[\u0000-\u001F\u007F]/.test(accountInfo) || /[\u0000-\u001F\u007F]/.test(accountName)) {
+    throw Errors.validation('收款账号或收款人姓名包含非法控制字符');
+  }
+  if (channel === 'usdt_trc20' && !TRON_TRC20_ADDRESS_RE.test(accountInfo)) {
+    throw Errors.validation('USDT-TRC20 提现地址格式无效（须为 T 开头的 34 位 TRON Base58 地址）');
+  }
+
   const db = createDb(env.DB);
   const amount = roundCurrency(body.amount);
   const feeRate = await readAgentWithdrawalFeePct(db);
   const feeAmount = feeRate > 0 ? roundCurrency((amount * feeRate) / 100) : 0;
   const netAmount = roundCurrency(Math.max(0, subMoney(amount, feeAmount)));
-  const channel = body.channel;
-  const accountInfo = body.account_info.trim();
-  const accountName = (body.account_name || '').trim();
 
   const created = await createWithdrawalWithWalletPosting(db, {
     agentId: ctx.agent.id,
