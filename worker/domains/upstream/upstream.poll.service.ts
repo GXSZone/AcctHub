@@ -1,6 +1,6 @@
 import type { upstreamOrders } from '../../db/schema/index';
 import type { Env } from '../../env';
-import { readStoredCredential } from '../../infra/credential-storage';
+import { containsBuiltInSampleCredential, readStoredCredential } from '../../infra/credential-storage';
 import { createDb } from '../../infra/db';
 import { safeJsonParse } from '../../infra/http';
 import { dispatchOpsNotification } from '../../infra/notify';
@@ -8,15 +8,23 @@ import { finalizeOrderDeliveryWithCards } from './upstream.fulfillment.service';
 import { hasCompleteUpstreamUnits } from './upstream.order.adapter';
 import {
   bumpUpstreamOrderRetryRepo,
+  findConflictingUpstreamOrderNoRepo,
   findOrderWithProductWarrantyRepo,
   findUpstreamOrderByIdRepo,
   markPendingOrderFailedRepo,
+  markSucceededUpstreamOrderOrphanRepo,
   updateUpstreamOrderRepo,
 } from './upstream.orders.repo';
 import { listPendingUpstreamOrderIdsRepo } from './upstream.poll.repo';
 import { queryUpstreamOrder } from './upstream.query.adapter';
 import { completeRestockPurchaseRepo } from './upstream.recovery.repo';
-import { deliverReplacementPurchase } from './upstream.replacement.service';
+import {
+  detachFailedReplacementTicketLockRepo,
+  failStaleLocalReplacementOrderRepo,
+  parseRecordedLocalReplacementCardIds,
+  releaseLocalReplacementCardsRepo,
+} from './upstream.replacement.repo';
+import { deliverReplacementPurchase, sendReplacementMail } from './upstream.replacement.service';
 import { findUpstreamSourceById } from './upstream.repo';
 
 /**
@@ -47,6 +55,34 @@ export async function settleAsyncUpstreamCardsOutcome(
   const db = createDb(env.DB);
   const resolvedUpNo = upstreamOrderNo || upOrder.upstreamOrderNo || '';
   const cardsJson = JSON.stringify(cards);
+  const source = await findUpstreamSourceById(db, upOrder.sourceId);
+
+  // 非仿真真实上游渠道若返回内置演示样例卡密，立即拦截封存为 orphan，严禁交付给真实买家
+  if (
+    source &&
+    source.adapter_type !== 'mock_sandbox' &&
+    cards.some((c) => containsBuiltInSampleCredential(c))
+  ) {
+    const sampleMsg = '真实上游渠道返回内置演示样例卡密，已拦截交付并封存至 orphan 记录';
+    const quarantined = await updateUpstreamOrderRepo(env, upOrder.id, {
+      status: 'orphan',
+      upstreamOrderNo: resolvedUpNo,
+      upstreamCost: actualCost,
+      cardsJson,
+      errorMessage: sampleMsg,
+      ...(rawResponseJson ? { rawResponseJson } : {}),
+    });
+    if (!quarantined) {
+      const current = await findUpstreamOrderByIdRepo(db, upOrder.id);
+      if (current?.status === 'succeeded') return { status: 'succeeded' };
+      return { status: current?.status === 'orphan' ? 'orphan' : 'pending' };
+    }
+    void dispatchOpsNotification(env, 'upstream_alert', '【L4 样例凭证拦截告警】真实上游返回演示卡密', [
+      `上游采购单 #${upOrder.id}（${resolvedUpNo || upOrder.idempotencyOutTradeNo}）`,
+      sampleMsg,
+    ]);
+    return { status: 'orphan' };
+  }
 
   if (upOrder.purpose === 'restock_pull') {
     const prodId = Number(upOrder.productId || 0);
@@ -62,8 +98,7 @@ export async function settleAsyncUpstreamCardsOutcome(
       });
       return { status: 'orphan' };
     }
-    const source = await findUpstreamSourceById(db, upOrder.sourceId);
-    return completeRestockPurchaseRepo(env, {
+    const restocked = await completeRestockPurchaseRepo(env, {
       purchaseId: upOrder.id,
       productId: prodId,
       specId: upOrder.specId || 'default',
@@ -73,6 +108,13 @@ export async function settleAsyncUpstreamCardsOutcome(
       rawResponseJson,
       simulated: !source || source.adapter_type === 'mock_sandbox',
     });
+    if (restocked.status === 'orphan' && restocked.note) {
+      void dispatchOpsNotification(env, 'upstream_alert', '【L4 异步预拉囤货异常拦截】已封存至 orphan', [
+        `上游采购单 #${upOrder.id}（${resolvedUpNo || upOrder.idempotencyOutTradeNo}）`,
+        restocked.note,
+      ]);
+    }
+    return { status: restocked.status };
   }
 
   if (upOrder.purpose === 'after_sale_replace') {
@@ -81,6 +123,7 @@ export async function settleAsyncUpstreamCardsOutcome(
   }
 
   // 默认分支：order_fulfill / manual_retry
+  let alreadyDeliveredByOther = false;
   if (upOrder.localOrderNo) {
     const res = await finalizeOrderDeliveryWithCards(env, {
       localOrderNo: upOrder.localOrderNo,
@@ -89,15 +132,20 @@ export async function settleAsyncUpstreamCardsOutcome(
       upstreamOrderNo: resolvedUpNo,
       upstreamCostTotal: actualCost,
       upstreamOrderRowId: upOrder.id,
+      requireActiveUpstreamOrder: true,
       originUrl,
+      rawResponseJson,
     });
-    if (res.ok) return { status: 'succeeded' };
+    if (res.ok && !res.alreadyDelivered) return { status: 'succeeded' };
+    if (res.alreadyDelivered) alreadyDeliveredByOther = true;
   }
 
-  const orphanMsg = upOrder.localOrderNo
-    ? `本地订单 ${upOrder.localOrderNo} 不存在或已退款，无法交付，卡密已保留至 orphan 记录`
-    : '上游采购记录缺少归属目标订单号，已转为 orphan 待人工认领';
-  await updateUpstreamOrderRepo(env, upOrder.id, {
+  const orphanMsg = alreadyDeliveredByOther
+    ? `本地订单 ${upOrder.localOrderNo} 已由其他采购尝试或人工补发交付，迟到回执卡密已封存至 orphan 记录`
+    : upOrder.localOrderNo
+      ? `本地订单 ${upOrder.localOrderNo} 不存在或已退款，无法交付，卡密已保留至 orphan 记录`
+      : '上游采购记录缺少归属目标订单号，已转为 orphan 待人工认领';
+  const markedOrphan = await updateUpstreamOrderRepo(env, upOrder.id, {
     status: 'orphan',
     upstreamOrderNo: resolvedUpNo,
     upstreamCost: actualCost,
@@ -105,6 +153,12 @@ export async function settleAsyncUpstreamCardsOutcome(
     errorMessage: orphanMsg,
     ...(rawResponseJson ? { rawResponseJson } : {}),
   });
+  if (!markedOrphan) {
+    const current = await findUpstreamOrderByIdRepo(db, upOrder.id);
+    if (current?.status === 'succeeded') return { status: 'succeeded' };
+    if (current?.status === 'orphan') return { status: 'orphan' };
+    return { status: 'pending' };
+  }
   void dispatchOpsNotification(env, 'upstream_alert', '【L4 孤儿卡密告警】上游出卡无法交付本地订单', [
     `上游采购单 #${upOrder.id}（${resolvedUpNo}）`,
     orphanMsg,
@@ -121,12 +175,12 @@ export async function pollSingleUpstreamOrder(
   const db = createDb(env.DB);
   const upOrder = await findUpstreamOrderByIdRepo(db, upOrderId);
   if (!upOrder) throw new Error('上游采购记录不存在');
-  if (
-    upOrder.status === 'failed' &&
-    upOrder.localOrderNo &&
-    ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)
-  ) {
-    await markPendingOrderFailedRepo(db, upOrder.localOrderNo, upOrder.errorMessage, upOrder.id);
+  if (upOrder.status === 'failed') {
+    if (upOrder.localOrderNo && ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)) {
+      await markPendingOrderFailedRepo(db, upOrder.localOrderNo, upOrder.errorMessage, upOrder.id);
+    } else if (upOrder.purpose === 'after_sale_replace' && upOrder.replacementTicketId) {
+      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId);
+    }
   }
   if (
     upOrder.status === 'succeeded' &&
@@ -134,11 +188,15 @@ export async function pollSingleUpstreamOrder(
     ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)
   ) {
     const local = await findOrderWithProductWarrantyRepo(db, upOrder.localOrderNo);
-    if (local?.order.status === 'upstream_pending') {
+    if (local?.order.status !== 'delivered') {
       const stored = await readStoredCredential(env, upOrder.cardsJson, `upstream-cards:${upOrder.id}`);
       const cards = safeJsonParse<string[]>(stored, []);
-      if (hasCompleteUpstreamUnits(cards, upOrder.quantity)) {
-        await finalizeOrderDeliveryWithCards(env, {
+      if (
+        local &&
+        ['paid', 'processing', 'upstream_pending', 'fulfillment_failed'].includes(local.order.status) &&
+        hasCompleteUpstreamUnits(cards, upOrder.quantity)
+      ) {
+        const recovered = await finalizeOrderDeliveryWithCards(env, {
           localOrderNo: upOrder.localOrderNo,
           cards,
           upstreamSourceId: upOrder.sourceId,
@@ -146,11 +204,81 @@ export async function pollSingleUpstreamOrder(
           upstreamCostTotal: upOrder.upstreamCost,
           originUrl,
         });
+        if (recovered.ok) {
+          return { status: 'succeeded', cards: recovered.alreadyDelivered ? [] : cards, errorMessage: '' };
+        }
       }
+      const orphanMsg = `采购单已出卡但本地订单(${upOrder.localOrderNo})无法完成交付（可能存在在途退款或已退款），已转存 orphan 待人工核销`;
+      const movedOrphan = await markSucceededUpstreamOrderOrphanRepo(db, upOrder.id, orphanMsg);
+      if (movedOrphan) {
+        void dispatchOpsNotification(env, 'upstream_alert', '【L4 查单恢复交付冲突】已封存至 orphan', [
+          `上游采购单 #${upOrder.id}（${upOrder.localOrderNo}）`,
+          orphanMsg,
+        ]);
+      }
+      return { status: 'orphan', cards: [], errorMessage: orphanMsg };
     }
+  }
+  if (
+    upOrder.status === 'succeeded' &&
+    upOrder.purpose === 'after_sale_replace' &&
+    upOrder.replacementTicketId &&
+    upOrder.replacementMailStatus === 'pending'
+  ) {
+    await sendReplacementMail(env, upOrder.replacementTicketId, originUrl).catch(() => undefined);
   }
   if (!['pending', 'timeout_unknown'].includes(upOrder.status)) {
     return { status: upOrder.status, cards: [], errorMessage: upOrder.errorMessage };
+  }
+
+  if (
+    upOrder.purpose === 'after_sale_replace' &&
+    upOrder.sourceId !== 0 &&
+    upOrder.cardsJson &&
+    upOrder.cardsJson !== '[]'
+  ) {
+    const stored = await readStoredCredential(env, upOrder.cardsJson, `upstream-cards:${upOrder.id}`).catch(
+      () => '[]'
+    );
+    const savedCards = safeJsonParse<string[]>(stored, []);
+    if (hasCompleteUpstreamUnits(savedCards, upOrder.quantity)) {
+      const settledStatus = await deliverReplacementPurchase(
+        env,
+        upOrder,
+        savedCards,
+        upOrder.upstreamOrderNo || '',
+        Number(upOrder.upstreamCost || 0),
+        originUrl
+      );
+      return {
+        status: settledStatus,
+        cards: settledStatus === 'succeeded' ? savedCards : [],
+        errorMessage: '',
+      };
+    }
+  }
+
+  if (upOrder.sourceId === 0) {
+    const staleMsg = '本地卡密库兜底换新超时中断，已自动回退解锁工单';
+    const failedStale = await failStaleLocalReplacementOrderRepo(db, upOrderId, staleMsg);
+    if (failedStale) {
+      const recordedCardIds = Array.from(
+        new Set([
+          ...parseRecordedLocalReplacementCardIds(failedStale.rawResponseJson),
+          ...parseRecordedLocalReplacementCardIds(upOrder.rawResponseJson),
+        ])
+      );
+      if (recordedCardIds.length > 0 && upOrder.replacementOrderNo) {
+        await releaseLocalReplacementCardsRepo(db, recordedCardIds, upOrder.replacementOrderNo);
+      }
+      return { status: 'failed', cards: [], errorMessage: staleMsg };
+    }
+    const latestLocal = await findUpstreamOrderByIdRepo(db, upOrderId);
+    return {
+      status: latestLocal?.status ?? 'pending',
+      cards: [],
+      errorMessage: latestLocal?.errorMessage || '本地卡密库兜底出卡处理中',
+    };
   }
 
   const source = await findUpstreamSourceById(db, upOrder.sourceId);
@@ -167,6 +295,30 @@ export async function pollSingleUpstreamOrder(
     quantity: Number(upOrder.quantity || 1),
   });
 
+  if (source.adapter_type !== 'mock_sandbox' && qRes.upstreamOrderNo) {
+    const mismatchBound = Boolean(
+      upOrder.upstreamOrderNo && upOrder.upstreamOrderNo !== qRes.upstreamOrderNo
+    );
+    const conflictOther = !mismatchBound
+      ? await findConflictingUpstreamOrderNoRepo(db, source.id, qRes.upstreamOrderNo, upOrder.id)
+      : null;
+    if (mismatchBound || conflictOther) {
+      const conflictMsg = mismatchBound
+        ? `上游查单返回单号（${qRes.upstreamOrderNo}）与已绑定单号（${upOrder.upstreamOrderNo}）不一致，已转 orphan 隔离待核查`
+        : `上游查单返回单号（${qRes.upstreamOrderNo}）已被同源其他采购记录占用，已转 orphan 隔离待核查`;
+      await updateUpstreamOrderRepo(env, upOrderId, {
+        status: 'orphan',
+        ...(qRes.cards.length > 0 ? { cardsJson: JSON.stringify(qRes.cards) } : {}),
+        errorMessage: conflictMsg,
+      });
+      void dispatchOpsNotification(env, 'upstream_alert', '【L4 查单单号冲突拦截】已封存至 orphan', [
+        `上游采购单 #${upOrderId}（${upOrder.localOrderNo || upOrder.idempotencyOutTradeNo}）`,
+        conflictMsg,
+      ]);
+      return { status: 'orphan', cards: [], errorMessage: conflictMsg };
+    }
+  }
+
   if (qRes.status === 'succeeded' && qRes.cards.length > 0) {
     const settled = await settleAsyncUpstreamCardsOutcome(env, {
       upOrder,
@@ -175,12 +327,16 @@ export async function pollSingleUpstreamOrder(
       upstreamOrderNo: qRes.upstreamOrderNo,
       actualCost: qRes.actualCost > 0 ? qRes.actualCost : Number(upOrder.upstreamCost || 0),
       originUrl,
+      rawResponseJson: JSON.stringify(qRes.rawResponse),
     });
-    return {
-      status: settled.status,
-      cards: settled.status === 'succeeded' ? qRes.cards : [],
-      errorMessage: '',
-    };
+    if (settled.status !== 'pending') {
+      return {
+        status: settled.status,
+        cards: settled.status === 'succeeded' ? qRes.cards : [],
+        errorMessage: '',
+      };
+    }
+    qRes.errorMessage = `上游查单凭证数量或唯一性不满足采购件数（收到 ${qRes.cards.length} 件，需 ${upOrder.quantity} 件不同凭证），等待完整回执`;
   }
 
   if (qRes.status === 'failed') {
@@ -193,12 +349,19 @@ export async function pollSingleUpstreamOrder(
       return { status: current?.status ?? 'pending', cards: [], errorMessage: current?.errorMessage ?? '' };
     }
     if (upOrder.localOrderNo && ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)) {
-      await markPendingOrderFailedRepo(db, upOrder.localOrderNo, qRes.errorMessage);
+      await markPendingOrderFailedRepo(db, upOrder.localOrderNo, qRes.errorMessage, upOrder.id);
+    } else if (upOrder.purpose === 'after_sale_replace' && upOrder.replacementTicketId) {
+      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId);
     }
     return { status: 'failed', cards: [], errorMessage: qRes.errorMessage };
   }
 
-  const bump = await bumpUpstreamOrderRetryRepo(db, upOrderId, qRes.errorMessage || '上游处理中');
+  const bump = await bumpUpstreamOrderRetryRepo(
+    db,
+    upOrderId,
+    qRes.errorMessage || '上游处理中',
+    qRes.upstreamOrderNo || undefined
+  );
   if (!bump.retryCount) {
     const current = await findUpstreamOrderByIdRepo(db, upOrderId);
     return { status: current?.status ?? 'pending', cards: [], errorMessage: current?.errorMessage ?? '' };

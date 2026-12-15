@@ -1,246 +1,440 @@
-import type { OrderRow, UpstreamOrderDbRow } from '../../db/schema/index';
+import { normalizeBundleItems } from '@shared/domain/commerce-modes';
+import { resolveOrderWarrantySnapshot } from '@shared/index';
 import type { Env } from '../../env';
-import {
-  readDeliveryPayload,
-  readStoredCredential,
-  sealDeliveryPayload,
-} from '../../infra/credential-storage';
+import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
+
 import { encryptSecret } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
-import { safeJsonParse } from '../../infra/http';
-import { dispatchOrderDeliveryEmail } from '../../infra/mail';
-import { findOrderByNo } from '../payment/payment.order.repo';
+import { Errors } from '../../infra/errors';
+import { dispatchOpsNotification } from '../../infra/notify';
+import {
+  ACTIVE_TICKET_STATUSES_LIST,
+  archiveCompletedTicketReplacementLockRepo,
+} from '../account/ticket-guards.repo';
 import { getCandidateBindingsForSpec } from './upstream.fulfillment.service';
 import { hasCompleteUpstreamUnits, placeUpstreamOrder } from './upstream.order.adapter';
-import { updateUpstreamOrderRepo } from './upstream.orders.repo';
-import { findSupportTicketByIdRepo, resolveOrderBrandNameRepo } from './upstream.recovery.repo';
+import {
+  findConflictingUpstreamOrderNoRepo,
+  findOrderWithProductWarrantyRepo,
+  findUpstreamOrderByIdRepo,
+  isUpstreamOnlySpecRepo,
+  updateUpstreamOrderRepo,
+} from './upstream.orders.repo';
+import { findSupportTicketByIdRepo } from './upstream.recovery.repo';
 import {
   claimReplacementOrderRepo,
-  completeReplacementRepo,
-  findReplacementByTicketIdRepo,
-  hasPaidOrderPaymentIntentRepo,
+  countReplacementAttemptsByTicketRepo,
+  detachFailedReplacementTicketLockRepo,
+  failStaleLocalReplacementOrderRepo,
+  hasActiveOrderRefundRepo,
   orphanReplacementRepo,
-  rememberReplacementMailStatusRepo,
-  retryReplacementMailRepo,
+  parseRecordedLocalReplacementCardIds,
+  releaseLocalReplacementCardsRepo,
+  sumActiveReplacementQuantityByOrderRepo,
 } from './upstream.replacement.repo';
+import {
+  decryptReplacementCards,
+  deliverReplacementPurchase,
+  getCompletedReplacementMailStatus,
+  getReplacement,
+  hasConfirmedPayment,
+  isOriginalDelivery,
+  sendReplacementMail,
+  toReplacementReceipt,
+} from './upstream.replacement-delivery.service';
+import { fallbackReplaceFromLocalStock } from './upstream.replacement-local.service';
 
-type Purchase = UpstreamOrderDbRow;
-type SupportTicket = NonNullable<Awaited<ReturnType<typeof findSupportTicketByIdRepo>>>;
-
-function isOriginalDelivery(order: OrderRow | null, ticket: SupportTicket): order is OrderRow {
-  return (
-    !!order &&
-    order.status === 'delivered' &&
-    !!order.deliveredPayload?.trim() &&
-    Number(order.totalAmount || 0) + Number(order.promoUsedAmount || 0) > 0 &&
-    ticket.orderNo === order.orderNo &&
-    ticket.userId === order.userId &&
-    ticket.siteAgentId === (order.agentId ?? 0) &&
-    (order.userId !== null || ticket.contactEmail.toLowerCase() === order.contactEmail.toLowerCase())
-  );
-}
-
-async function hasConfirmedPayment(db: ReturnType<typeof createDb>, order: OrderRow): Promise<boolean> {
-  // 余额结账只有扣款完成后才能写入 delivered，在线支付另有付款流水。
-  if (order.paymentMethod === 'balance') return true;
-  return hasPaidOrderPaymentIntentRepo(db, order.orderNo);
-}
-
-async function getReplacement(env: Env, ticketId: number) {
-  return findReplacementByTicketIdRepo(createDb(env.DB), ticketId);
-}
-
-export async function getCompletedReplacementMailStatus(env: Env, ticketId: number) {
-  const purchase = await getReplacement(env, ticketId);
-  return purchase?.status === 'succeeded' ? purchase.replacementMailStatus : null;
-}
-
-function toReceipt(row: Purchase, cards: string[] = []) {
-  const status = row.status === 'succeeded' ? 'delivered' : row.status;
-  return {
-    ok: true as const,
-    status,
-    cards,
-    upstreamOrderNo: row.upstreamOrderNo,
-    upstreamSourceName: row.sourceName,
-    cost: row.upstreamCost,
-    mailStatus: row.replacementMailStatus || 'not_requested',
-    errorMessage: row.errorMessage,
-  };
-}
-
-export async function deliverReplacementPurchase(
-  env: Env,
-  row: Purchase,
-  cards: string[],
-  upstreamOrderNo: string,
-  actualCost: number,
-  originUrl: string
-): Promise<'succeeded' | 'orphan' | 'pending'> {
-  if (row.status === 'succeeded') return 'succeeded';
-  if (row.status === 'orphan') return 'orphan';
-  if (!hasCompleteUpstreamUnits(cards, row.quantity)) return 'pending';
-  const cardsJson = await encryptSecret(env, JSON.stringify(cards), `upstream-cards:${row.id}`);
-  const db = createDb(env.DB);
-  const ticket = row.replacementTicketId
-    ? await findSupportTicketByIdRepo(db, row.replacementTicketId)
-    : null;
-  const order = row.replacementOrderNo ? await findOrderByNo(db, row.replacementOrderNo) : null;
-  if (
-    !ticket ||
-    !isOriginalDelivery(order, ticket) ||
-    ticket.status === 'closed' ||
-    !(await hasConfirmedPayment(db, order))
-  ) {
-    await orphanReplacementRepo(db, row.id, { upstreamOrderNo, upstreamCost: actualCost, cardsJson });
-    return 'orphan';
-  }
-
-  const reply = row.replacementNote || '您好，换新已完成。请使用原订单的查单方式查看新凭证。';
-  const previousDelivery = await readDeliveryPayload(env, order.orderNo, order.deliveredPayload);
-  const newDelivery = await sealDeliveryPayload(
-    env,
-    order.orderNo,
-    `${previousDelivery}\n\n--- 售后换新补发 ---\n${cards.join('\n')}`
-  );
-  const completed = await completeReplacementRepo(db, {
-    purchaseId: row.id,
-    orderNo: order.orderNo,
-    ticketId: ticket.id,
-    previousDelivery: order.deliveredPayload,
-    newDelivery,
-    cardsJson,
-    upstreamOrderNo,
-    actualCost,
-    reply,
-  });
-  if (!completed) {
-    const current = await getReplacement(env, ticket.id);
-    return current?.status === 'succeeded' || current?.status === 'orphan' ? current.status : 'pending';
-  }
-  await sendReplacementMail(env, ticket.id, originUrl).catch(() => undefined);
-  return 'succeeded';
-}
-
-export async function sendReplacementMail(env: Env, ticketId: number, originUrl: string, retry = false) {
-  const db = createDb(env.DB);
-  const row = await getReplacement(env, ticketId);
-  if (row?.status !== 'succeeded' || !row.replacementOrderNo) throw new Error('换新尚未交付');
-  if (row.replacementMailStatus === 'sent') return { mailStatus: 'sent' };
-  const order = await findOrderByNo(db, row.replacementOrderNo);
-  if (order && !order.publicOrderNo) return { mailStatus: 'disabled' };
-  if (order?.status !== 'delivered') throw new Error('原订单当前无法补发邮件');
-  const ownerAgentId = order.agentId ?? 0;
-  const cards = safeJsonParse<string[]>(
-    await readStoredCredential(env, row.cardsJson, `upstream-cards:${row.id}`),
-    []
-  );
-  if (retry) {
-    await retryReplacementMailRepo(db, ownerAgentId, `order_replacement:${order.publicOrderNo}:${row.id}`);
-  }
-  const tenantQuery = order.tenantSlug ? `?tenant=${encodeURIComponent(order.tenantSlug)}` : '';
-  const result = await dispatchOrderDeliveryEmail(env, {
-    ownerAgentId,
-    brandName: await resolveOrderBrandNameRepo(db, ownerAgentId),
-    toEmail: order.contactEmail,
-    orderNo: order.publicOrderNo || '',
-    productTitle: order.productTitle,
-    specName: order.specName,
-    quantity: row.quantity,
-    totalAmount: 0,
-    deliveredPayload: cards.join('\n'),
-    lookupUrl: `${originUrl.replace(/\/$/, '')}/orders${tenantQuery}`,
-    scene: 'order_replacement',
-    eventKey: String(row.id),
-  }).catch(() => ({ mail_status: 'failed' }));
-  await rememberReplacementMailStatusRepo(db, row.id, result.mail_status);
-  return { mailStatus: result.mail_status };
-}
+export { deliverReplacementPurchase, getCompletedReplacementMailStatus, sendReplacementMail };
 
 export async function procureAfterSaleReplacementForTicket(
   env: Env,
-  params: { ticketId: number; quantity?: number; specificSourceId?: number; note?: string; originUrl: string }
+  params: {
+    ticketId: number;
+    quantity?: number;
+    specificSourceId?: number;
+    note?: string;
+    originUrl: string;
+    actor?: AuditActorContext;
+  }
 ) {
-  const db = createDb(env.DB);
-  const ticket = await findSupportTicketByIdRepo(db, params.ticketId);
-  if (!ticket) throw new Error('工单不存在');
-  const existing = await getReplacement(env, ticket.id);
-  if (existing) return toReceipt(existing);
-  const order = ticket.orderNo ? await findOrderByNo(db, ticket.orderNo) : null;
-  if (!isOriginalDelivery(order, ticket) || !(await hasConfirmedPayment(db, order))) {
-    throw new Error('仅支持已付款且完成交付的关联原订单换新');
-  }
   if (
-    !['open', 'escalated', 'agent_replied', 'admin_replied'].includes(ticket.status) ||
-    ticket.category !== 'after_sale' ||
-    order.warrantyType === 'none'
+    params.specificSourceId !== undefined &&
+    (!Number.isSafeInteger(params.specificSourceId) || params.specificSourceId < 1)
   ) {
-    throw new Error('该工单或原订单不具备换新资格');
+    throw Errors.validation('指定的换新上游货源编号无效');
   }
-  const quantity = params.quantity ?? 1;
+
+  const db = createDb(env.DB);
+  const initialTicket = await findSupportTicketByIdRepo(db, params.ticketId);
+  if (!initialTicket) throw Errors.notFound('工单不存在');
+
+  const existing = await getReplacement(env, initialTicket.id);
+  const ticket = (await findSupportTicketByIdRepo(db, params.ticketId)) ?? initialTicket;
+  const isTicketActive = (ACTIVE_TICKET_STATUSES_LIST as readonly string[]).includes(ticket.status);
+
+  if (existing) {
+    if (existing.status === 'failed') {
+      await detachFailedReplacementTicketLockRepo(db, ticket.id, existing.id);
+    } else if (existing.status === 'pending' || existing.status === 'timeout_unknown') {
+      if (existing.sourceId === 0 && (!existing.cardsJson || existing.cardsJson === '[]')) {
+        const reclaimed = await failStaleLocalReplacementOrderRepo(
+          db,
+          existing.id,
+          '本地卡密库兜底换新超时中断，已自动回退解锁工单'
+        );
+        if (reclaimed) {
+          const recordedCardIds = Array.from(
+            new Set([
+              ...parseRecordedLocalReplacementCardIds(reclaimed.rawResponseJson),
+              ...parseRecordedLocalReplacementCardIds(existing.rawResponseJson),
+            ])
+          );
+          if (recordedCardIds.length > 0 && existing.replacementOrderNo) {
+            await releaseLocalReplacementCardsRepo(db, recordedCardIds, existing.replacementOrderNo);
+          }
+        } else {
+          return toReplacementReceipt(existing, []);
+        }
+      } else if (existing.sourceId !== 0 && existing.cardsJson && existing.cardsJson !== '[]') {
+        const savedCards = await decryptReplacementCards(env, existing);
+        if (hasCompleteUpstreamUnits(savedCards, existing.quantity)) {
+          await deliverReplacementPurchase(
+            env,
+            existing,
+            savedCards,
+            existing.upstreamOrderNo || '',
+            Number(existing.upstreamCost || 0),
+            params.originUrl
+          );
+          const healed = (await findUpstreamOrderByIdRepo(db, existing.id)) ?? existing;
+          if (params.actor && healed.status === 'succeeded') {
+            await recordAdminAudit(db, params.actor, {
+              action: 'ticket.after_sale_replace',
+              targetType: 'ticket',
+              targetId: ticket.ticketNo || String(ticket.id),
+              summary: `工单 ${ticket.ticketNo} 关联订单 ${existing.replacementOrderNo || ticket.orderNo} 待落盘换新凭证自愈交付 ${existing.quantity} 件`,
+              before: { ticket_status: ticket.status },
+              after: {
+                source: existing.sourceName,
+                quantity: existing.quantity,
+                upstream_order_no: existing.upstreamOrderNo,
+                cost: existing.upstreamCost,
+              },
+            });
+          }
+          return toReplacementReceipt(healed, healed.status === 'succeeded' ? savedCards : []);
+        }
+        return toReplacementReceipt(existing, []);
+      } else {
+        return toReplacementReceipt(existing, []);
+      }
+    } else if (existing.status === 'succeeded' && !isTicketActive) {
+      const existingCards = await decryptReplacementCards(env, existing);
+      return toReplacementReceipt(existing, existingCards);
+    } else if (existing.status !== 'succeeded') {
+      return toReplacementReceipt(existing, []);
+    }
+  }
+
+  const foundOrder = ticket.orderNo ? await findOrderWithProductWarrantyRepo(db, ticket.orderNo) : null;
+  const order = foundOrder?.order ?? null;
+  if (!isOriginalDelivery(order, ticket) || !(await hasConfirmedPayment(db, order))) {
+    throw Errors.validation('仅支持已付款且完成交付的关联原订单换新');
+  }
+  if (Number(order.productOwnerAgentId || 0) !== 0) {
+    throw Errors.forbidden('分站私有商品订单仅支持所属分站人工售后，不可调用主站上游货源换新');
+  }
+  if (await hasActiveOrderRefundRepo(db, order.orderNo)) {
+    throw Errors.conflict('该订单存在进行中或已完成的退款记录，禁止发起售后换新采购');
+  }
+
+  const warranty = resolveOrderWarrantySnapshot({
+    orderWarrantyType: order.warrantyType,
+    orderWarrantyDays: order.warrantyDays,
+    orderWarrantySummary: order.warrantySummary,
+    orderCreatedAt: order.createdAt,
+    orderDeliveredAt: order.deliveredAt,
+    prodWarrantyType: foundOrder?.prodWarrantyType,
+    prodWarrantyDays: foundOrder?.prodWarrantyDays,
+    prodWarrantySummary: foundOrder?.prodWarrantySummary,
+  });
+  if (
+    !isTicketActive ||
+    ticket.category !== 'after_sale' ||
+    warranty.warranty_type === 'none' ||
+    !warranty.in_warranty
+  ) {
+    throw Errors.validation(
+      warranty.status === 'expired' ? '该订单已过质保期，不具备自动换新资格' : '该工单或原订单不具备换新资格'
+    );
+  }
+
+  if (normalizeBundleItems(foundOrder?.prodBundleItemsJson).length > 0) {
+    throw Errors.validation('组合套餐商品包含多子品凭证，请通过工单回复定向补发对应子品凭证');
+  }
+  if (foundOrder?.prodStockMode === 'seats') {
+    throw Errors.validation('拼车席位商品不支持单卡密自动换新，请在工单内人工协助席位重置');
+  }
+
+  const quantity = params.quantity === undefined ? 1 : params.quantity;
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > order.quantity) {
-    throw new Error(`单次换新数量须为 1 至 ${order.quantity} 的整数`);
+    throw Errors.validation(`单次换新数量须为 1 至 ${order.quantity} 的整数`);
   }
-  const [candidate] = await getCandidateBindingsForSpec(env, order.productId, order.specId, quantity, {
+  const alreadyReplaced = await sumActiveReplacementQuantityByOrderRepo(db, order.orderNo);
+  if (alreadyReplaced + quantity > order.quantity) {
+    throw Errors.conflict(
+      `该订单累计换新数量已达上限（最多 ${order.quantity} 件，已受理 ${alreadyReplaced} 件）`
+    );
+  }
+
+  const note = params.note?.trim().slice(0, 3000) || null;
+  const specId = order.specId || 'default';
+  const candidates = await getCandidateBindingsForSpec(env, order.productId, specId, quantity, {
     specificSourceId: params.specificSourceId,
   });
-  if (!candidate) throw new Error('原规格暂时没有可换新的货源');
-  const operationNo = `${order.orderNo}-RP-${ticket.id}`;
-  const assetCost = Number((candidate.cached_cost * quantity).toFixed(2));
-  const row = await claimReplacementOrderRepo(db, {
-    localOrderNo: operationNo,
-    idempotencyOutTradeNo: operationNo,
-    sourceId: candidate.source_id,
-    sourceName: candidate.source.name,
-    bindingId: candidate.binding_id,
-    productId: order.productId,
-    specId: order.specId,
-    upstreamItemId: candidate.upstream_item_id,
-    upstreamSpecId: candidate.upstream_spec_id,
-    quantity,
-    upstreamCost: assetCost,
-    purpose: 'after_sale_replace',
-    status: 'pending',
-    replacementTicketId: ticket.id,
-    replacementOrderNo: order.orderNo,
-    replacementNote: params.note?.trim().slice(0, 3000) || null,
-  });
-  if (!row) {
-    const accepted = await getReplacement(env, ticket.id);
-    if (!accepted) throw new Error('换新采购锁定失败，请核对原工单');
-    return toReceipt(accepted);
+  const upstreamOnly = await isUpstreamOnlySpecRepo(db, order.productId, specId);
+  const canFallbackLocalCards =
+    params.specificSourceId === undefined &&
+    !upstreamOnly &&
+    (foundOrder?.prodStockMode || 'cards') === 'cards';
+
+  if (candidates.length === 0 && !canFallbackLocalCards) {
+    throw Errors.conflict('原规格暂时没有可换新的货源');
   }
-  const result = await placeUpstreamOrder(env, candidate.source, {
-    upstreamItemId: row.upstreamItemId,
-    upstreamSpecId: row.upstreamSpecId,
-    quantity,
-    outTradeNo: operationNo,
-    contactEmail: order.contactEmail,
-    webhookUrl: `${params.originUrl.replace(/\/$/, '')}/api/webhooks/upstream/${candidate.source_id}`,
-    unitCostHint: candidate.cached_cost,
-  }).catch(() => ({
-    status: 'timeout_unknown' as const,
-    upstreamOrderNo: '',
-    cards: [],
-    actualCost: assetCost,
-    errorMessage: '供应商是否受理尚待确认',
-  }));
-  if (result.status === 'succeeded' && hasCompleteUpstreamUnits(result.cards, quantity)) {
-    await deliverReplacementPurchase(
-      env,
-      row,
-      result.cards,
-      result.upstreamOrderNo,
-      result.actualCost,
-      params.originUrl
+
+  if (existing?.status === 'succeeded' && isTicketActive) {
+    await archiveCompletedTicketReplacementLockRepo(db, ticket.id, existing.id);
+  }
+
+  const upstreamErrors: string[] = [];
+  const baseOpNo = `${order.orderNo}-RP-${ticket.id}`;
+
+  for (const candidate of candidates) {
+    const prevAttempts = await countReplacementAttemptsByTicketRepo(db, order.orderNo, ticket.id);
+    const attemptNo = prevAttempts + 1;
+    const outTradeNo = attemptNo === 1 ? baseOpNo : `${baseOpNo}-A${attemptNo}`;
+    const assetCost = Number((candidate.cached_cost * quantity).toFixed(2));
+
+    const row = await claimReplacementOrderRepo(
+      db,
+      {
+        localOrderNo: baseOpNo,
+        attemptNo,
+        idempotencyOutTradeNo: outTradeNo,
+        sourceId: candidate.source_id,
+        sourceName: candidate.source.name,
+        bindingId: candidate.binding_id,
+        productId: order.productId,
+        specId,
+        upstreamItemId: candidate.upstream_item_id,
+        upstreamSpecId: candidate.upstream_spec_id,
+        quantity,
+        upstreamCost: assetCost,
+        purpose: 'after_sale_replace',
+        status: 'pending',
+        replacementTicketId: ticket.id,
+        replacementOrderNo: order.orderNo,
+        replacementNote: note,
+      },
+      order.quantity
     );
-  } else {
-    await updateUpstreamOrderRepo(env, row.id, {
-      status: result.status === 'succeeded' ? 'pending' : result.status,
+    if (!row) {
+      const accepted = await getReplacement(env, ticket.id);
+      if (accepted && accepted.status !== 'failed') {
+        const replayCards =
+          accepted.status === 'succeeded' ? await decryptReplacementCards(env, accepted) : [];
+        return toReplacementReceipt(accepted, replayCards);
+      }
+      if (await hasActiveOrderRefundRepo(db, order.orderNo)) {
+        throw Errors.conflict('该订单存在进行中或已完成的退款记录，禁止发起售后换新采购');
+      }
+      const latestTicket = await findSupportTicketByIdRepo(db, ticket.id);
+      if (
+        !latestTicket ||
+        !(ACTIVE_TICKET_STATUSES_LIST as readonly string[]).includes(latestTicket.status)
+      ) {
+        throw Errors.conflict('该工单已结单或已关闭，已中止售后换新采购');
+      }
+      const latestReplaced = await sumActiveReplacementQuantityByOrderRepo(db, order.orderNo);
+      if (latestReplaced + quantity > order.quantity) {
+        throw Errors.conflict(
+          `该订单累计换新数量已达上限（最多 ${order.quantity} 件，已受理 ${latestReplaced} 件）`
+        );
+      }
+      throw Errors.conflict('换新采购锁定失败，请核对原工单');
+    }
+
+    const result = await placeUpstreamOrder(env, candidate.source, {
+      upstreamItemId: row.upstreamItemId,
+      upstreamSpecId: row.upstreamSpecId,
+      quantity,
+      outTradeNo,
+      contactEmail: order.contactEmail,
+      webhookUrl: `${params.originUrl.replace(/\/$/, '')}/api/webhooks/upstream/${candidate.source_id}`,
+      unitCostHint: candidate.cached_cost,
+    }).catch(() => ({
+      status: 'timeout_unknown' as const,
+      upstreamOrderNo: '',
+      cards: [],
+      actualCost: assetCost,
+      errorMessage: '供应商是否受理尚待确认',
+    }));
+
+    const normalizedUpOrderNo = (result.upstreamOrderNo || '').trim();
+    if (candidate.source.adapter_type !== 'mock_sandbox' && normalizedUpOrderNo) {
+      const conflictRow = await findConflictingUpstreamOrderNoRepo(
+        db,
+        candidate.source_id,
+        normalizedUpOrderNo,
+        row.id
+      );
+      if (conflictRow) {
+        const conflictMsg = `上游换新返回单号（${normalizedUpOrderNo}）已被同源其他采购记录占用，已拦截交付并封存至 orphan 待人工核查`;
+        const sealedConflict =
+          result.cards.length > 0
+            ? await encryptSecret(env, JSON.stringify(result.cards), `upstream-cards:${row.id}`)
+            : '[]';
+        await orphanReplacementRepo(db, row.id, {
+          upstreamOrderNo: '',
+          upstreamCost: result.actualCost,
+          cardsJson: sealedConflict,
+          errorMessage: conflictMsg,
+        });
+        void dispatchOpsNotification(env, 'upstream_alert', '【售后换新单号冲突拦截】已封存至 orphan', [
+          `工单 #${ticket.ticketNo} / 原订单 ${order.orderNo}`,
+          `上游采购单 #${row.id}（冲突上游单号 ${normalizedUpOrderNo}）`,
+          conflictMsg,
+        ]);
+        const orphanRow = (await findUpstreamOrderByIdRepo(db, row.id)) ?? { ...row, status: 'orphan' };
+        return toReplacementReceipt(orphanRow, []);
+      }
+    }
+
+    if (result.status === 'succeeded' && hasCompleteUpstreamUnits(result.cards, quantity)) {
+      await deliverReplacementPurchase(
+        env,
+        row,
+        result.cards,
+        result.upstreamOrderNo,
+        result.actualCost,
+        params.originUrl
+      );
+      const receipt = (await findUpstreamOrderByIdRepo(db, row.id)) ?? row;
+      if (params.actor && receipt.status === 'succeeded') {
+        await recordAdminAudit(db, params.actor, {
+          action: 'ticket.after_sale_replace',
+          targetType: 'ticket',
+          targetId: ticket.ticketNo || String(ticket.id),
+          summary: `工单 ${ticket.ticketNo} 关联订单 ${order.orderNo} 通过上游 ${candidate.source.name} 自动质保换卡 ${quantity} 件`,
+          before: { ticket_status: ticket.status },
+          after: {
+            source: candidate.source.name,
+            quantity,
+            upstream_order_no: result.upstreamOrderNo,
+            cost: result.actualCost,
+          },
+        });
+      }
+      return toReplacementReceipt(receipt, receipt.status === 'succeeded' ? result.cards : []);
+    }
+
+    if (result.status !== 'failed') {
+      const updated = await updateUpstreamOrderRepo(env, row.id, {
+        status: result.status === 'succeeded' ? 'pending' : result.status,
+        upstreamOrderNo: result.upstreamOrderNo,
+        errorMessage: result.errorMessage,
+      });
+      const receipt =
+        (updated ? await getReplacement(env, ticket.id) : await findUpstreamOrderByIdRepo(db, row.id)) ?? row;
+      const replayCards = receipt.status === 'succeeded' ? await decryptReplacementCards(env, receipt) : [];
+      return toReplacementReceipt(receipt, replayCards);
+    }
+
+    const failMsg = result.errorMessage || '上游返回库存不足或下单失败';
+    const markedFailed = await updateUpstreamOrderRepo(env, row.id, {
+      status: 'failed',
       upstreamOrderNo: result.upstreamOrderNo,
-      errorMessage: result.errorMessage,
+      errorMessage: failMsg,
     });
+    if (!markedFailed) {
+      const latestRow =
+        (await findUpstreamOrderByIdRepo(db, row.id)) ?? (await getReplacement(env, ticket.id));
+      if (latestRow && latestRow.status !== 'failed') {
+        const replayCards =
+          latestRow.status === 'succeeded' ? await decryptReplacementCards(env, latestRow) : [];
+        return toReplacementReceipt(latestRow, replayCards);
+      }
+    }
+    await detachFailedReplacementTicketLockRepo(db, ticket.id, row.id);
+    upstreamErrors.push(`[${candidate.source.name}] ${failMsg}`);
   }
-  const receipt = (await getReplacement(env, ticket.id)) ?? row;
-  return toReceipt(receipt, receipt.status === 'succeeded' ? result.cards : []);
+
+  let localShortageDetail = '';
+  if (canFallbackLocalCards) {
+    const localReplaced = await fallbackReplaceFromLocalStock(env, db, {
+      order,
+      ticket,
+      quantity,
+      note,
+      originUrl: params.originUrl,
+      upstreamErrors,
+    });
+    if (localReplaced.kind === 'delivered') {
+      if (params.actor && localReplaced.receiptRow.status === 'succeeded') {
+        await recordAdminAudit(db, params.actor, {
+          action: 'ticket.after_sale_replace',
+          targetType: 'ticket',
+          targetId: ticket.ticketNo || String(ticket.id),
+          summary: `工单 ${ticket.ticketNo} 关联订单 ${order.orderNo} 上游无货自动回退主站本地卡密库换新 ${quantity} 件`,
+          before: { ticket_status: ticket.status },
+          after: { source: 'local_cards_fallback', quantity, cost: 0 },
+        });
+      }
+      return toReplacementReceipt(
+        localReplaced.receiptRow,
+        localReplaced.receiptRow.status === 'succeeded' ? localReplaced.cards : []
+      );
+    }
+
+    if (localReplaced.kind === 'insufficient_local') {
+      localShortageDetail = `本地可用免加价非循环卡密不足（仅剩 ${localReplaced.available} 件，需 ${quantity} 件）`;
+    } else {
+      const accepted = await getReplacement(env, ticket.id);
+      if (accepted && accepted.status !== 'failed') {
+        const replayCards =
+          accepted.status === 'succeeded' ? await decryptReplacementCards(env, accepted) : [];
+        return toReplacementReceipt(accepted, replayCards);
+      }
+      if (await hasActiveOrderRefundRepo(db, order.orderNo)) {
+        throw Errors.conflict('该订单存在进行中或已完成的退款记录，禁止发起售后换新采购');
+      }
+      const latestTicket = await findSupportTicketByIdRepo(db, ticket.id);
+      if (
+        !latestTicket ||
+        !(ACTIVE_TICKET_STATUSES_LIST as readonly string[]).includes(latestTicket.status)
+      ) {
+        throw Errors.conflict('该工单已结单或已关闭，已中止售后换新采购');
+      }
+      const latestReplaced = await sumActiveReplacementQuantityByOrderRepo(db, order.orderNo);
+      if (latestReplaced + quantity > order.quantity) {
+        throw Errors.conflict(
+          `该订单累计换新数量已达上限（最多 ${order.quantity} 件，已受理 ${latestReplaced} 件）`
+        );
+      }
+      throw Errors.conflict('换新采购锁定失败，请核对原工单');
+    }
+  }
+
+  if (upstreamErrors.length > 0) {
+    const details = localShortageDetail ? [...upstreamErrors, localShortageDetail] : upstreamErrors;
+    throw Errors.conflict(
+      canFallbackLocalCards
+        ? `上游与本地兜底卡密均已耗尽：${details.join('；')}`
+        : `上游换新采购失败：${details.join('；')}`
+    );
+  }
+  if (localShortageDetail) {
+    throw Errors.conflict(localShortageDetail);
+  }
+  throw Errors.conflict('原规格暂时没有可换新的货源');
 }

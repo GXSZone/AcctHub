@@ -9,9 +9,15 @@ import {
   md5Hex,
 } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
+import { Errors } from '../../infra/errors';
 import { assertSafeOutboundUrl, isRedirectStatus } from '../../infra/http';
 import { findLowestPlatformAgentTierRepo } from './upstream.repo';
-import type { DecryptedSourceSecrets, PricingRulesConfig, UpstreamSourceRow } from './upstream.types';
+import type {
+  DecryptedSourceSecrets,
+  PricingRulesConfig,
+  ResponseMappingConfig,
+  UpstreamSourceRow,
+} from './upstream.types';
 
 export function buildSortedSignString(
   params: Record<string, unknown>,
@@ -105,17 +111,99 @@ export function safeParseJson<T>(raw: string, fallback: T): T {
   }
 }
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function getByPath(obj: unknown, path?: string): unknown {
   if (!path || !obj || typeof obj !== 'object') return obj;
   let cur: unknown = obj;
   for (const seg of path.split('.').filter(Boolean)) {
-    if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(seg)) return undefined;
+    if (cur && typeof cur === 'object' && Object.hasOwn(cur as Record<string, unknown>, seg)) {
       cur = (cur as Record<string, unknown>)[seg];
     } else {
       return undefined;
     }
   }
   return cur;
+}
+
+const UPSTREAM_SUCCESS_CODES = new Set<string | number>([200, 0, '200', '0', 1, '1', 202, '202']);
+
+/** 校验上游响应业务码（respMap.success_path / 顶层 code），命中业务错误时返回错误文案 */
+export function evaluateUpstreamBusinessError(
+  rawObj: Record<string, unknown>,
+  respMap: ResponseMappingConfig
+): string | null {
+  if (respMap.success_path) {
+    const sv = String(getByPath(rawObj, respMap.success_path) ?? '').toLowerCase();
+    const okVals = (respMap.success_values || ['200', '0', '1', 'true', 'ok', 'success']).map((v) =>
+      String(v).toLowerCase()
+    );
+    if (!okVals.includes(sv)) {
+      return String(
+        (respMap.error_path ? getByPath(rawObj, respMap.error_path) : undefined) ??
+          getByPath(rawObj, 'msg') ??
+          getByPath(rawObj, 'message') ??
+          getByPath(rawObj, 'error') ??
+          `上游业务返回失败 (${String(sv)})`
+      );
+    }
+    return null;
+  }
+  if (rawObj.code !== undefined && !UPSTREAM_SUCCESS_CODES.has(rawObj.code as string | number)) {
+    return String(
+      (respMap.error_path ? getByPath(rawObj, respMap.error_path) : undefined) ??
+        rawObj.msg ??
+        rawObj.message ??
+        rawObj.error ??
+        `上游业务拒绝 code=${String(rawObj.code)}`
+    );
+  }
+  return null;
+}
+
+/** 按优先级提取首个非空字符串或数值字段，防止上游 JSON 中顶层空串 "" 遮蔽嵌套 data.* 真实字段 */
+export function firstNonEmptyString(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed) return trimmed;
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+  }
+  return '';
+}
+
+function parseStrictCurrencyCandidate(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Number(val.toFixed(2)) : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? Number(parsed.toFixed(2)) : null;
+  }
+  return null;
+}
+
+/** 按优先级提取首个合法非负金额（跳过 null / "" / boolean / 对象，阻断 Number(null)===0 误清零余额缓存） */
+export function firstNonNegativeCurrencyValue(...values: unknown[]): number | null {
+  for (const val of values) {
+    const parsed = parseStrictCurrencyCandidate(val);
+    if (parsed !== null && parsed >= 0) return parsed;
+  }
+  return null;
+}
+
+/** 按优先级提取首个合法正数金额（跳过顶层空串 "" 或 0，防止遮蔽嵌套 data.cost / data.amount 真实扣费） */
+export function firstPositiveCurrencyValue(...values: unknown[]): number | null {
+  for (const val of values) {
+    const parsed = parseStrictCurrencyCandidate(val);
+    if (parsed !== null && parsed > 0) return parsed;
+  }
+  return null;
 }
 
 export function calculateLocalSellPrice(
@@ -203,6 +291,43 @@ export function interpolateTemplate(tpl: unknown, vars: Record<string, string | 
   return tpl;
 }
 
+const DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+async function readBoundedUpstreamText(resp: Response, maxBytes: number): Promise<string> {
+  if (!resp.body) {
+    const text = await resp.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error(`上游响应体超过大小上限（${maxBytes} 字节）`);
+    }
+    return text;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`上游响应体超过大小上限（${maxBytes} 字节）`);
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export async function upstreamFetch(
   env: Env,
   source: UpstreamSourceRow,
@@ -212,6 +337,7 @@ export async function upstreamFetch(
     headers?: Record<string, string>;
     body?: string;
     timeoutMs?: number;
+    maxBytes?: number;
   } = {}
 ): Promise<{ status: number; ok: boolean; json: unknown; rawText: string }> {
   const sec = await decryptSourceSecrets(env, source);
@@ -221,6 +347,7 @@ export async function upstreamFetch(
     ...(opts.headers || {}),
   };
   const timeoutMs = opts.timeoutMs ?? 12_000;
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_UPSTREAM_RESPONSE_BYTES;
   // 发起出站请求前校验目标地址与中继地址，严防内网 SSRF 及非 HTTP(S) 中继地址静默回退直连
   assertSafeOutboundUrl(targetUrl, false);
   const relayUrl = source.proxy_relay_url?.trim() || '';
@@ -266,7 +393,7 @@ export async function upstreamFetch(
     };
   }
 
-  const rawText = await resp.text();
+  const rawText = await readBoundedUpstreamText(resp, maxBytes);
   let json: unknown = {};
   try {
     json = rawText ? JSON.parse(rawText) : {};
@@ -302,7 +429,10 @@ export async function applyAuthToRequest(
     if (source.app_id) nextParams.app_id = source.app_id;
     nextParams.timestamp = ts;
     nextParams.nonce = nonce;
-    const signSecret = sec.apiSecret || sec.apiKey;
+    const signSecret = (sec.apiSecret || sec.apiKey || '').trim();
+    if (!signSecret) {
+      throw Errors.validation('上游签名认证模式缺少 API Secret / API Key，已拒绝发起无密钥签名的出站请求');
+    }
     const signature = await signUpstreamParams(mode, nextParams, signSecret);
     nextParams.sign = signature;
     nextParams.signature = signature;

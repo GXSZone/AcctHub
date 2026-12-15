@@ -1,6 +1,18 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
-import { type OutboundWebhookRow, orders, outboundWebhooks } from '../../db/schema/index';
+import { and, desc, eq, inArray, lte, ne, not, notExists, sql } from 'drizzle-orm';
+import {
+  type OutboundWebhookRow,
+  orderRefunds,
+  orders,
+  outboundWebhooks,
+  products,
+  walletEvents,
+} from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import { prepareAffiliateRewardAfterOrderFinalization } from '../account/affiliate-posting.repo';
+import { walletEventKey } from '../account/wallet-event.repo';
+import { clearBalanceOrderStock } from '../orders/orders.balance-recovery.repo';
+import { countUpstreamSaleAfterDelivery } from '../orders/orders.repo';
+import { orderAbortRequested } from '../orders/orders.wallet.repo';
 
 export async function listOutboundWebhooksRepo(
   db: AppDatabase,
@@ -88,25 +100,103 @@ export async function recordWebhookDeliveryResultRepo(
 }
 
 export async function findOrderForWebhookFulfillRepo(db: AppDatabase, orderNo: string) {
-  const rows = await db.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1);
+  const rows = await db
+    .select({
+      order: orders,
+      prodSpecsJson: products.specsJson,
+    })
+    .from(orders)
+    .leftJoin(products, eq(products.id, orders.productId))
+    .where(eq(orders.orderNo, orderNo))
+    .limit(1);
   return rows[0] ?? null;
 }
 
-/** CAS 原子将允许范围内的订单推进至已交付，拦截已退款/未付款/风控待审/已交付订单 */
+/** 检查订单是否已登记在途或已完成的退款记录，防止外部回调在退款提交期间抢跑发货造成钱货两失 */
+export async function hasActiveOrderRefundRepo(db: AppDatabase, orderNo: string): Promise<boolean> {
+  const rows = await db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orderNo), ne(orderRefunds.status, 'failed')))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** CAS 原子将主站允许状态且无在途退款/撤销锁的订单推进至已交付，同步上游状态与首次出卡销量 */
 export async function applyWebhookOrderFulfillCasRepo(
   db: AppDatabase,
   orderNo: string,
   allowedStatuses: string[],
-  sealedPayload: string
+  sealedPayload: string,
+  opts?: { countUpstreamSale?: boolean }
 ): Promise<boolean> {
-  const updated = await db
+  const activeRefundSubquery = db
+    .select({ orderNo: orderRefunds.orderNo })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.orderNo, orders.orderNo), ne(orderRefunds.status, 'failed')));
+
+  const finalizeStmt = db
     .update(orders)
     .set({
       status: 'delivered',
       deliveredPayload: sealedPayload,
       deliveredAt: new Date().toISOString(),
+      upstreamStatus: sql`CASE WHEN ${orders.fulfillmentSource} = 'upstream' THEN 'delivered' ELSE ${orders.upstreamStatus} END`,
+      upstreamError: sql`CASE WHEN ${orders.fulfillmentSource} = 'upstream' THEN '' ELSE ${orders.upstreamError} END`,
     })
-    .where(and(eq(orders.orderNo, orderNo), inArray(orders.status, allowedStatuses)))
+    .where(
+      and(
+        eq(orders.orderNo, orderNo),
+        eq(orders.productOwnerAgentId, 0),
+        not(orderAbortRequested(db, orderNo)),
+        inArray(orders.status, allowedStatuses),
+        notExists(activeRefundSubquery)
+      )
+    )
     .returning({ id: orders.id });
+  const rewards = await prepareAffiliateRewardAfterOrderFinalization(db, orderNo, 'delivered');
+  const sales = opts?.countUpstreamSale ? [countUpstreamSaleAfterDelivery(db, orderNo)] : [];
+  const [updated] = await db.batch([finalizeStmt, ...sales, clearBalanceOrderStock(db, orderNo), ...rewards]);
   return updated.length === 1;
+}
+
+export async function updateWebhookOrderCommissionRepo(
+  db: AppDatabase,
+  orderNo: string,
+  commissionAmount: number
+): Promise<void> {
+  await db
+    .update(orders)
+    .set({ commissionAmount })
+    .where(and(eq(orders.orderNo, orderNo), eq(orders.status, 'delivered')));
+}
+
+/** 在 D1 中跨 Isolate 原子抢占入站 Webhook 重放槽位，已过期槽位允许自动回收 */
+export async function claimInboundWebhookReplayRepo(
+  db: AppDatabase,
+  replayKey: string,
+  nowSec: number,
+  expiresAtSec: number
+): Promise<boolean> {
+  const eventKey = walletEventKey('webhook-inbound-replay', replayKey);
+  const cleanupStmt = db
+    .delete(walletEvents)
+    .where(and(eq(walletEvents.eventKey, eventKey), lte(walletEvents.amount, nowSec)));
+  const insertStmt = db
+    .insert(walletEvents)
+    .values({
+      eventKey,
+      attemptId: crypto.randomUUID(),
+      amount: expiresAtSec,
+    })
+    .onConflictDoNothing({ target: walletEvents.eventKey })
+    .returning({ eventKey: walletEvents.eventKey });
+  const [, inserted] = await db.batch([cleanupStmt, insertStmt]);
+  return inserted.length === 1;
+}
+
+/** 非终态校验失败时释放 D1 重放槽位，允许上游修复后重传 */
+export async function releaseInboundWebhookReplayRepo(db: AppDatabase, replayKey: string): Promise<void> {
+  const eventKey = walletEventKey('webhook-inbound-replay', replayKey);
+  await db.delete(walletEvents).where(eq(walletEvents.eventKey, eventKey));
 }

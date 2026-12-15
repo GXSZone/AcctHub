@@ -26,6 +26,7 @@ export interface SpecAvailabilityResult {
   hasHealthyUpstream: boolean;
   forceUpstreamOnly: boolean;
   available: boolean;
+  bundleUnitCost?: number;
   errorMessage?: string;
 }
 
@@ -274,7 +275,8 @@ export async function executeUnifiedFulfillment(
       productId,
       spec.id,
       candidateLimit,
-      cardOwnerAgentId
+      cardOwnerAgentId,
+      orderNo
     );
 
     const loopCandidates: Array<{ id: number; cardContent: string }> = [];
@@ -292,14 +294,28 @@ export async function executeUnifiedFulfillment(
       }
     }
 
-    // 若存在循环卡密，可重复发放且保持 available 不标记 sold
+    // 若存在循环卡密，依托单调销量游标执行确定性并发轮询分配（防高并发全砸向索引 0），并保持 available 不标记 sold
+    let stockPosted = false;
     if (deliveredLines.length < quantity && loopCandidates.length > 0) {
-      let idx = 0;
-      while (deliveredLines.length < quantity) {
-        const loopCard = loopCandidates[idx % loopCandidates.length];
+      let loopCursorEnd = quantity;
+      if (paymentStock?.alreadyClaimed) {
+        loopCursorEnd = Math.max(quantity, Number(paymentStock.endSeat ?? quantity));
+        stockPosted = true;
+      } else if (postStock) {
+        const posted = await postStock('cards');
+        if (posted === null) throw new Error('本地卡密库存入账未完成');
+        loopCursorEnd = Math.max(quantity, Number(posted));
+        stockPosted = true;
+      } else {
+        loopCursorEnd = await incrementProductSalesCount(db, productId, quantity, guard);
+        stockPosted = true;
+      }
+      const needLoop = quantity - deliveredLines.length;
+      const startOffset = Math.max(0, loopCursorEnd - needLoop);
+      for (let i = 0; i < needLoop; i++) {
+        const loopCard = loopCandidates[(startOffset + i) % loopCandidates.length];
         const credential = await readStoredCredential(env, loopCard.cardContent, INVENTORY_CREDENTIAL_SCOPE);
         deliveredLines.push(credential);
-        idx += 1;
       }
     }
 
@@ -312,12 +328,14 @@ export async function executeUnifiedFulfillment(
       } else {
         return makeFailure(`该规格库存刚刚被抢空，仅剩 ${claimedIds.length} 件，已自动取消扣款。`);
       }
-    } else if (postStock) {
-      if (!paymentStock?.alreadyClaimed && (await postStock('cards')) === null) {
-        throw new Error('本地卡密库存入账未完成');
+    } else if (!stockPosted) {
+      if (postStock) {
+        if (!paymentStock?.alreadyClaimed && (await postStock('cards')) === null) {
+          throw new Error('本地卡密库存入账未完成');
+        }
+      } else {
+        await incrementProductSalesCount(db, productId, quantity, guard);
       }
-    } else {
-      await incrementProductSalesCount(db, productId, quantity, guard);
     }
   } else if (!shouldUseUpstream && stockMode === 'seats') {
     const endSeat = paymentStock?.alreadyClaimed

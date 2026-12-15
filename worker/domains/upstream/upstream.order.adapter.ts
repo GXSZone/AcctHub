@@ -6,6 +6,9 @@ import { updateSourceCachedBalanceRepo } from './upstream.repo';
 import { runSandboxPlaceOrder } from './upstream.sandbox';
 import {
   applyAuthToRequest,
+  firstNonEmptyString,
+  firstNonNegativeCurrencyValue,
+  firstPositiveCurrencyValue,
   getByPath,
   interpolateTemplate,
   resolveSiblingUrl,
@@ -13,12 +16,13 @@ import {
   upstreamFetch,
   upstreamTransport,
 } from './upstream.signer';
-import type {
-  OrderTemplateConfig,
-  ResponseMappingConfig,
-  UpstreamPlaceOrderRequest,
-  UpstreamPlaceOrderResult,
-  UpstreamSourceRow,
+import {
+  type OrderTemplateConfig,
+  type ResponseMappingConfig,
+  UPSTREAM_TERMINAL_FAILURE_STATUSES,
+  type UpstreamPlaceOrderRequest,
+  type UpstreamPlaceOrderResult,
+  type UpstreamSourceRow,
 } from './upstream.types';
 
 export function isSupplierProcurementEnabled(
@@ -129,27 +133,37 @@ export async function placeUpstreamOrder(
   if (source.adapter_type === 'accthub_v1') {
     payloadParams.idempotency_key = req.outTradeNo;
   }
-  const authReq = await applyAuthToRequest(
-    env,
-    source,
-    orderUrl,
-    payloadParams,
-    orderTpl.extra_headers || {}
-  );
-  const request = upstreamTransport(source, authReq, method, orderTpl.content_type === 'form');
-
   try {
-    const res = await upstreamFetch(env, source, request.url, { ...request, timeoutMs: 12_000 });
+    const authReq = await applyAuthToRequest(
+      env,
+      source,
+      orderUrl,
+      payloadParams,
+      orderTpl.extra_headers || {}
+    );
+    const request = upstreamTransport(source, authReq, method, orderTpl.content_type === 'form');
+    const res = await upstreamFetch(env, source, request.url, {
+      ...request,
+      timeoutMs: 12_000,
+      maxBytes: 256 * 1024,
+    });
     const rawObj = (res.json && typeof res.json === 'object' ? res.json : { raw: res.rawText }) as Record<
       string,
       unknown
     >;
 
     if (!res.ok) {
-      // 传输状态本身不能证明供应商未受理采购。
+      // 传输状态本身不能证明供应商未受理采购，按多路径优先级安全提取上游单号以支持后续对账与回执匹配。
+      const errUpOrderNo = firstNonEmptyString(
+        respMap.order_no_path ? getByPath(rawObj, respMap.order_no_path) : undefined,
+        getByPath(rawObj, 'order_no'),
+        getByPath(rawObj, 'data.trade_no'),
+        getByPath(rawObj, 'data.order_no'),
+        getByPath(rawObj, 'trade_no')
+      );
       return {
         status: 'timeout_unknown',
-        upstreamOrderNo: String(getByPath(rawObj, respMap.order_no_path || 'data.trade_no') || ''),
+        upstreamOrderNo: errUpOrderNo,
         cards: [],
         actualCost: Number(((req.unitCostHint || 0) * req.quantity).toFixed(2)),
         errorMessage: `上游下单 HTTP ${res.status}，是否受理待确认`,
@@ -157,38 +171,38 @@ export async function placeUpstreamOrder(
       };
     }
 
-    const upOrderNo = String(
-      (respMap.order_no_path ? getByPath(rawObj, respMap.order_no_path) : undefined) ??
-        getByPath(rawObj, 'order_no') ??
-        getByPath(rawObj, 'data.trade_no') ??
-        getByPath(rawObj, 'data.order_no') ??
-        getByPath(rawObj, 'trade_no') ??
-        ''
+    const upOrderNo = firstNonEmptyString(
+      respMap.order_no_path ? getByPath(rawObj, respMap.order_no_path) : undefined,
+      getByPath(rawObj, 'order_no'),
+      getByPath(rawObj, 'data.trade_no'),
+      getByPath(rawObj, 'data.order_no'),
+      getByPath(rawObj, 'trade_no')
     );
-    const cardsRaw =
-      (respMap.cards_path ? getByPath(rawObj, respMap.cards_path) : undefined) ??
-      getByPath(rawObj, 'cards') ??
-      getByPath(rawObj, 'data.cards') ??
-      getByPath(rawObj, 'data.secret') ??
-      getByPath(rawObj, 'data.card_info') ??
-      getByPath(rawObj, 'card');
-    const cards = extractCardsArray(cardsRaw);
-
-    const costRaw =
-      (respMap.cost_path ? getByPath(rawObj, respMap.cost_path) : undefined) ??
-      getByPath(rawObj, 'total_deducted') ??
-      getByPath(rawObj, 'data.amount') ??
-      getByPath(rawObj, 'data.cost') ??
-      getByPath(rawObj, 'amount');
-    const actualCost =
-      Number.isFinite(Number(costRaw)) && Number(costRaw) > 0
-        ? Number(Number(costRaw).toFixed(2))
-        : Number(((req.unitCostHint || 0) * req.quantity).toFixed(2));
-
-    const remBal = getByPath(rawObj, 'remaining_balance') ?? getByPath(rawObj, 'data.balance');
-    if (remBal !== undefined && Number.isFinite(Number(remBal))) {
-      await updateSourceCachedBalanceRepo(createDb(env.DB), source.id, Number(Number(remBal).toFixed(2)));
+    const cardsCandidates = [
+      respMap.cards_path ? getByPath(rawObj, respMap.cards_path) : undefined,
+      getByPath(rawObj, 'cards'),
+      getByPath(rawObj, 'data.cards'),
+      getByPath(rawObj, 'data.secret'),
+      getByPath(rawObj, 'data.card_info'),
+      getByPath(rawObj, 'card'),
+    ];
+    let cards: string[] = [];
+    for (const cand of cardsCandidates) {
+      const extracted = extractCardsArray(cand);
+      if (extracted.length > 0) {
+        cards = extracted;
+        break;
+      }
     }
+
+    const actualCost =
+      firstPositiveCurrencyValue(
+        respMap.cost_path ? getByPath(rawObj, respMap.cost_path) : undefined,
+        getByPath(rawObj, 'total_deducted'),
+        getByPath(rawObj, 'data.amount'),
+        getByPath(rawObj, 'data.cost'),
+        getByPath(rawObj, 'amount')
+      ) ?? Number(((req.unitCostHint || 0) * req.quantity).toFixed(2));
 
     const statusVal = String(
       (respMap.status_path ? getByPath(rawObj, respMap.status_path) : undefined) ??
@@ -272,13 +286,55 @@ export async function placeUpstreamOrder(
       };
     }
 
-    if (hasCompleteUpstreamUnits(cards, req.quantity) && !pendingSet.has(statusVal) && res.status !== 202) {
+    const remBal = firstNonNegativeCurrencyValue(
+      respMap.balance_path ? getByPath(rawObj, respMap.balance_path) : undefined,
+      getByPath(rawObj, 'remaining_balance'),
+      getByPath(rawObj, 'data.balance')
+    );
+    if (remBal !== null) {
+      await updateSourceCachedBalanceRepo(createDb(env.DB), source.id, remBal);
+    }
+
+    const terminalFailed = UPSTREAM_TERMINAL_FAILURE_STATUSES.has(statusVal);
+    if (
+      hasCompleteUpstreamUnits(cards, req.quantity) &&
+      !terminalFailed &&
+      !pendingSet.has(statusVal) &&
+      res.status !== 202
+    ) {
       return {
         status: 'succeeded',
         upstreamOrderNo: upOrderNo,
         cards,
         actualCost,
         errorMessage: '',
+        rawResponse: rawObj,
+      };
+    }
+    if (terminalFailed) {
+      const errMsg = String(
+        (respMap.error_path ? getByPath(rawObj, respMap.error_path) : undefined) ??
+          getByPath(rawObj, 'msg') ??
+          getByPath(rawObj, 'message') ??
+          getByPath(rawObj, 'error') ??
+          `上游订单终态失败：${statusVal}`
+      );
+      if (cards.length > 0) {
+        return {
+          status: 'pending',
+          upstreamOrderNo: upOrderNo,
+          cards: [],
+          actualCost: 0,
+          errorMessage: `上游返回终态失败（${statusVal}）但附带凭证，已拦截交付待人工核对`,
+          rawResponse: rawObj,
+        };
+      }
+      return {
+        status: 'failed',
+        upstreamOrderNo: upOrderNo,
+        cards: [],
+        actualCost: 0,
+        errorMessage: errMsg,
         rawResponse: rawObj,
       };
     }

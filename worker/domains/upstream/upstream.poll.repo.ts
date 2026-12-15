@@ -17,24 +17,39 @@ export async function listPendingUpstreamOrderIdsRepo(db: AppDatabase, limit = 2
     sql`${upstreamOrders.localOrderNo}`,
     sql`${upstreamOrders.id}`
   );
-  const rows = await db
-    .select({ id: upstreamOrders.id })
-    .from(upstreamOrders)
-    .leftJoin(orders, eq(orders.orderNo, upstreamOrders.localOrderNo))
-    .where(
-      or(
+  const [inFlightRows, unsyncedSettledRows] = await Promise.all([
+    db
+      .select({ id: upstreamOrders.id, updatedAt: upstreamOrders.updatedAt })
+      .from(upstreamOrders)
+      .where(
+        and(inArray(upstreamOrders.status, ['pending', 'timeout_unknown']), lt(upstreamOrders.retryCount, 30))
+      )
+      .orderBy(asc(upstreamOrders.updatedAt), asc(upstreamOrders.id))
+      .limit(limit),
+    db
+      .select({ id: upstreamOrders.id, updatedAt: upstreamOrders.updatedAt })
+      .from(upstreamOrders)
+      .where(
         and(
-          inArray(upstreamOrders.status, ['pending', 'timeout_unknown']),
-          lt(upstreamOrders.retryCount, 30)
-        ),
-        and(
+          inArray(
+            upstreamOrders.localOrderNo,
+            db.select({ orderNo: orders.orderNo }).from(orders).where(eq(orders.status, 'upstream_pending'))
+          ),
           inArray(upstreamOrders.purpose, ['order_fulfill', 'manual_retry']),
-          eq(orders.status, 'upstream_pending'),
           or(eq(upstreamOrders.status, 'succeeded'), and(eq(upstreamOrders.status, 'failed'), noOtherAttempt))
         )
       )
-    )
-    .orderBy(asc(upstreamOrders.updatedAt), asc(upstreamOrders.id))
-    .limit(limit);
-  return rows.map((row) => row.id);
+      .limit(limit),
+  ]);
+
+  const merged = new Map<number, string>();
+  for (const row of [...inFlightRows, ...unsyncedSettledRows]) {
+    if (!merged.has(row.id)) {
+      merged.set(row.id, row.updatedAt);
+    }
+  }
+  return Array.from(merged.entries())
+    .sort((a, b) => (a[1] === b[1] ? a[0] - b[0] : a[1].localeCompare(b[1])))
+    .slice(0, limit)
+    .map(([id]) => id);
 }

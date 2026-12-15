@@ -7,6 +7,10 @@ import { assertUpstreamSandboxEnabled, buildMockUpstreamRawPayload } from './ups
 import {
   applyAuthToRequest,
   decryptSourceSecrets,
+  evaluateUpstreamBusinessError,
+  firstNonEmptyString,
+  firstNonNegativeCurrencyValue,
+  firstPositiveCurrencyValue,
   getByPath,
   resolveSiblingUrl,
   safeParseJson,
@@ -14,12 +18,13 @@ import {
   upstreamFetch,
   upstreamTransport,
 } from './upstream.signer';
-import type {
-  FieldMappingConfig,
-  NormalizedUpstreamItem,
-  NormalizedUpstreamSpec,
-  ResponseMappingConfig,
-  UpstreamSourceRow,
+import {
+  type FieldMappingConfig,
+  type NormalizedUpstreamItem,
+  type NormalizedUpstreamSpec,
+  type ResponseMappingConfig,
+  UPSTREAM_TERMINAL_FAILURE_STATUSES,
+  type UpstreamSourceRow,
 } from './upstream.types';
 
 /** 提取多种上游返回格式中的卡密数组 */
@@ -90,6 +95,13 @@ export async function fetchFromUpstreamAdapter(
     const request = upstreamTransport(source, authReq, method);
     const res = await upstreamFetch(env, source, request.url, request);
     if (!res.ok) throw new Error(`上游目录接口返回异常 HTTP ${res.status}`);
+    if (res.json && typeof res.json === 'object' && !Array.isArray(res.json)) {
+      const respMap = safeParseJson<ResponseMappingConfig>(source.response_mapping_json || '{}', {});
+      const bizErr = evaluateUpstreamBusinessError(res.json as Record<string, unknown>, respMap);
+      if (bizErr) {
+        throw new Error(`上游目录接口返回业务错误：${bizErr}`);
+      }
+    }
     rawJson = res.json;
   }
 
@@ -239,14 +251,24 @@ export async function fetchUpstreamBalance(
           error: `HTTP ${res.status}`,
         };
       }
-      const candidate =
-        (respMap.balance_path ? getByPath(res.json, respMap.balance_path) : undefined) ??
-        getByPath(res.json, 'balance') ??
-        getByPath(res.json, 'data.balance') ??
-        getByPath(res.json, 'data.money') ??
-        getByPath(res.json, 'money');
-      const num = Number(candidate);
-      if (Number.isFinite(num)) balance = Number(num.toFixed(2));
+      if (res.json && typeof res.json === 'object' && !Array.isArray(res.json)) {
+        const bizErr = evaluateUpstreamBusinessError(res.json as Record<string, unknown>, respMap);
+        if (bizErr) {
+          return {
+            balance: source.cached_balance,
+            low_balance: false,
+            currency: 'CNY',
+            error: bizErr,
+          };
+        }
+      }
+      balance = firstNonNegativeCurrencyValue(
+        respMap.balance_path ? getByPath(res.json, respMap.balance_path) : undefined,
+        getByPath(res.json, 'balance'),
+        getByPath(res.json, 'data.balance'),
+        getByPath(res.json, 'data.money'),
+        getByPath(res.json, 'money')
+      );
     } catch (err) {
       return {
         balance: source.cached_balance,
@@ -305,11 +327,64 @@ export async function verifyAndParseUpstreamWebhook(
     };
   }
 
-  // 防重放时间戳窗口校验（若回调携带 timestamp / ts / X-Webhook-Timestamp，允许 ±5 分钟漂移）
-  const rawTs = body.timestamp ?? body.ts ?? headers.get('x-webhook-timestamp');
-  if (rawTs !== undefined && rawTs !== null && String(rawTs).trim() !== '') {
-    const numTs = Number(rawTs);
-    const tsMs = Number.isFinite(numTs) ? (numTs < 1e12 ? numTs * 1000 : numTs) : Date.parse(String(rawTs));
+  const parseWebhookTimestampMs = (val: unknown): number => {
+    if (val === null || val === undefined || typeof val === 'boolean' || Array.isArray(val)) {
+      return Number.NaN;
+    }
+    const text = String(val).trim();
+    if (!text) return Number.NaN;
+    const numTs = Number(text);
+    if (Number.isFinite(numTs)) {
+      return numTs > 0 ? (numTs < 1e12 ? numTs * 1000 : numTs) : Number.NaN;
+    }
+    return Date.parse(text);
+  };
+
+  // 防重放时间戳窗口校验：分别提取 timestamp 与 ts 非空值，严防注入空串 "timestamp": "" 遮蔽过期 ts 绕过验签与防重放窗口
+  const cleanBodyTimestamp =
+    body.timestamp !== undefined && body.timestamp !== null ? String(body.timestamp).trim() : '';
+  const cleanBodyTs = body.ts !== undefined && body.ts !== null ? String(body.ts).trim() : '';
+  if (cleanBodyTimestamp && cleanBodyTs) {
+    const ts1 = parseWebhookTimestampMs(cleanBodyTimestamp);
+    const ts2 = parseWebhookTimestampMs(cleanBodyTs);
+    if (!Number.isFinite(ts1) || !Number.isFinite(ts2) || Math.abs(ts1 - ts2) > 1000) {
+      return {
+        verified: false,
+        error: '回调正文 timestamp 与 ts 时间戳不一致（疑似防重放绕过拦截）',
+        outTradeNo: '',
+        upstreamOrderNo: '',
+        status: 'pending',
+        cards: [],
+        actualCost: 0,
+      };
+    }
+  }
+  const bodyTsRaw = cleanBodyTimestamp || cleanBodyTs;
+  const headerTsRaw = headers.get('x-webhook-timestamp');
+  const hasBodyTs = bodyTsRaw !== '';
+  const hasHeaderTs = headerTsRaw !== null && headerTsRaw.trim() !== '';
+  if (hasBodyTs && hasHeaderTs) {
+    const bodyTsMs = parseWebhookTimestampMs(bodyTsRaw);
+    const headerTsMs = parseWebhookTimestampMs(headerTsRaw);
+    if (
+      !Number.isFinite(bodyTsMs) ||
+      !Number.isFinite(headerTsMs) ||
+      Math.abs(bodyTsMs - headerTsMs) > 1000
+    ) {
+      return {
+        verified: false,
+        error: '回调请求头时间戳与正文时间戳不一致（疑似防重放绕过拦截）',
+        outTradeNo: '',
+        upstreamOrderNo: '',
+        status: 'pending',
+        cards: [],
+        actualCost: 0,
+      };
+    }
+  }
+  const rawTs = hasBodyTs ? bodyTsRaw : hasHeaderTs ? headerTsRaw : undefined;
+  if (rawTs !== undefined) {
+    const tsMs = parseWebhookTimestampMs(rawTs);
     if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 5 * 60_000) {
       return {
         verified: false,
@@ -323,13 +398,22 @@ export async function verifyAndParseUpstreamWebhook(
     }
   }
 
-  const providedSign = String(
-    body.sign ?? body.signature ?? headers.get('x-webhook-signature') ?? headers.get('x-signature') ?? ''
-  )
-    .trim()
-    .toLowerCase();
+  const normalizeSignature = (raw: unknown): string => {
+    if (raw === null || raw === undefined || typeof raw === 'object' || typeof raw === 'boolean') return '';
+    const s = String(raw).trim().toLowerCase();
+    if (!s) return '';
+    return s.startsWith('sha256=') ? s.slice(7).trim() : s;
+  };
+  const signatureCandidates = [
+    body.sign,
+    body.signature,
+    headers.get('x-webhook-signature'),
+    headers.get('x-signature'),
+  ]
+    .map(normalizeSignature)
+    .filter(Boolean);
 
-  if (!providedSign) {
+  if (signatureCandidates.length === 0) {
     return {
       verified: false,
       error: '缺少回调签名 (sign / X-Webhook-Signature)',
@@ -340,12 +424,27 @@ export async function verifyAndParseUpstreamWebhook(
       actualCost: 0,
     };
   }
+  if (new Set(signatureCandidates).size > 1) {
+    return {
+      verified: false,
+      error: '回调携带多个不一致的签名字段，已拦截',
+      outTradeNo: '',
+      upstreamOrderNo: '',
+      status: 'pending',
+      cards: [],
+      actualCost: 0,
+    };
+  }
+  const providedSign = signatureCandidates[0];
+
+  // 若时间戳仅通过 X-Webhook-Timestamp 请求头传递，必须将其纳入签名参数域以防攻击者向无时间戳签名报文伪造新鲜头部
+  const signPayload = !hasBodyTs && hasHeaderTs ? { ...body, timestamp: headerTsRaw.trim() } : body;
 
   // S9 防算法降级：仅明确配置为 acgfaka_sign 的货源允许 MD5 验签，其余模式强制校验 HMAC-SHA256
   const expectedSig =
     source.auth_mode === 'acgfaka_sign'
-      ? (await signUpstreamParams('acgfaka_sign', body, whSecret)).toLowerCase()
-      : (await signUpstreamParams('hmac_sha256', body, whSecret)).toLowerCase();
+      ? (await signUpstreamParams('acgfaka_sign', signPayload, whSecret)).toLowerCase()
+      : (await signUpstreamParams('hmac_sha256', signPayload, whSecret)).toLowerCase();
   if (!timingSafeEqual(providedSign, expectedSig)) {
     return {
       verified: false,
@@ -358,33 +457,73 @@ export async function verifyAndParseUpstreamWebhook(
     };
   }
 
-  const outTradeNo = String(
-    body.out_trade_no ?? getByPath(body, 'data.out_trade_no') ?? body.customer_ref ?? ''
-  ).trim();
-  const upstreamOrderNo = String(
-    (respMap.order_no_path ? getByPath(body, respMap.order_no_path) : undefined) ??
-      body.trade_no ??
-      getByPath(body, 'data.trade_no') ??
-      body.order_no ??
-      ''
-  ).trim();
-  const cardsRaw =
-    (respMap.cards_path ? getByPath(body, respMap.cards_path) : undefined) ??
-    body.cards ??
-    getByPath(body, 'data.cards') ??
-    body.secret ??
-    getByPath(body, 'data.secret') ??
-    body.card;
-  const cards = extractCardsArray(cardsRaw);
-  const rawSt = String(body.status ?? getByPath(body, 'data.status') ?? '').toLowerCase();
-  const costVal = Number(body.cost ?? body.amount ?? getByPath(body, 'data.cost') ?? 0);
+  const outTradeNo = firstNonEmptyString(
+    body.out_trade_no,
+    getByPath(body, 'data.out_trade_no'),
+    body.idempotency_key,
+    getByPath(body, 'data.idempotency_key'),
+    body.customer_ref,
+    getByPath(body, 'data.customer_ref')
+  );
+  const upstreamOrderNo = firstNonEmptyString(
+    respMap.order_no_path ? getByPath(body, respMap.order_no_path) : undefined,
+    body.trade_no,
+    getByPath(body, 'data.trade_no'),
+    body.order_no,
+    getByPath(body, 'data.order_no')
+  );
+  const cardsCandidates = [
+    respMap.cards_path ? getByPath(body, respMap.cards_path) : undefined,
+    body.cards,
+    getByPath(body, 'data.cards'),
+    body.secret,
+    getByPath(body, 'data.secret'),
+    body.card,
+  ];
+  let cards: string[] = [];
+  for (const cand of cardsCandidates) {
+    const extracted = extractCardsArray(cand);
+    if (extracted.length > 0) {
+      cards = extracted;
+      break;
+    }
+  }
+  const rawSt = firstNonEmptyString(
+    respMap.status_path ? getByPath(body, respMap.status_path) : undefined,
+    body.status,
+    getByPath(body, 'data.status')
+  ).toLowerCase();
+  const costVal =
+    firstPositiveCurrencyValue(
+      respMap.cost_path ? getByPath(body, respMap.cost_path) : undefined,
+      body.cost,
+      body.amount,
+      getByPath(body, 'data.cost'),
+      getByPath(body, 'data.amount')
+    ) ?? 0;
 
   let status: 'succeeded' | 'failed' | 'pending' = 'pending';
-  const terminalWithoutDelivery = ['refunded', 'cancelled', 'canceled', 'rejected', 'not_accepted'].includes(
-    rawSt
-  );
-  if (terminalWithoutDelivery) {
-    if (cards.length === 0) status = 'failed';
+  let parsedError: string | undefined;
+  let safeCards = cards;
+  const terminalWithoutDelivery = UPSTREAM_TERMINAL_FAILURE_STATUSES.has(rawSt);
+  const businessError = evaluateUpstreamBusinessError(body, respMap);
+  if (businessError) {
+    if (cards.length > 0) {
+      safeCards = [];
+      parsedError = `上游回调返回业务错误（${businessError}）但附带凭证，已拦截交付待人工核对`;
+    } else if (terminalWithoutDelivery) {
+      status = 'failed';
+      parsedError = businessError;
+    } else {
+      parsedError = businessError;
+    }
+  } else if (terminalWithoutDelivery) {
+    if (cards.length === 0) {
+      status = 'failed';
+    } else {
+      safeCards = [];
+      parsedError = `上游回调返回终态失败（${rawSt}）但附带凭证，已拦截交付待人工核对`;
+    }
   } else if (
     ![
       'pending',
@@ -404,10 +543,11 @@ export async function verifyAndParseUpstreamWebhook(
 
   return {
     verified: true,
+    ...(parsedError ? { error: parsedError } : {}),
     outTradeNo,
     upstreamOrderNo,
     status,
-    cards,
-    actualCost: Number.isFinite(costVal) && costVal > 0 ? Number(costVal.toFixed(2)) : 0,
+    cards: safeCards,
+    actualCost: costVal,
   };
 }

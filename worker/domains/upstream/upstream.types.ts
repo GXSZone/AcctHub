@@ -24,6 +24,22 @@ export interface PricingRulesConfig {
   price_spike_guard_pct?: number;
 }
 
+/** 上游回执/查单中表示订单已作废或失败的终态集合（即使附带历史卡密也绝不可判定为 delivered） */
+export const UPSTREAM_TERMINAL_FAILURE_STATUSES: ReadonlySet<string> = new Set([
+  'refunded',
+  'cancelled',
+  'canceled',
+  'rejected',
+  'not_accepted',
+  'failed',
+  'error',
+  'expired',
+  'closed',
+  'voided',
+  'revoked',
+  'aborted',
+]);
+
 export interface OrderTemplateConfig {
   method?: 'POST' | 'GET';
   content_type?: 'json' | 'form';

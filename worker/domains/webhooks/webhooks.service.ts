@@ -1,18 +1,23 @@
 import type { BusinessWebhookEvent, OutboundWebhookDto } from '@shared/contracts/extensions.contract';
 import type { OutboundWebhookRow } from '../../db/schema/index';
 import type { Env } from '../../env';
-import { sealDeliveryPayload } from '../../infra/credential-storage';
-import { decryptSecret, encryptSecret, maskSecret, timingSafeEqual } from '../../infra/crypto';
+import { type AuditActorContext, recordAdminAudit } from '../../infra/audit';
+import {
+  containsBuiltInSampleCredential,
+  outboundWebhookSecretScope,
+  readScopedVaultCredential,
+  sealDeliveryPayload,
+  sealScopedVaultCredential,
+} from '../../infra/credential-storage';
+import { maskSecret } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { Errors } from '../../infra/errors';
 import { assertSafeOutboundUrl, isRedirectStatus, safeJsonParse } from '../../infra/http';
-import { dispatchOrderDeliveryEmail } from '../../infra/mail';
-import { resolveSiteBrandName } from '../payment/payment.order.repo';
+import { computeWebhookHmacHex } from './webhooks.callback.service';
 import {
   applyWebhookOrderFulfillCasRepo,
   createOutboundWebhookRepo,
   deleteOutboundWebhookRepo,
-  findOrderForWebhookFulfillRepo,
   findOutboundWebhookByIdRepo,
   listEnabledOutboundWebhooksRepo,
   listOutboundWebhooksRepo,
@@ -20,35 +25,68 @@ import {
   updateOutboundWebhookRepo,
 } from './webhooks.repo';
 
-// 出站同步覆写仅允许从已支付或刚交付瞬间回填交付凭证，严防并发退款后被覆盖回 delivered
+export {
+  computeWebhookHmacHex,
+  handleExternalFulfillCallback,
+  resetInboundWebhookReplayCacheForTest,
+} from './webhooks.callback.service';
+
+// 出站同步覆写仅允许履约事件从已支付或刚交付瞬间回填交付凭证，严防非履约事件或并发退款后越权覆写
 const WEBHOOK_OUTBOUND_OVERRIDE_STATUSES = ['paid', 'delivered'];
-// 入站异步回调仅允许对尚未交付的订单执行回填交付
-const WEBHOOK_INBOUND_CALLBACK_STATUSES = ['paid', 'upstream_pending', 'fulfillment_failed'];
+const WEBHOOK_SYNC_OVERRIDE_EVENTS = new Set<BusinessWebhookEvent>(['order.delivered']);
+const MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024;
+const MAX_WEBHOOK_FULFILL_PAYLOAD_LEN = 20_000;
+
+/** 流式有界读取出站 Webhook 响应体，防止异常或恶意端点返回超大响应撑爆 Isolate 内存 */
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) {
+    const fallback = await res.text().catch(() => '');
+    return fallback.slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    // 忽略连接提前关闭导致的读取异常，返回已收集片段
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
 
 function assertSafeWebhookUrl(rawUrl: string): string {
   return assertSafeOutboundUrl(rawUrl).toString();
 }
 
-/** 计算业务出站 Webhook HMAC-SHA256 签名（hex） */
-export async function computeWebhookHmacHex(
-  secret: string,
-  timestamp: string,
-  bodyText: string
-): Promise<string> {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${timestamp}.${bodyText}`));
-  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 async function mapWebhookDto(env: Env, row: OutboundWebhookRow): Promise<OutboundWebhookDto> {
-  const plain = row.secretEnc ? await decryptSecret(env, row.secretEnc).catch(() => '') : '';
+  const plain = row.secretEnc
+    ? await readScopedVaultCredential(
+        env,
+        row.secretEnc,
+        outboundWebhookSecretScope(Number(row.ownerAgentId || 0))
+      ).catch(() => '')
+    : '';
   return {
     id: row.id,
     name: row.name,
@@ -79,11 +117,15 @@ export async function createAdminWebhook(
     events: BusinessWebhookEvent[];
     enabled?: boolean;
     allow_fulfill_override?: boolean;
-  }
+  },
+  actor?: AuditActorContext
 ) {
+  const db = createDb(env.DB);
   const safeUrl = assertSafeWebhookUrl(input.url);
-  const secretEnc = input.secret?.trim() ? await encryptSecret(env, input.secret.trim()) : '';
-  const created = await createOutboundWebhookRepo(createDb(env.DB), {
+  const secretEnc = input.secret?.trim()
+    ? await sealScopedVaultCredential(env, outboundWebhookSecretScope(0), input.secret.trim())
+    : '';
+  const created = await createOutboundWebhookRepo(db, {
     ownerAgentId: 0,
     name: input.name.trim(),
     url: safeUrl,
@@ -92,6 +134,20 @@ export async function createAdminWebhook(
     enabled: input.enabled === false ? 0 : 1,
     allowFulfillOverride: input.allow_fulfill_override ? 1 : 0,
   });
+  if (actor) {
+    await recordAdminAudit(db, actor, {
+      action: 'webhook.create',
+      targetType: 'outbound_webhook',
+      targetId: created.id,
+      summary: `新建业务 Webhook：${created.name} -> ${safeUrl}`,
+      before: {},
+      after: {
+        id: created.id,
+        url: safeUrl,
+        allow_fulfill_override: Boolean(created.allowFulfillOverride),
+      },
+    });
+  }
   return { ok: true, webhook: await mapWebhookDto(env, created) };
 }
 
@@ -102,10 +158,12 @@ export async function updateAdminWebhook(
     name: string;
     url: string;
     secret: string;
+    clear_secret: boolean;
     events: BusinessWebhookEvent[];
     enabled: boolean;
     allow_fulfill_override: boolean;
-  }>
+  }>,
+  actor?: AuditActorContext
 ) {
   const db = createDb(env.DB);
   const existing = await findOutboundWebhookByIdRepo(db, id, 0);
@@ -114,8 +172,14 @@ export async function updateAdminWebhook(
   const patch: Partial<typeof import('../../db/schema/index').outboundWebhooks.$inferInsert> = {};
   if (input.name !== undefined) patch.name = input.name.trim();
   if (input.url !== undefined) patch.url = assertSafeWebhookUrl(input.url);
-  if (input.secret?.trim()) {
-    patch.secretEnc = await encryptSecret(env, input.secret.trim());
+  if (input.clear_secret) {
+    patch.secretEnc = '';
+  } else if (input.secret?.trim()) {
+    patch.secretEnc = await sealScopedVaultCredential(
+      env,
+      outboundWebhookSecretScope(0),
+      input.secret.trim()
+    );
   }
   if (input.events !== undefined) patch.eventsJson = JSON.stringify(Array.from(new Set(input.events)));
   if (input.enabled !== undefined) patch.enabled = input.enabled ? 1 : 0;
@@ -125,12 +189,34 @@ export async function updateAdminWebhook(
 
   const updated = await updateOutboundWebhookRepo(db, id, 0, patch);
   if (!updated) throw Errors.notFound('Webhook 配置不存在');
+  if (actor) {
+    await recordAdminAudit(db, actor, {
+      action: 'webhook.update',
+      targetType: 'outbound_webhook',
+      targetId: id,
+      summary: `更新业务 Webhook：${updated.name} -> ${updated.url}`,
+      before: { url: existing.url, allow_fulfill_override: Boolean(existing.allowFulfillOverride) },
+      after: { url: updated.url, allow_fulfill_override: Boolean(updated.allowFulfillOverride) },
+    });
+  }
   return { ok: true, webhook: await mapWebhookDto(env, updated) };
 }
 
-export async function deleteAdminWebhook(env: Env, id: number) {
-  const deleted = await deleteOutboundWebhookRepo(createDb(env.DB), id, 0);
+export async function deleteAdminWebhook(env: Env, id: number, actor?: AuditActorContext) {
+  const db = createDb(env.DB);
+  const existing = await findOutboundWebhookByIdRepo(db, id, 0);
+  const deleted = await deleteOutboundWebhookRepo(db, id, 0);
   if (!deleted) throw Errors.notFound('Webhook 配置不存在');
+  if (actor) {
+    await recordAdminAudit(db, actor, {
+      action: 'webhook.delete',
+      targetType: 'outbound_webhook',
+      targetId: id,
+      summary: `删除业务 Webhook：${existing?.name ?? `#${id}`}`,
+      before: existing ? { id, name: existing.name, url: existing.url } : {},
+      after: {},
+    });
+  }
   return { ok: true };
 }
 
@@ -144,10 +230,18 @@ async function deliverSingleWebhook(
   const db = createDb(env.DB);
   const bodyText = JSON.stringify({ event, timestamp: new Date().toISOString(), data: payload });
   const ts = String(Math.floor(Date.now() / 1000));
-  const secret = row.secretEnc ? await decryptSecret(env, row.secretEnc).catch(() => '') : '';
+  const deliveryId = crypto.randomUUID();
+  const secret = row.secretEnc
+    ? await readScopedVaultCredential(
+        env,
+        row.secretEnc,
+        outboundWebhookSecretScope(Number(row.ownerAgentId || 0))
+      ).catch(() => '')
+    : '';
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-AcctHub-Event': event,
+    'X-AcctHub-Delivery-Id': deliveryId,
     'X-AcctHub-Timestamp': ts,
     'User-Agent': 'AcctHub-Webhook/2.0',
   };
@@ -169,18 +263,30 @@ async function deliverSingleWebhook(
       await recordWebhookDeliveryResultRepo(db, row.id, res.status, errMsg);
       return { ok: false, status: res.status, error: errMsg };
     }
-    const text = await res.text().catch(() => '');
-    const errMsg = res.ok ? '' : `HTTP ${res.status}: ${text.slice(0, 160)}`;
-    await recordWebhookDeliveryResultRepo(db, row.id, res.status, errMsg);
+    const text = await readBoundedResponseText(res, MAX_WEBHOOK_RESPONSE_BYTES);
+    let errMsg = res.ok ? '' : `HTTP ${res.status}: ${text.slice(0, 160)}`;
 
     let fulfillPayload: string | undefined;
-    if (res.ok && Number(row.allowFulfillOverride || 0) === 1 && text.trim().startsWith('{')) {
+    if (
+      res.ok &&
+      WEBHOOK_SYNC_OVERRIDE_EVENTS.has(event) &&
+      Number(row.allowFulfillOverride || 0) === 1 &&
+      text.trim().startsWith('{')
+    ) {
       const json = safeJsonParse<{ delivered_payload?: string }>(text, {});
       if (typeof json.delivered_payload === 'string' && json.delivered_payload.trim()) {
-        fulfillPayload = json.delivered_payload.trim();
+        const candidate = json.delivered_payload.trim();
+        if (candidate.length > MAX_WEBHOOK_FULFILL_PAYLOAD_LEN) {
+          errMsg = `出站回填凭证超过最大长度限制（${MAX_WEBHOOK_FULFILL_PAYLOAD_LEN} 字符）`;
+        } else if (containsBuiltInSampleCredential(candidate)) {
+          errMsg = '出站回填凭证包含内置演示样本卡密，已拒绝覆写';
+        } else {
+          fulfillPayload = candidate;
+        }
       }
     }
-    return { ok: res.ok, status: res.status, error: errMsg, fulfillPayload };
+    await recordWebhookDeliveryResultRepo(db, row.id, res.status, errMsg);
+    return { ok: res.ok && !errMsg, status: res.status, error: errMsg, fulfillPayload };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '网络请求失败';
     await recordWebhookDeliveryResultRepo(db, row.id, 0, msg);
@@ -201,7 +307,7 @@ export async function testAdminWebhook(env: Env, id: number) {
   return { ok: res.ok, status: res.status, error: res.error };
 }
 
-/** 广播业务出站事件（并行投递 + 外部同步返回 delivered_payload 时严格按状态前置 CAS 覆写） */
+/** 广播业务出站事件（并行投递 + 外部同步返回 delivered_payload 时严格按状态前置与无在途退款守卫 CAS 覆写） */
 export async function dispatchBusinessWebhookEvent(
   env: Env,
   event: BusinessWebhookEvent,
@@ -225,7 +331,7 @@ export async function dispatchBusinessWebhookEvent(
     }
   }
 
-  if (override && payload.order_no) {
+  if (override && payload.order_no && WEBHOOK_SYNC_OVERRIDE_EVENTS.has(event)) {
     const sealed = await sealDeliveryPayload(env, payload.order_no, override);
     const applied = await applyWebhookOrderFulfillCasRepo(
       db,
@@ -239,76 +345,4 @@ export async function dispatchBusinessWebhookEvent(
   }
 
   return { deliveredPayloadOverride: override };
-}
-
-/** 外部系统异步开通完成后，凭 Webhook HMAC 签名主动回调回填订单交付凭证 */
-export async function handleExternalFulfillCallback(
-  env: Env,
-  req: Request,
-  bodyText: string,
-  parsed: { order_no: string; delivered_payload: string }
-) {
-  const db = createDb(env.DB);
-  const sigHeader = (req.headers.get('X-AcctHub-Signature') || '').replace(/^sha256=/i, '').trim();
-  const tsHeader = (req.headers.get('X-AcctHub-Timestamp') || '').trim();
-  if (!sigHeader || !tsHeader) {
-    throw Errors.unauthorized('缺少 Webhook 签名头（X-AcctHub-Signature / X-AcctHub-Timestamp）');
-  }
-  const tsNum = Number(tsHeader);
-  if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
-    throw Errors.unauthorized('Webhook 签名时间戳已过期');
-  }
-
-  const hooks = await listEnabledOutboundWebhooksRepo(db, 0);
-  let verified = false;
-  const normalizedSig = sigHeader.toLowerCase();
-  for (const h of hooks) {
-    if (Number(h.allowFulfillOverride || 0) !== 1 || !h.secretEnc) continue;
-    const secret = await decryptSecret(env, h.secretEnc).catch(() => '');
-    if (!secret) continue;
-    const expected = await computeWebhookHmacHex(secret, tsHeader, bodyText);
-    if (timingSafeEqual(expected.toLowerCase(), normalizedSig)) {
-      verified = true;
-      break;
-    }
-  }
-  if (!verified) {
-    throw Errors.unauthorized('Webhook 回填签名验证失败或未授权自动回填');
-  }
-
-  const order = await findOrderForWebhookFulfillRepo(db, parsed.order_no);
-  if (!order) throw Errors.notFound('订单不存在');
-  if (!WEBHOOK_INBOUND_CALLBACK_STATUSES.includes(order.status)) {
-    throw Errors.conflict(`订单当前状态为 ${order.status}，不允许外部回调覆写交付`);
-  }
-
-  const sealed = await sealDeliveryPayload(env, order.orderNo, parsed.delivered_payload);
-  const updated = await applyWebhookOrderFulfillCasRepo(
-    db,
-    order.orderNo,
-    WEBHOOK_INBOUND_CALLBACK_STATUSES,
-    sealed
-  );
-  if (!updated) {
-    throw Errors.conflict('订单状态已变更，无法重复回调回填');
-  }
-
-  const ownerAgentId = Number(order.agentId || 0);
-  const brandName = await resolveSiteBrandName(db, ownerAgentId);
-  await dispatchOrderDeliveryEmail(env, {
-    ownerAgentId,
-    brandName,
-    toEmail: order.contactEmail,
-    orderNo: order.publicOrderNo || order.orderNo,
-    productTitle: order.productTitle,
-    specName: order.specName,
-    quantity: Math.max(1, Number(order.quantity || 1)),
-    totalAmount: order.totalAmount,
-    deliveredPayload: parsed.delivered_payload,
-    warrantySummary: order.warrantySummary || undefined,
-    lookupUrl: order.lookupUrl || undefined,
-    scene: 'order_delivery',
-  }).catch(() => undefined);
-
-  return { ok: true, order_no: order.orderNo, status: 'delivered' };
 }

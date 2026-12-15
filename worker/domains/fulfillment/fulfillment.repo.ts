@@ -1,8 +1,9 @@
 import { and, asc, eq, gte, inArray, type SQL, sql } from 'drizzle-orm';
 import { paymentIntents, productCards, products } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
+import { notLockedByActiveSelectableOrderSql } from '../commerce/commerce.repo';
 
-/** 统计指定商品与规格的本地可用卡密数（严格按卡密归属租户隔离；存在循环卡密时返回无限充足库存 999） */
+/** 统计指定商品与规格的本地可用卡密数（严格按卡密归属租户隔离、剔除活跃预选软锁；存在循环卡密时返回无限充足库存 999） */
 export async function countAvailableCardsForSpec(
   db: AppDatabase,
   productId: number,
@@ -20,7 +21,8 @@ export async function countAvailableCardsForSpec(
         eq(productCards.ownerAgentId, ownerAgentId),
         eq(productCards.productId, productId),
         eq(productCards.specId, specId),
-        eq(productCards.status, 'available')
+        eq(productCards.status, 'available'),
+        notLockedByActiveSelectableOrderSql(db)
       )
     );
   const count = Number(rows[0]?.c ?? 0);
@@ -28,7 +30,7 @@ export async function countAvailableCardsForSpec(
   return hasLoop && count > 0 ? Math.max(count, 999) : count;
 }
 
-/** 批量统计多个商品各规格的可用卡密数（按 ownerAgentId:productId:specId 聚合，自动分片防 SQLite 变量上限） */
+/** 批量统计多个商品各规格的可用卡密数（按 ownerAgentId:productId:specId 聚合，自动剔除活跃预选软锁并分片防 SQLite 变量上限） */
 export async function countAvailableCardsForSpecsBatchRepo(
   db: AppDatabase,
   productIds: number[]
@@ -37,8 +39,8 @@ export async function countAvailableCardsForSpecsBatchRepo(
   const out = new Map<string, number>();
   if (uniqueIds.length === 0) return out;
 
-  // 控制单批绑定参数 <= 51，远低于 Cloudflare D1 100 绑定参数硬上限
-  const CHUNK_SIZE = 50;
+  // 控制单批绑定参数 <= 55，远低于 Cloudflare D1 100 绑定参数硬上限
+  const CHUNK_SIZE = 40;
   for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
     const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
     const rows = await db
@@ -50,7 +52,13 @@ export async function countAvailableCardsForSpecsBatchRepo(
         hasLoop: sql<number>`MAX(CASE WHEN ${productCards.isLoop} = 1 THEN 1 ELSE 0 END)`,
       })
       .from(productCards)
-      .where(and(inArray(productCards.productId, chunk), eq(productCards.status, 'available')))
+      .where(
+        and(
+          inArray(productCards.productId, chunk),
+          eq(productCards.status, 'available'),
+          notLockedByActiveSelectableOrderSql(db)
+        )
+      )
       .groupBy(productCards.ownerAgentId, productCards.productId, productCards.specId);
     for (const r of rows) {
       const count = Number(r.c ?? 0);
@@ -80,17 +88,36 @@ export async function decrementManualStockAtomic(
   return updated.length === 1;
 }
 
-/** 累加商品销量计数 */
-export async function incrementProductSalesCount(
+/** 回滚组合套餐已扣减的子商品手动库存与销量 */
+export async function releaseBundleManualStockRepo(
   db: AppDatabase,
   productId: number,
   quantity: number,
   guard?: SQL
 ): Promise<void> {
+  if (quantity <= 0) return;
   await db
     .update(products)
-    .set({ salesCount: sql`${products.salesCount} + ${quantity}` })
+    .set({
+      manualStock: sql`${products.manualStock} + ${quantity}`,
+      salesCount: sql`max(0, ${products.salesCount} - ${quantity})`,
+    })
     .where(and(eq(products.id, productId), guard));
+}
+
+/** 累加商品销量计数并返回累加后的单调销量游标（供循环卡密并发轮询分配） */
+export async function incrementProductSalesCount(
+  db: AppDatabase,
+  productId: number,
+  quantity: number,
+  guard?: SQL
+): Promise<number> {
+  const updated = await db
+    .update(products)
+    .set({ salesCount: sql`${products.salesCount} + ${quantity}` })
+    .where(and(eq(products.id, productId), guard))
+    .returning({ salesCount: products.salesCount });
+  return Number(updated[0]?.salesCount ?? quantity);
 }
 
 /** 原子占位拼车席位并返回累加后的准确结束席位号（防并发分配相同席位号） */
@@ -117,7 +144,24 @@ export async function claimSeatsAtomic(
   return updated[0] ? Number(updated[0].seatUsed) : null;
 }
 
-/** 将在线付款的库存变更与恢复所需的结果放进同一批次。 */
+/** 回滚组合套餐已占用的子商品车队席位与销量 */
+export async function releaseBundleSeatsRepo(
+  db: AppDatabase,
+  productId: number,
+  quantity: number,
+  guard?: SQL
+): Promise<void> {
+  if (quantity <= 0) return;
+  await db
+    .update(products)
+    .set({
+      seatUsed: sql`max(0, ${products.seatUsed} - ${quantity})`,
+      salesCount: sql`max(0, ${products.salesCount} - ${quantity})`,
+    })
+    .where(and(eq(products.id, productId), guard));
+}
+
+/** 将在线付款的库存变更与恢复所需的结果（seats=endSeat，cards=endSales 游标）放进同一批次。 */
 export async function postPaidOrderStock(
   db: AppDatabase,
   input: {
@@ -149,10 +193,15 @@ export async function postPaidOrderStock(
       )
     );
   const endSeat = db.select({ result: products.seatUsed }).from(products).where(eq(products.id, productId));
+  const endSales = db
+    .select({ result: products.salesCount })
+    .from(products)
+    .where(eq(products.id, productId));
+  const checkpointValue = mode === 'seats' ? sql`(${endSeat})` : mode === 'cards' ? sql`(${endSales})` : 1;
   const remember = db
     .update(paymentIntents)
     .set({
-      payloadJson: sql`json_set(${paymentIntents.payloadJson}, '$.fulfill_local_stock', ${mode === 'seats' ? sql`(${endSeat})` : 1})`,
+      payloadJson: sql`json_set(${paymentIntents.payloadJson}, '$.fulfill_local_stock', ${checkpointValue})`,
     })
     .where(and(intent, sql`changes() = 1`));
   const [, , result] = await db.batch([
@@ -163,13 +212,18 @@ export async function postPaidOrderStock(
   return result[0]?.result ?? null;
 }
 
-/** 查询待认领的候选可用卡密列表（严格按卡密归属租户隔离，非循环卡密优先，循环卡密可反复发卡） */
+/**
+ * 查询待认领的候选可用卡密列表：
+ * - 严格按卡密归属租户隔离并剔除其他活跃在途预选单软锁的非循环卡密；
+ * - 非循环卡密优先，且盲盒优先消耗无公开标签/无选号加价的普通卡密，避免白拿高价靓号卡密。
+ */
 export async function listCandidateAvailableCards(
   db: AppDatabase,
   productId: number,
   specId: string,
   limit: number,
-  ownerAgentId = 0
+  ownerAgentId = 0,
+  excludeOrderNo?: string
 ): Promise<Array<{ id: number; cardContent: string; isLoop: number }>> {
   return db
     .select({ id: productCards.id, cardContent: productCards.cardContent, isLoop: productCards.isLoop })
@@ -179,10 +233,15 @@ export async function listCandidateAvailableCards(
         eq(productCards.ownerAgentId, ownerAgentId),
         eq(productCards.productId, productId),
         eq(productCards.specId, specId),
-        eq(productCards.status, 'available')
+        eq(productCards.status, 'available'),
+        notLockedByActiveSelectableOrderSql(db, excludeOrderNo)
       )
     )
-    .orderBy(asc(productCards.isLoop), asc(productCards.id))
+    .orderBy(
+      asc(productCards.isLoop),
+      sql`CASE WHEN trim(${productCards.publicLabel}) = '' AND ${productCards.selectFee} <= 0 THEN 0 WHEN trim(${productCards.publicLabel}) = '' THEN 1 ELSE 2 END`,
+      asc(productCards.id)
+    )
     .limit(limit);
 }
 

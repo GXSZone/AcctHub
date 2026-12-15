@@ -1,6 +1,8 @@
 import type { Env } from '../../env';
+import { containsBuiltInSampleCredential } from '../../infra/credential-storage';
 import { generateBizNo } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
+import { dispatchOpsNotification } from '../../infra/notify';
 import { processOrderRefund } from '../refund/refund.service';
 import {
   hasCompleteUpstreamUnits,
@@ -9,6 +11,7 @@ import {
 } from './upstream.order.adapter';
 import {
   findBindingWithSourceByIdRepo,
+  findConflictingUpstreamOrderNoRepo,
   insertUpstreamOrderRepo,
   updateUpstreamOrderRepo,
 } from './upstream.orders.repo';
@@ -54,6 +57,31 @@ export async function pullUpstreamCardsToLocalStock(
     unitCostHint: Number(b.cachedCost || 0),
   });
 
+  if (res.upstreamOrderNo) {
+    const conflictRow = await findConflictingUpstreamOrderNoRepo(
+      db,
+      source.id,
+      res.upstreamOrderNo,
+      upOrderId
+    );
+    if (conflictRow) {
+      const conflictMsg = `预拉囤货上游返回单号（${res.upstreamOrderNo}）已被同源其他采购记录占用，已转 orphan 禁止入库`;
+      await updateUpstreamOrderRepo(env, upOrderId, {
+        status: 'orphan',
+        upstreamCost: res.actualCost,
+        ...(res.cards.length > 0 ? { cardsJson: JSON.stringify(res.cards) } : {}),
+        errorMessage: conflictMsg,
+        rawResponseJson: JSON.stringify(res.rawResponse),
+      });
+      void dispatchOpsNotification(env, 'upstream_alert', '【L4 预拉囤货单号冲突拦截】已封存至 orphan', [
+        `货源：${source.name}`,
+        `预拉单 #${upOrderId}（冲突上游单号 ${res.upstreamOrderNo}）`,
+        conflictMsg,
+      ]);
+      throw new Error(conflictMsg);
+    }
+  }
+
   if (res.status !== 'succeeded' || !hasCompleteUpstreamUnits(res.cards, qty)) {
     await updateUpstreamOrderRepo(env, upOrderId, {
       status: res.status === 'succeeded' ? 'pending' : res.status,
@@ -62,6 +90,24 @@ export async function pullUpstreamCardsToLocalStock(
       rawResponseJson: JSON.stringify(res.rawResponse),
     });
     throw new Error(res.errorMessage || `预拉囤货未立即出卡（状态：${res.status}）`);
+  }
+
+  if (res.cards.some((c) => containsBuiltInSampleCredential(c))) {
+    const sampleMsg = '预拉囤货真实上游渠道返回内置演示样例卡密，已拦截入库并封存至 orphan 记录';
+    await updateUpstreamOrderRepo(env, upOrderId, {
+      status: 'orphan',
+      upstreamOrderNo: res.upstreamOrderNo,
+      upstreamCost: res.actualCost,
+      cardsJson: JSON.stringify(res.cards),
+      errorMessage: sampleMsg,
+      rawResponseJson: JSON.stringify(res.rawResponse),
+    });
+    void dispatchOpsNotification(env, 'upstream_alert', '【L4 预拉囤货样例凭证拦截】已封存至 orphan', [
+      `货源：${source.name}`,
+      `预拉单 #${upOrderId}（${res.upstreamOrderNo || batchRef}）`,
+      sampleMsg,
+    ]);
+    throw new Error(sampleMsg);
   }
 
   const completed = await completeRestockPurchaseRepo(env, {

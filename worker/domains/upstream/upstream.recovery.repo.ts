@@ -111,8 +111,47 @@ export async function completeRestockPurchaseRepo(
     WHERE EXISTS (SELECT 1 FROM ${upstreamOrders} WHERE ${claim})
   `)
     .onConflictDoNothing({ target: [productCards.productId, productCards.credentialFingerprint] });
-  const results = await (reject ? db.batch([update]) : db.batch([insert, update]));
+  const decBinding = db
+    .update(productUpstreamBindings)
+    .set({
+      cachedStock: sql`MAX(0, ${productUpstreamBindings.cachedStock} - ${cards.length})`,
+      updatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        sql`${productUpstreamBindings.id} = (SELECT binding_id FROM upstream_orders WHERE id = ${purchaseId})`,
+        sql`changes() > 0`
+      )
+    );
+  const results = await (reject ? db.batch([update]) : db.batch([insert, update, decBinding]));
   const imported = reject ? 0 : Number(results[0]?.meta.changes || 0);
+  const wonClaim = reject
+    ? Number(results[0]?.meta.changes || 0) === 1
+    : Number(results[1]?.meta.changes || 0) === 1;
+  if (!reject && wonClaim && imported < rows.length) {
+    if (imported === 0) {
+      const zeroNote = `预拉囤货凭证全部与本地历史指纹重复（共 ${rows.length} 件，实际新入库 0 件），已转 orphan 待向供应商核查`;
+      await db
+        .update(upstreamOrders)
+        .set({ status: 'orphan', errorMessage: zeroNote, updatedAt: sql`datetime('now')` })
+        .where(and(eq(upstreamOrders.id, purchaseId), eq(upstreamOrders.status, 'succeeded')));
+      return {
+        status: 'orphan' as const,
+        imported: 0,
+        note: zeroNote,
+      };
+    }
+    const partialNote = `预拉入库去重：共 ${rows.length} 件，实际新入库 ${imported} 件（跳过 ${rows.length - imported} 件历史重复指纹）`;
+    await db
+      .update(upstreamOrders)
+      .set({ errorMessage: partialNote, updatedAt: sql`datetime('now')` })
+      .where(and(eq(upstreamOrders.id, purchaseId), eq(upstreamOrders.status, 'succeeded')));
+    return {
+      status: 'succeeded' as const,
+      imported,
+      note: partialNote,
+    };
+  }
   const [settled] = await db
     .select({ status: upstreamOrders.status })
     .from(upstreamOrders)
@@ -145,4 +184,10 @@ export async function resolveOrderBrandNameRepo(db: AppDatabase, ownerAgentId: n
 export async function findSupportTicketByIdRepo(db: AppDatabase, ticketId: number) {
   const rows = await db.select().from(supportTickets).where(eq(supportTickets.id, ticketId)).limit(1);
   return rows[0] ?? null;
+}
+
+export async function findAgentSlugByIdRepo(db: AppDatabase, agentId: number): Promise<string> {
+  if (agentId <= 0) return '';
+  const [row] = await db.select({ slug: agents.slug }).from(agents).where(eq(agents.id, agentId)).limit(1);
+  return (row?.slug || '').trim().toLowerCase();
 }
