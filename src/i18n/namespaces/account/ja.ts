@@ -300,4 +300,6 @@ export const accountJa: AccountDict = {
   tkDetailClosingBtn: 'クローズ中...',
   tkDetailCloseFailErr: 'チケットのクローズに失敗しました',
   tkDetailReplyFailErr: '返信の送信に失敗しました',
+  secTotpCodeLabel: '2段階認証 6桁コード（2FA）',
+  secTotpCodePlaceholder: '認証アプリの6桁コードを入力',
 };

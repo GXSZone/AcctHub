@@ -1,7 +1,12 @@
 import { ExternalLink, MessageCircle, X, ZoomIn } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
-import { attachDialogLightDismissFallback, closeDialogSmoothly, isSafeNavigateUrl } from '../lib/uiHelpers';
+import {
+  attachDialogLightDismissFallback,
+  closeDialogSmoothly,
+  isSafeNavigateUrl,
+  openDialogModal,
+} from '../lib/uiHelpers';
 import { parseSupportLinks, parseSupportMedia } from './SupportConfigEditor';
 
 export function FloatingSupport({
@@ -19,16 +24,30 @@ export function FloatingSupport({
 }) {
   const t = useCommonModalsI18n();
   const lightboxRef = useRef<HTMLDialogElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [zoomedImg, setZoomedImg] = useState<{ title: string; url: string } | null>(null);
 
   const closeZoom = useCallback(() => setZoomedImg(null), []);
 
   useEffect(() => {
+    if (!expanded || zoomedImg) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setExpanded(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded, zoomedImg]);
+
+  useEffect(() => {
     const dialog = lightboxRef.current;
     if (!dialog) return;
     if (zoomedImg && !dialog.open) {
-      dialog.showModal?.();
+      openDialogModal(dialog);
     } else if (!zoomedImg && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
@@ -65,14 +84,23 @@ export function FloatingSupport({
       <div className="fixed bottom-5 right-5 z-20 flex flex-col items-end gap-2">
         {expanded && (
           <div
+            id="acct-floating-support-panel"
+            role="dialog"
+            aria-modal="false"
+            aria-labelledby="acct-floating-support-title"
             className="w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl p-4 paper-card space-y-3 max-h-[75vh] overflow-y-auto"
             style={{ borderColor: 'var(--border-strong)' }}
           >
             <div className="flex items-center justify-between">
-              <span className="font-editorial text-base font-semibold">{label || t.supDefaultLabel}</span>
+              <span id="acct-floating-support-title" className="font-editorial text-base font-semibold">
+                {label || t.supDefaultLabel}
+              </span>
               <button
                 type="button"
-                onClick={() => setExpanded(false)}
+                onClick={() => {
+                  setExpanded(false);
+                  triggerRef.current?.focus();
+                }}
                 className="w-6 h-6 rounded-full inline-flex items-center justify-center cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
                 aria-label={t.supCollapseAria}
@@ -107,7 +135,8 @@ export function FloatingSupport({
                         className="w-full h-full object-contain p-1"
                       />
                       <span
-                        className="absolute right-1.5 bottom-1.5 w-6 h-6 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow"
+                        aria-hidden="true"
+                        className="absolute right-1.5 bottom-1.5 w-6 h-6 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity shadow"
                         style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
                       >
                         <ZoomIn className="w-3 h-3" />
@@ -134,7 +163,7 @@ export function FloatingSupport({
                     key={`${idx}-${lk.url}`}
                     href={lk.url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="w-full py-2 px-3 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 no-underline border"
                     style={
                       idx === 0
@@ -156,7 +185,11 @@ export function FloatingSupport({
         )}
 
         <button
+          ref={triggerRef}
           type="button"
+          aria-haspopup="dialog"
+          aria-expanded={expanded}
+          aria-controls="acct-floating-support-panel"
           onClick={() => setExpanded((e) => !e)}
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium shadow-lg cursor-pointer transition-transform hover:scale-[1.02]"
           style={{

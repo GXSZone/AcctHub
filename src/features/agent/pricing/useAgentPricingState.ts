@@ -2,8 +2,10 @@
  * 分站商品选品与多 SKU 自主定价状态管理 Hook
  */
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentPricingProductRow } from '../../../api/agent.api';
+import { type AgentPricingProductRow, agentApi } from '../../../api/agent.api';
+import { invalidateOuterStorefrontQueries } from '../../../app/query-client';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
@@ -14,40 +16,33 @@ import {
   useAgentSetCustomPriceMutation,
   useAgentUpdateProductOverrideMutation,
 } from '../../../queries/agent.queries';
+import { queryKeys } from '../../../queries/query-keys';
+import {
+  type AgentBatchPricingScope,
+  filterAgentPricingProducts,
+  parseDirtySpecDraftPrice,
+  pruneStaleSetKeys,
+  reconcilePricingDrafts,
+  resolveConfirmedBatchResetScope,
+  runDirtySpecSaveBatch,
+  stageForceSyncKeys,
+} from './agent-pricing-helpers';
+
+export {
+  type AgentBatchPricingScope,
+  filterAgentPricingProducts,
+  parseDirtySpecDraftPrice,
+  pruneStaleSetKeys,
+  reconcilePricingDrafts,
+  resolveConfirmedBatchResetScope,
+  runDirtySpecSaveBatch,
+  stageForceSyncKeys,
+};
 
 const PRICING_PAGE_SIZE = 10;
 
-/** 合并服务端定价刷新与本地草稿：保留用户未保存的 dirty 草稿，仅同步未改过或强制刷新的规格 */
-export function reconcilePricingDrafts(
-  prevDrafts: Record<string, string>,
-  lastServerPrices: Record<string, string>,
-  forceSyncKeys: Set<string>,
-  dataItems: AgentPricingProductRow[]
-): Record<string, string> {
-  let changed = false;
-  const next: Record<string, string> = { ...prevDrafts };
-  for (const p of dataItems) {
-    for (const s of p.specs) {
-      const key = `${p.product_id}:${s.spec_id}`;
-      const serverStr = String(s.effective_sell_price);
-      const prevServerStr = lastServerPrices[key];
-      const forceSync = forceSyncKeys.has(key);
-      const hasPrev = Object.hasOwn(prevDrafts, key);
-      const isDirty = hasPrev && prevServerStr !== undefined && prevDrafts[key] !== prevServerStr;
-      if (!hasPrev || forceSync || !isDirty) {
-        if (next[key] !== serverStr) {
-          next[key] = serverStr;
-          changed = true;
-        }
-      }
-      lastServerPrices[key] = serverStr;
-      forceSyncKeys.delete(key);
-    }
-  }
-  return changed ? next : prevDrafts;
-}
-
 export function useAgentPricingState() {
+  const qc = useQueryClient();
   const ap = useAgentPricingI18n();
   const pricingQuery = useAgentPricingQuery(true);
   const setCustomPriceMutation = useAgentSetCustomPriceMutation();
@@ -56,12 +51,26 @@ export function useAgentPricingState() {
   const items = pricingQuery.data?.items ?? [];
   const tierName = pricingQuery.data?.tier_name ?? '';
   const discountRate = pricingQuery.data?.discount_rate ?? 0.9;
+  const invalidatePricingCachesOnce = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: queryKeys.agentPricing() });
+    void invalidateOuterStorefrontQueries({ me: false, catalog: true, bootstrap: false });
+  }, [qc]);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const lastServerPricesRef = useRef<Record<string, string>>({});
   const forceSyncKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const priceWriteBusyRef = useRef(false);
+  const confirmingBatchResetRef = useRef(false);
+  const togglingBusyRef = useRef(false);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [savingProductId, setSavingProductId] = useState<number | null>(null);
   const [savingAllDirty, setSavingAllDirty] = useState(false);
@@ -73,14 +82,14 @@ export function useAgentPricingState() {
   const [query, setQueryRaw] = useState('');
   const [listingFilter, setListingFilterRaw] = useState<'all' | 'listed' | 'hidden'>('all');
   const [page, setPage] = useState(1);
-  const setQuery = (v: string) => {
+  const setQuery = useCallback((v: string) => {
     setQueryRaw(v);
     setPage(1);
-  };
-  const setListingFilter = (v: 'all' | 'listed' | 'hidden') => {
+  }, []);
+  const setListingFilter = useCallback((v: 'all' | 'listed' | 'hidden') => {
     setListingFilterRaw(v);
     setPage(1);
-  };
+  }, []);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   const [batchMode, setBatchMode] = useState<'markup_cost_pct' | 'markup_main_pct' | 'markup_cost_fixed'>(
@@ -94,9 +103,30 @@ export function useAgentPricingState() {
   useEffect(() => {
     const dataItems = pricingQuery.data?.items;
     if (!dataItems) return;
-    setDrafts((prev) =>
-      reconcilePricingDrafts(prev, lastServerPricesRef.current, forceSyncKeysRef.current, dataItems)
+    const validProductIds = new Set<number>();
+    const validSpecKeys = new Set<string>();
+    for (const p of dataItems) {
+      validProductIds.add(p.product_id);
+      for (const s of p.specs) {
+        validSpecKeys.add(`${p.product_id}:${s.spec_id}`);
+      }
+    }
+    const nextDrafts = reconcilePricingDrafts(
+      draftsRef.current,
+      lastServerPricesRef.current,
+      forceSyncKeysRef.current,
+      dataItems
     );
+    if (nextDrafts !== draftsRef.current) {
+      draftsRef.current = nextDrafts;
+      setDrafts(nextDrafts);
+    }
+    setSelectedKeys((prev) => pruneStaleSetKeys(prev, validSpecKeys));
+    setExpandedIds((prev) => pruneStaleSetKeys(prev, validProductIds));
+    setEditingProd((prev) => {
+      if (!prev) return null;
+      return dataItems.find((item) => item.product_id === prev.product_id) ?? null;
+    });
   }, [pricingQuery.data]);
 
   const pricingErr = pricingQuery.error instanceof Error ? pricingQuery.error.message : '';
@@ -113,21 +143,10 @@ export function useAgentPricingState() {
     else globalToast.clearErrors();
   }, []);
 
-  const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items
-      .filter((p) => {
-        if (listingFilter === 'listed' && !p.is_listed) return false;
-        if (listingFilter === 'hidden' && p.is_listed) return false;
-        if (!q) return true;
-        if (p.title.toLowerCase().includes(q) || p.original_title.toLowerCase().includes(q)) return true;
-        return p.specs.some((s) => s.spec_name.toLowerCase().includes(q));
-      })
-      .map((p) => {
-        if (!q || p.title.toLowerCase().includes(q) || p.original_title.toLowerCase().includes(q)) return p;
-        return { ...p, specs: p.specs.filter((s) => s.spec_name.toLowerCase().includes(q)) };
-      });
-  }, [items, query, listingFilter]);
+  const filteredProducts = useMemo(
+    () => filterAgentPricingProducts(items, query, listingFilter),
+    [items, query, listingFilter]
+  );
 
   const allSpecEntries = useMemo(() => {
     const list: Array<{
@@ -163,11 +182,9 @@ export function useAgentPricingState() {
 
   const dirtySpecList = useMemo(
     () =>
-      allSpecEntries.filter((e) => {
-        const val = Number(drafts[e.key]);
-        if (Number.isNaN(val) || val < e.cost_price) return false;
-        return Math.abs(val - e.effective_sell_price) > 0.001;
-      }),
+      allSpecEntries.filter(
+        (e) => parseDirtySpecDraftPrice(drafts[e.key], e.cost_price, e.effective_sell_price) !== null
+      ),
     [allSpecEntries, drafts]
   );
 
@@ -180,7 +197,6 @@ export function useAgentPricingState() {
 
   const allFilteredSelected =
     filteredSpecEntries.length > 0 && filteredSpecEntries.every((e) => selectedKeys.has(e.key));
-  // 只要当前筛选列表中存在已展开项，按钮即显示「全部收起规格」并一键收起；全部折叠时显示「全部展开规格」
   const anyExpanded =
     filteredProducts.length > 0 && filteredProducts.some((p) => expandedIds.has(p.product_id));
   const toggleExpandAll = () => {
@@ -189,19 +205,22 @@ export function useAgentPricingState() {
 
   const toggleSelectAllFiltered = () => {
     setSelectedKeys((prev) => {
+      const allNowSelected =
+        filteredSpecEntries.length > 0 && filteredSpecEntries.every((e) => prev.has(e.key));
       const next = new Set(prev);
       for (const e of filteredSpecEntries) {
-        if (allFilteredSelected) next.delete(e.key);
+        if (allNowSelected) next.delete(e.key);
         else next.add(e.key);
       }
       return next;
     });
   };
 
-  const toggleSelectProduct = (p: AgentPricingProductRow) => {
+  const toggleSelectProduct = useCallback((p: AgentPricingProductRow) => {
     const keys = p.specs.map((s) => `${p.product_id}:${s.spec_id}`);
-    const allChecked = keys.length > 0 && keys.every((k) => selectedKeys.has(k));
+    if (keys.length === 0) return;
     setSelectedKeys((prev) => {
+      const allChecked = keys.every((k) => prev.has(k));
       const next = new Set(prev);
       for (const k of keys) {
         if (allChecked) next.delete(k);
@@ -209,9 +228,9 @@ export function useAgentPricingState() {
       }
       return next;
     });
-  };
+  }, []);
 
-  const resolveBatchScope = ():
+  const batchScope = useMemo(():
     | { targets: Array<{ product_id: number; spec_id: string }> }
     | { scope: 'all' } => {
     if (selectedKeys.size > 0) {
@@ -225,40 +244,59 @@ export function useAgentPricingState() {
       return { targets: filteredSpecEntries.map((e) => ({ product_id: e.product_id, spec_id: e.spec_id })) };
     }
     return { scope: 'all' };
-  };
-  const batchScope = resolveBatchScope();
+  }, [allSpecEntries, filteredSpecEntries, listingFilter, query, selectedKeys]);
+
   const batchTargetCount = 'targets' in batchScope ? batchScope.targets.length : allSpecEntries.length;
 
   const batchScopeLabel =
     selectedKeys.size > 0
-      ? fmt(ap.stateScopeSelected, { count: selectedKeys.size })
+      ? fmt(ap.stateScopeSelected, { count: batchTargetCount })
       : query.trim() || listingFilter !== 'all'
         ? fmt(ap.stateScopeFiltered, { count: filteredSpecEntries.length })
         : fmt(ap.stateScopeAll, { count: allSpecEntries.length });
 
+  const allSpecKeys = useMemo(() => allSpecEntries.map((e) => e.key), [allSpecEntries]);
+
+  const latestBatchContextRef = useRef({
+    batchScope,
+    batchTargetCount,
+    batchScopeLabel,
+    allSpecKeys,
+  });
+  latestBatchContextRef.current = {
+    batchScope,
+    batchTargetCount,
+    batchScopeLabel,
+    allSpecKeys,
+  };
+
   const handleSaveSpec = useCallback(
     async (productId: number, specId: string) => {
+      if (priceWriteBusyRef.current) return;
       const key = `${productId}:${specId}`;
-      if (savingKey === key) return;
-      const val = Number(draftsRef.current[key]);
-      if (Number.isNaN(val) || val <= 0) {
+      const raw = (draftsRef.current[key] ?? '').trim();
+      const val = raw ? Number(raw) : Number.NaN;
+      if (!Number.isFinite(val) || val <= 0) {
         setError(ap.stateInvalidPriceErr);
         return;
       }
+      priceWriteBusyRef.current = true;
       setSavingKey(key);
       setError('');
+      const staged = stageForceSyncKeys(forceSyncKeysRef.current, [key]);
       try {
         await setCustomPriceMutation.mutateAsync({
           product_id: productId,
           spec_id: specId,
           custom_price: val,
         });
-        forceSyncKeysRef.current.add(key);
         lastServerPricesRef.current[key] = String(val);
         showToast(ap.statePriceSavedToast);
       } catch (err) {
+        staged.rollback();
         setError(err instanceof Error ? err.message : ap.statePriceSaveErr);
       } finally {
+        priceWriteBusyRef.current = false;
         setSavingKey(null);
       }
     },
@@ -266,7 +304,6 @@ export function useAgentPricingState() {
       ap.stateInvalidPriceErr,
       ap.statePriceSaveErr,
       ap.statePriceSavedToast,
-      savingKey,
       setCustomPriceMutation,
       setError,
       showToast,
@@ -275,94 +312,115 @@ export function useAgentPricingState() {
 
   const handleResetSpec = useCallback(
     async (productId: number, specId: string) => {
+      if (priceWriteBusyRef.current) return;
       const key = `${productId}:${specId}`;
-      if (savingKey === key) return;
+      priceWriteBusyRef.current = true;
       setSavingKey(key);
       setError('');
+      const staged = stageForceSyncKeys(forceSyncKeysRef.current, [key]);
       try {
         await setCustomPriceMutation.mutateAsync({
           product_id: productId,
           spec_id: specId,
           custom_price: null,
         });
-        forceSyncKeysRef.current.add(key);
         showToast(ap.stateResetSingleToast);
       } catch (err) {
+        staged.rollback();
         setError(err instanceof Error ? err.message : ap.stateResetErr);
       } finally {
+        priceWriteBusyRef.current = false;
         setSavingKey(null);
       }
     },
-    [ap.stateResetErr, ap.stateResetSingleToast, savingKey, setCustomPriceMutation, setError, showToast]
+    [ap.stateResetErr, ap.stateResetSingleToast, setCustomPriceMutation, setError, showToast]
   );
 
   const handleSaveProductDirty = useCallback(
     async (p: AgentPricingProductRow) => {
-      if (savingProductId !== null) return;
+      if (priceWriteBusyRef.current) return;
       const currentDrafts = draftsRef.current;
-      const dirty = p.specs.filter((s) => {
-        const val = Number(currentDrafts[`${p.product_id}:${s.spec_id}`]);
-        return !Number.isNaN(val) && val >= s.cost_price && Math.abs(val - s.effective_sell_price) > 0.001;
-      });
+      const dirty = p.specs.filter(
+        (s) =>
+          parseDirtySpecDraftPrice(
+            currentDrafts[`${p.product_id}:${s.spec_id}`],
+            s.cost_price,
+            s.effective_sell_price
+          ) !== null
+      );
       if (dirty.length === 0) return;
+      priceWriteBusyRef.current = true;
       setSavingProductId(p.product_id);
       setError('');
       try {
-        for (const s of dirty) {
-          const key = `${p.product_id}:${s.spec_id}`;
-          const customPrice = Number(currentDrafts[key]);
-          await setCustomPriceMutation.mutateAsync({
-            product_id: p.product_id,
-            spec_id: s.spec_id,
-            custom_price: customPrice,
-          });
-          forceSyncKeysRef.current.add(key);
-          lastServerPricesRef.current[key] = String(customPrice);
-        }
-        showToast(fmt(ap.stateBatchProdSavedToast, { title: p.title, count: dirty.length }));
+        const savedCount = await runDirtySpecSaveBatch({
+          entries: dirty.map((s) => {
+            const key = `${p.product_id}:${s.spec_id}`;
+            return {
+              key,
+              product_id: p.product_id,
+              spec_id: s.spec_id,
+              custom_price: Number(currentDrafts[key]),
+            };
+          }),
+          savePrice: agentApi.setCustomPrice,
+          onEntrySaved: (key, priceStr) => {
+            forceSyncKeysRef.current.add(key);
+            lastServerPricesRef.current[key] = priceStr;
+          },
+          onInvalidateOnce: invalidatePricingCachesOnce,
+        });
+        showToast(fmt(ap.stateBatchProdSavedToast, { title: p.title, count: savedCount }));
       } catch (err) {
         setError(err instanceof Error ? err.message : ap.stateBatchProdErr);
       } finally {
+        priceWriteBusyRef.current = false;
         setSavingProductId(null);
       }
     },
-    [
-      ap.stateBatchProdErr,
-      ap.stateBatchProdSavedToast,
-      savingProductId,
-      setCustomPriceMutation,
-      setError,
-      showToast,
-    ]
+    [ap.stateBatchProdErr, ap.stateBatchProdSavedToast, invalidatePricingCachesOnce, setError, showToast]
   );
 
   const handleSaveAllDirty = async () => {
-    if (dirtySpecList.length === 0 || savingAllDirty) return;
+    if (dirtySpecList.length === 0 || priceWriteBusyRef.current) return;
+    const currentDrafts = draftsRef.current;
+    priceWriteBusyRef.current = true;
     setSavingAllDirty(true);
     setError('');
     try {
-      for (const entry of dirtySpecList) {
-        const customPrice = Number(drafts[entry.key]);
-        await setCustomPriceMutation.mutateAsync({
+      const savedCount = await runDirtySpecSaveBatch({
+        entries: dirtySpecList.map((entry) => ({
+          key: entry.key,
           product_id: entry.product_id,
           spec_id: entry.spec_id,
-          custom_price: customPrice,
-        });
-        forceSyncKeysRef.current.add(entry.key);
-        lastServerPricesRef.current[entry.key] = String(customPrice);
-      }
-      showToast(fmt(ap.stateSaveAllToast, { count: dirtySpecList.length }));
+          custom_price: Number(currentDrafts[entry.key]),
+        })),
+        savePrice: agentApi.setCustomPrice,
+        onEntrySaved: (key, priceStr) => {
+          forceSyncKeysRef.current.add(key);
+          lastServerPricesRef.current[key] = priceStr;
+        },
+        onInvalidateOnce: invalidatePricingCachesOnce,
+      });
+      showToast(fmt(ap.stateSaveAllToast, { count: savedCount }));
     } catch (err) {
       setError(err instanceof Error ? err.message : ap.stateSaveAllErr);
     } finally {
+      priceWriteBusyRef.current = false;
       setSavingAllDirty(false);
     }
   };
 
   const handleBatchApply = async () => {
-    if (batchTargetCount === 0 || batchApplying) return;
+    if (batchTargetCount === 0 || priceWriteBusyRef.current) return;
+    const affected =
+      'targets' in batchScope
+        ? batchScope.targets.map((t) => `${t.product_id}:${t.spec_id}`)
+        : allSpecEntries.map((e) => e.key);
+    priceWriteBusyRef.current = true;
     setBatchApplying(true);
     setError('');
+    const staged = stageForceSyncKeys(forceSyncKeysRef.current, affected);
     try {
       const res = await batchPricingMutation.mutateAsync({
         mode: batchMode,
@@ -370,54 +428,64 @@ export function useAgentPricingState() {
         rounding: batchRounding,
         ...batchScope,
       });
-      const affected =
-        'targets' in batchScope
-          ? batchScope.targets.map((t) => `${t.product_id}:${t.spec_id}`)
-          : allSpecEntries.map((e) => e.key);
-      for (const key of affected) {
-        forceSyncKeysRef.current.add(key);
-      }
       setSelectedKeys(new Set());
       showToast(fmt(ap.stateBatchAppliedToast, { count: res.updated_count }));
     } catch (err) {
+      staged.rollback();
       setError(err instanceof Error ? err.message : ap.stateBatchFailErr);
     } finally {
+      priceWriteBusyRef.current = false;
       setBatchApplying(false);
     }
   };
 
   const handleBatchReset = async () => {
-    if (batchTargetCount === 0 || batchApplying) return;
-    const ok = await openConfirm({
-      title: ap.stateResetBatchTitle,
-      description: fmt(ap.stateResetBatchDesc, { scope: batchScopeLabel }),
-      confirmLabel: ap.stateResetBatchConfirm,
-      tone: 'accent',
-    });
-    if (!ok) return;
+    if (batchTargetCount === 0 || priceWriteBusyRef.current || confirmingBatchResetRef.current) return;
+    const confirmedScope: AgentBatchPricingScope = batchScope;
+    const confirmedScopeLabel = batchScopeLabel;
+    confirmingBatchResetRef.current = true;
+    let ok = false;
+    try {
+      ok = await openConfirm({
+        title: ap.stateResetBatchTitle,
+        description: fmt(ap.stateResetBatchDesc, { scope: confirmedScopeLabel }),
+        confirmLabel: ap.stateResetBatchConfirm,
+        tone: 'accent',
+      });
+    } finally {
+      confirmingBatchResetRef.current = false;
+    }
+    if (!mountedRef.current) return;
+    const liveCtx = latestBatchContextRef.current;
+    if (!ok || priceWriteBusyRef.current) return;
+    const resolved = resolveConfirmedBatchResetScope(confirmedScope, liveCtx.allSpecKeys);
+    if (!resolved) return;
+    priceWriteBusyRef.current = true;
     setBatchApplying(true);
     setError('');
+    const staged = stageForceSyncKeys(forceSyncKeysRef.current, resolved.affectedKeys);
     try {
-      await batchPricingMutation.mutateAsync({ mode: 'reset_all', ...batchScope });
-      const affected =
-        'targets' in batchScope
-          ? batchScope.targets.map((t) => `${t.product_id}:${t.spec_id}`)
-          : allSpecEntries.map((e) => e.key);
-      for (const key of affected) {
-        forceSyncKeysRef.current.add(key);
-      }
+      await batchPricingMutation.mutateAsync({ mode: 'reset_all', ...resolved.scope });
+      if (!mountedRef.current) return;
       setSelectedKeys(new Set());
-      showToast(fmt(ap.stateResetBatchToast, { scope: batchScopeLabel }));
+      showToast(fmt(ap.stateResetBatchToast, { scope: confirmedScopeLabel }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : ap.stateResetBatchErr);
+      staged.rollback();
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : ap.stateResetBatchErr);
+      }
     } finally {
-      setBatchApplying(false);
+      priceWriteBusyRef.current = false;
+      if (mountedRef.current) {
+        setBatchApplying(false);
+      }
     }
   };
 
   const handleToggleListing = useCallback(
     async (p: AgentPricingProductRow) => {
-      if (togglingProductId !== null) return;
+      if (togglingBusyRef.current) return;
+      togglingBusyRef.current = true;
       setTogglingProductId(p.product_id);
       setError('');
       try {
@@ -433,6 +501,7 @@ export function useAgentPricingState() {
       } catch (err) {
         setError(err instanceof Error ? err.message : ap.stateToggleErr);
       } finally {
+        togglingBusyRef.current = false;
         setTogglingProductId(null);
       }
     },
@@ -442,10 +511,11 @@ export function useAgentPricingState() {
       ap.stateToggleUnlistedToast,
       setError,
       showToast,
-      togglingProductId,
       updateOverrideMutation,
     ]
   );
+
+  const listedCount = useMemo(() => items.filter((p) => p.is_listed).length, [items]);
 
   return {
     pricingQuery,
@@ -490,7 +560,7 @@ export function useAgentPricingState() {
     toggleExpandAll,
     batchScopeLabel,
     batchTargetCount,
-    listedCount: items.filter((p) => p.is_listed).length,
+    listedCount,
     toggleSelectAllFiltered,
     toggleSelectProduct,
     handleSaveSpec,

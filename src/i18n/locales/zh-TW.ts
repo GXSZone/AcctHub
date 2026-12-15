@@ -36,4 +36,9 @@ export const zhTW: I18nMessages = {
   totpTitle: '離線 2FA 動態驗證碼工具',
   totpSubtitle: '採用 RFC 6238 瀏覽器原生 Web Crypto 本地計算，金鑰絕不上傳伺服器。',
   languageLabel: '切換語言',
+  skipToMain: '跳至主要內容',
+  footerTerms: '服務條款',
+  footerPrivacy: '隱私權政策',
+  footerRefund: '退款與售後政策',
+  loadMoreProducts: '繼續載入剩餘商品（還有 {remaining} 款）',
 };

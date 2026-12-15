@@ -1,15 +1,22 @@
 import { resolveLocalizedField } from '@shared/domain/i18n';
 import { LayoutGrid, LayoutList, Loader2, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { AnnouncementTicker } from '../components/AnnouncementTicker';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+const AnnouncementTicker = lazy(() =>
+  import('../components/AnnouncementTicker').then((m) => ({ default: m.AnnouncementTicker }))
+);
+
 import { CategorySidebar } from '../components/CategorySidebar';
 import { ProductCard } from '../components/ProductCard';
 import { getStorefrontAgentRate } from '../features/storefront/agent-pricing';
 import { fmt, useI18n } from '../i18n';
 import { useStorefrontI18n } from '../i18n/namespaces/storefront';
 import { CATALOG_TAG_FILTERS } from '../i18n/namespaces/storefront/tag-filters';
+import { prefetchSmartSearchChunk, scheduleStorefrontIdlePrefetch } from '../lib/routePrefetch';
 import { useProductsQuery } from '../queries/storefront.queries';
 import type { Announcement, BootstrapPayload, UserProfile } from '../types';
+
+export const CATALOG_RENDER_BATCH = 48;
 
 interface CatalogPageProps {
   bootstrap: BootstrapPayload | null;
@@ -33,8 +40,10 @@ export function CatalogPage({
   const [activeCategory, setActiveCategory] = useState<string>('featured');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
-      const saved = localStorage.getItem('accthub_view_mode');
-      if (saved === 'list' || saved === 'grid') return saved;
+      if (typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem('accthub_view_mode');
+        if (saved === 'list' || saved === 'grid') return saved;
+      }
     } catch (err) {
       console.warn('Failed to read view mode:', err);
     }
@@ -64,6 +73,48 @@ export function CatalogPage({
   });
   const products = productsQuery.data?.items ?? [];
   const loading = productsQuery.isLoading;
+  const [visibleCount, setVisibleCount] = useState<number>(CATALOG_RENDER_BATCH);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  // 切换分类、标签或提交搜索时重置首帧渐进挂载窗口，保障数百商品目录首帧挂载 < 4ms
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在筛选维度变化时重置渲染窗口
+  useEffect(() => {
+    setVisibleCount(CATALOG_RENDER_BATCH);
+  }, [activeCategory, appliedQuery, activeTag]);
+
+  // 目录首屏数据就绪后，利用浏览器空闲帧预热商品详情与查单路由
+  useEffect(() => {
+    if (loading) return;
+    return scheduleStorefrontIdlePrefetch();
+  }, [loading]);
+
+  const hasMoreProducts = products.length > visibleCount;
+  const visibleProducts = useMemo(
+    () => (hasMoreProducts ? products.slice(0, visibleCount) : products),
+    [hasMoreProducts, products, visibleCount]
+  );
+
+  useEffect(() => {
+    if (!hasMoreProducts || typeof IntersectionObserver === 'undefined') return;
+    const node = loadMoreRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(products.length, prev + CATALOG_RENDER_BATCH));
+        }
+      },
+      { rootMargin: '480px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMoreProducts, products.length]);
+
+  const handleSelectCategory = useCallback((slug: string) => {
+    setAppliedQuery('');
+    setSearchInput('');
+    setActiveCategory(slug);
+  }, []);
 
   const activeCategoryMeta = useMemo(() => {
     if (appliedQuery) {
@@ -76,12 +127,12 @@ export function CatalogPage({
     if (activeCategory === 'featured') {
       return {
         eyebrow: 'CURATED CATALOG',
-        title:
-          locale === 'zh-CN'
-            ? t.featured
-            : bootstrap?.settings?.hero_title_en && locale === 'en'
-              ? bootstrap.settings.hero_title_en
-              : t.featured,
+        title: resolveLocalizedField({
+          locale,
+          baseZh: t.featured,
+          legacyEn: bootstrap?.settings?.hero_title_en || t.featured,
+          field: 'title',
+        }),
         subtitle: resolveLocalizedField({
           locale,
           baseZh: bootstrap?.settings?.hero_subtitle || '',
@@ -137,20 +188,24 @@ export function CatalogPage({
   const banner = bootstrap?.settings?.announcement_banner;
   const tickerEnabled = (bootstrap?.settings?.ticker_enabled ?? 'true') !== 'false';
   const tickerIncludeNotices = (bootstrap?.settings?.ticker_include_notices ?? 'true') !== 'false';
+  const tickerAnnouncements = tickerIncludeNotices ? bootstrap?.announcements || [] : [];
+  const hasTickerContent = Boolean(banner?.trim() || tickerAnnouncements.length > 0);
   const showSmartBar = bootstrap?.settings?.show_smart_bar !== 'false';
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
       {/* Multi-Notice Scrolling Ticker Bar */}
-      {tickerEnabled && (
-        <AnnouncementTicker
-          announcements={tickerIncludeNotices ? bootstrap?.announcements || [] : []}
-          extraBannerText={banner}
-          mode={bootstrap?.settings?.ticker_mode || 'vertical'}
-          onOpenAll={onOpenAnnouncements}
-          onSelectAnnouncement={onSelectAnnouncement}
-          onOpenWelcomePopup={onOpenWelcomePopup}
-        />
+      {tickerEnabled && hasTickerContent && (
+        <Suspense fallback={null}>
+          <AnnouncementTicker
+            announcements={tickerAnnouncements}
+            extraBannerText={banner}
+            mode={bootstrap?.settings?.ticker_mode || 'vertical'}
+            onOpenAll={onOpenAnnouncements}
+            onSelectAnnouncement={onSelectAnnouncement}
+            onOpenWelcomePopup={onOpenWelcomePopup}
+          />
+        </Suspense>
       )}
 
       {/* Main Two-Column Layout: Grouped Category Sidebar + Main Product Area */}
@@ -159,11 +214,7 @@ export function CatalogPage({
           groups={bootstrap?.groups || []}
           counts={bootstrap?.counts || { featured: 0, all: 0 }}
           activeCategory={appliedQuery ? '' : activeCategory}
-          onSelectCategory={(slug) => {
-            setAppliedQuery('');
-            setSearchInput('');
-            setActiveCategory(slug);
-          }}
+          onSelectCategory={handleSelectCategory}
         />
 
         <main className="flex-1 min-w-0 w-full">
@@ -203,9 +254,10 @@ export function CatalogPage({
                   >
                     <Search className="w-3.5 h-3.5 mr-2 shrink-0" style={{ color: 'var(--ink-muted)' }} />
                     <input
-                      type="text"
+                      type="search"
                       value={searchInput}
                       onChange={(e) => setSearchInput(e.target.value)}
+                      aria-label={sf.catSearchPlaceholder}
                       placeholder={sf.catSearchPlaceholder}
                       className="bg-transparent border-0 outline-none text-xs w-36 sm:w-48"
                       style={{ color: 'var(--ink-primary)' }}
@@ -241,6 +293,8 @@ export function CatalogPage({
                   >
                     <button
                       type="button"
+                      aria-pressed={viewMode === 'list'}
+                      aria-label={t.viewList}
                       onClick={() => switchView('list')}
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors"
                       style={{
@@ -249,11 +303,13 @@ export function CatalogPage({
                         boxShadow: viewMode === 'list' ? '0 1px 3px rgb(0 0 0 / 0.08)' : 'none',
                       }}
                     >
-                      <LayoutList className="w-3.5 h-3.5" />
+                      <LayoutList className="w-3.5 h-3.5" aria-hidden="true" />
                       <span className="hidden sm:inline">{t.viewList}</span>
                     </button>
                     <button
                       type="button"
+                      aria-pressed={viewMode === 'grid'}
+                      aria-label={t.viewGrid}
                       onClick={() => switchView('grid')}
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors"
                       style={{
@@ -288,6 +344,7 @@ export function CatalogPage({
                       <button
                         key={tagItem.key}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setActiveTag(tagItem.value)}
                         className="px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors"
                         style={{
@@ -305,6 +362,8 @@ export function CatalogPage({
                 {showSmartBar && (
                   <button
                     type="button"
+                    onPointerEnter={prefetchSmartSearchChunk}
+                    onFocus={prefetchSmartSearchChunk}
                     onClick={onOpenSearch}
                     className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium cursor-pointer border transition-colors"
                     style={{
@@ -367,7 +426,7 @@ export function CatalogPage({
                   </div>
                 </div>
                 <div>
-                  {products.map((product) => (
+                  {visibleProducts.map((product) => (
                     <ProductCard
                       key={product.id}
                       product={product}
@@ -384,7 +443,7 @@ export function CatalogPage({
                 className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
                 style={{ backgroundColor: 'var(--bg-canvas)' }}
               >
-                {products.map((product) => (
+                {visibleProducts.map((product) => (
                   <ProductCard
                     key={product.id}
                     product={product}
@@ -394,6 +453,24 @@ export function CatalogPage({
                     agentTier={user?.agent_tier}
                   />
                 ))}
+              </div>
+            )}
+            {!loading && hasMoreProducts && (
+              <div
+                ref={loadMoreRef}
+                className="py-4 px-5 border-t flex justify-center"
+                style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-surface)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCount((prev) => Math.min(products.length, prev + CATALOG_RENDER_BATCH))
+                  }
+                  className="px-4 py-1.5 rounded-full border text-xs font-medium cursor-pointer transition-colors"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-secondary)' }}
+                >
+                  {fmt(t.loadMoreProducts, { remaining: products.length - visibleCount })}
+                </button>
               </div>
             )}
           </div>

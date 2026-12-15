@@ -2,13 +2,13 @@
  * 全局直属下级代理专属弹窗宿主（全站任意页面自动检测并全局弹出上级推送的通知）
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { WelcomePopupModal } from '../AppLazyViews';
 import { fmt } from '../i18n';
 import { useAgentI18n } from '../i18n/namespaces/agent';
 import { useAgentNoticesQuery } from '../queries/agent.queries';
 import type { UserProfile } from '../types';
-import { WelcomePopupModal } from './WelcomePopupModal';
 
 interface DownlineGlobalPopupHostProps {
   user: UserProfile | null;
@@ -64,23 +64,25 @@ export function DownlineGlobalPopupHost({ user, welcomePopupOpen }: DownlineGlob
   if (!popupOpen || !upstreamPopup) return null;
 
   return (
-    <WelcomePopupModal
-      open={popupOpen}
-      title={upstreamPopup.title || ag.upstreamPopupDefaultTitle}
-      content={upstreamPopup.content || ''}
-      badge={fmt(ag.upstreamPopupDirectBadge, {
-        source: upstreamPopup.source_name || ag.defaultMainBrand,
-      })}
-      showDismissToday
-      onClose={() => setPopupOpen(false)}
-      onDismissToday={() => {
-        try {
-          const v = upstreamPopup.version || '1';
-          localStorage.setItem(`accthub_dl_popup_dismiss_${v}`, new Date().toISOString().slice(0, 10));
-        } catch (err) {
-          console.warn('Failed to persist upstream popup dismiss state:', err);
-        }
-      }}
-    />
+    <Suspense fallback={null}>
+      <WelcomePopupModal
+        open={popupOpen}
+        title={upstreamPopup.title || ag.upstreamPopupDefaultTitle}
+        content={upstreamPopup.content || ''}
+        badge={fmt(ag.upstreamPopupDirectBadge, {
+          source: upstreamPopup.source_name || ag.defaultMainBrand,
+        })}
+        showDismissToday
+        onClose={() => setPopupOpen(false)}
+        onDismissToday={() => {
+          try {
+            const v = upstreamPopup.version || '1';
+            localStorage.setItem(`accthub_dl_popup_dismiss_${v}`, new Date().toISOString().slice(0, 10));
+          } catch (err) {
+            console.warn('Failed to persist upstream popup dismiss state:', err);
+          }
+        }}
+      />
+    </Suspense>
   );
 }

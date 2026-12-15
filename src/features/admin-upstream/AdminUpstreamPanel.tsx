@@ -1,5 +1,5 @@
 /**
- * 上游直采与多源智能路由中枢主面板（基于 TanStack Query v5，仅总管理员可见）
+ * 上游直采与多源智能路由中枢主面板（首屏仅加载货源池视图，子分栏与连接器配置抽屉按需懒加载）
  */
 
 import {
@@ -13,7 +13,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { UpstreamItemRecord, UpstreamSourceRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
@@ -24,14 +24,21 @@ import {
   useUpstreamLedgerQuery,
   useUpstreamSourcesQuery,
 } from '../../queries/upstream.queries';
-import { UpstreamBindingsTable } from './UpstreamBindingsTable';
-import { type AdminProductBrief, UpstreamBindSkuCard } from './UpstreamBindSkuCard';
-import { UpstreamItemsTable } from './UpstreamItemsTable';
-import { UpstreamJsonDrawer } from './UpstreamJsonDrawer';
-import { UpstreamLedgerTab } from './UpstreamLedgerTab';
-import { UpstreamLogsTab } from './UpstreamLogsTab';
-import { UpstreamSourceDrawer } from './UpstreamSourceDrawer';
+import type { AdminProductBrief } from './UpstreamBindSkuCard';
 import { UpstreamSourcesTab } from './UpstreamSourcesTab';
+
+const loadCatalogTab = () => import('./UpstreamCatalogTab');
+const loadLedgerTab = () => import('./UpstreamLedgerTab').then((m) => ({ default: m.UpstreamLedgerTab }));
+const loadLogsTab = () => import('./UpstreamLogsTab').then((m) => ({ default: m.UpstreamLogsTab }));
+const loadSourceDrawer = () =>
+  import('./UpstreamSourceDrawer').then((m) => ({ default: m.UpstreamSourceDrawer }));
+const loadJsonDrawer = () => import('./UpstreamJsonDrawer').then((m) => ({ default: m.UpstreamJsonDrawer }));
+
+const LazyUpstreamCatalogTab = lazy(loadCatalogTab);
+const LazyUpstreamLedgerTab = lazy(loadLedgerTab);
+const LazyUpstreamLogsTab = lazy(loadLogsTab);
+const LazyUpstreamSourceDrawer = lazy(loadSourceDrawer);
+const LazyUpstreamJsonDrawer = lazy(loadJsonDrawer);
 
 interface AdminUpstreamPanelProps {
   categories: Array<{ id: number; name: string }>;
@@ -41,6 +48,12 @@ interface AdminUpstreamPanelProps {
 }
 
 type PanelView = 'sources' | 'catalog' | 'ledger' | 'logs';
+
+function prefetchViewChunk(view: PanelView): void {
+  if (view === 'catalog') void loadCatalogTab();
+  else if (view === 'ledger') void loadLedgerTab();
+  else if (view === 'logs') void loadLogsTab();
+}
 
 export function AdminUpstreamPanel({
   categories,
@@ -59,8 +72,8 @@ export function AdminUpstreamPanel({
 
   const sourcesQuery = useUpstreamSourcesQuery(true);
   const bindingsQuery = useUpstreamBindingsQuery(undefined, true);
-  const itemsQuery = useUpstreamItemsQuery(selectedSourceId);
-  const ledgerQuery = useUpstreamLedgerQuery(true);
+  const itemsQuery = useUpstreamItemsQuery(view === 'catalog' ? selectedSourceId : null);
+  const ledgerQuery = useUpstreamLedgerQuery(view === 'ledger');
   const syncSourceMutation = useSyncUpstreamSourceMutation();
 
   const sources = sourcesQuery.data?.sources ?? [];
@@ -79,23 +92,36 @@ export function AdminUpstreamPanel({
     }
   }, [sources, selectedSourceId]);
 
-  const handleSyncSource = async (src: UpstreamSourceRecord) => {
-    setSyncingId(src.id);
-    try {
-      const res = await syncSourceMutation.mutateAsync(src.id);
-      showToast(
-        res.alerts?.length
-          ? `${res.message}${fmt(au.syncAlertsSuffix, { count: res.alerts.length })}`
-          : res.message
-      );
-      setSelectedSourceId(src.id);
-      onStorefrontUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : au.syncFailedFallback);
-    } finally {
-      setSyncingId(null);
-    }
-  };
+  const handleSyncSource = useCallback(
+    async (src: UpstreamSourceRecord) => {
+      setSyncingId(src.id);
+      try {
+        const res = await syncSourceMutation.mutateAsync(src.id);
+        showToast(
+          res.alerts?.length
+            ? `${res.message}${fmt(au.syncAlertsSuffix, { count: res.alerts.length })}`
+            : res.message
+        );
+        setSelectedSourceId(src.id);
+        onStorefrontUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : au.syncFailedFallback);
+      } finally {
+        setSyncingId(null);
+      }
+    },
+    [au.syncAlertsSuffix, au.syncFailedFallback, onStorefrontUpdated, showToast, syncSourceMutation]
+  );
+
+  const handleEditSource = useCallback((src: UpstreamSourceRecord) => {
+    setEditingSourceMeta(src);
+    setEditingSourceId(src.id);
+  }, []);
+
+  const handleInspectItem = useCallback((item: UpstreamItemRecord) => {
+    void loadJsonDrawer();
+    setInspectItem(item);
+  }, []);
 
   if (sourcesQuery.isLoading && sources.length === 0) {
     return (
@@ -128,6 +154,13 @@ export function AdminUpstreamPanel({
   }
 
   const totalExceptions = summary.pending_orders + summary.failed_orders;
+
+  const subTabFallback = (
+    <div className="paper-card rounded-2xl p-10 flex items-center justify-center gap-2 text-xs">
+      <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+      {au.loadingText}
+    </div>
+  );
 
   return (
     <div className="space-y-5">
@@ -176,9 +209,11 @@ export function AdminUpstreamPanel({
                 <button
                   key={t.id}
                   type="button"
+                  onMouseEnter={() => prefetchViewChunk(t.id)}
+                  onFocus={() => prefetchViewChunk(t.id)}
                   onClick={() => {
                     setView(t.id);
-                    if (t.id === 'ledger') void ledgerQuery.refetch();
+                    if (t.id === 'ledger' && ledgerQuery.data) void ledgerQuery.refetch();
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors"
                   style={{
@@ -201,6 +236,8 @@ export function AdminUpstreamPanel({
 
         <button
           type="button"
+          onMouseEnter={() => void loadSourceDrawer()}
+          onFocus={() => void loadSourceDrawer()}
           onClick={() => {
             setEditingSourceMeta(null);
             setEditingSourceId('new');
@@ -217,83 +254,83 @@ export function AdminUpstreamPanel({
         <UpstreamSourcesTab
           sources={sources}
           syncingId={syncingId}
-          onEditSource={(src) => {
-            setEditingSourceMeta(src);
-            setEditingSourceId(src.id);
-          }}
+          onEditSource={handleEditSource}
           onSyncSource={handleSyncSource}
           showToast={showToast}
         />
       )}
 
       {view === 'catalog' && (
-        <div className="space-y-6">
-          <UpstreamBindingsTable
+        <Suspense fallback={subTabFallback}>
+          <LazyUpstreamCatalogTab
             bindings={bindings}
-            onStorefrontUpdated={onStorefrontUpdated}
-            showToast={showToast}
-          />
-
-          <UpstreamItemsTable
             sources={sources}
             selectedSourceId={selectedSourceId}
             items={items}
             itemsLoading={itemsQuery.isLoading}
             syncingId={syncingId}
-            hasLocalProducts={products.length > 0}
+            products={products}
+            bindModalItem={bindModalItem}
             onSelectSource={setSelectedSourceId}
             onSyncSource={handleSyncSource}
-            onInspectItem={setInspectItem}
+            onInspectItem={handleInspectItem}
             onOpenBindModal={setBindModalItem}
+            onCloseBindModal={() => setBindModalItem(null)}
             onStorefrontUpdated={onStorefrontUpdated}
             showToast={showToast}
           />
-
-          <UpstreamBindSkuCard
-            item={bindModalItem}
-            products={products}
-            onClose={() => setBindModalItem(null)}
-            onStorefrontUpdated={onStorefrontUpdated}
-            showToast={showToast}
-          />
-        </div>
+        </Suspense>
       )}
 
       {view === 'ledger' && (
-        <UpstreamLedgerTab
-          profitSummary={
-            ledgerQuery.data?.profit_summary ?? {
-              delivered_count: 0,
-              gross_revenue: 0,
-              total_commission: 0,
-              total_upstream_cost: 0,
-              net_profit: 0,
+        <Suspense fallback={subTabFallback}>
+          <LazyUpstreamLedgerTab
+            profitSummary={
+              ledgerQuery.data?.profit_summary ?? {
+                delivered_count: 0,
+                gross_revenue: 0,
+                total_commission: 0,
+                total_upstream_cost: 0,
+                net_profit: 0,
+              }
             }
-          }
-          exceptionOrders={ledgerQuery.data?.exception_orders ?? []}
-          upOrders={ledgerQuery.data?.upstream_orders ?? []}
-          sources={sources}
-          ledgerLoading={ledgerQuery.isFetching}
-          onRefresh={async () => {
-            await ledgerQuery.refetch();
-          }}
-          showToast={showToast}
-        />
+            exceptionOrders={ledgerQuery.data?.exception_orders ?? []}
+            upOrders={ledgerQuery.data?.upstream_orders ?? []}
+            sources={sources}
+            ledgerLoading={ledgerQuery.isFetching}
+            onRefresh={async () => {
+              await ledgerQuery.refetch();
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
       )}
 
-      {view === 'logs' && <UpstreamLogsTab logs={logs} />}
+      {view === 'logs' && (
+        <Suspense fallback={subTabFallback}>
+          <LazyUpstreamLogsTab logs={logs} />
+        </Suspense>
+      )}
 
-      <UpstreamSourceDrawer
-        editingSourceId={editingSourceId}
-        editingSourceMeta={editingSourceMeta}
-        categories={categories}
-        onClose={() => setEditingSourceId(null)}
-        onSaved={(targetId) => setSelectedSourceId(targetId)}
-        onStorefrontUpdated={onStorefrontUpdated}
-        showToast={showToast}
-      />
+      {editingSourceId !== null && (
+        <Suspense fallback={null}>
+          <LazyUpstreamSourceDrawer
+            editingSourceId={editingSourceId}
+            editingSourceMeta={editingSourceMeta}
+            categories={categories}
+            onClose={() => setEditingSourceId(null)}
+            onSaved={(targetId) => setSelectedSourceId(targetId)}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
 
-      <UpstreamJsonDrawer inspectItem={inspectItem} onClose={() => setInspectItem(null)} />
+      {inspectItem !== null && (
+        <Suspense fallback={null}>
+          <LazyUpstreamJsonDrawer inspectItem={inspectItem} onClose={() => setInspectItem(null)} />
+        </Suspense>
+      )}
     </div>
   );
 }

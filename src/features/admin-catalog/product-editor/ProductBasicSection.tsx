@@ -5,10 +5,10 @@
 import { discountDisplay } from '@shared/domain/money';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import type React from 'react';
+import { memo, useMemo } from 'react';
 import { BrandBadge, buildBrandIconOptions, resolveBrandTint } from '../../../components/BrandIcon';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
-import { useRiskControlI18n } from '../../../i18n/namespaces/risk-control';
 import { useUiKitI18n } from '../../../i18n/namespaces/ui-kit';
 import { ProductWarrantyBox } from './ProductWarrantyBox';
 import type { EditableProduct, ProductMarginCheck } from './product-editor.types';
@@ -23,7 +23,7 @@ interface ProductBasicSectionProps {
   marginCheck: ProductMarginCheck;
 }
 
-export function ProductBasicSection({
+export const ProductBasicSection = memo(function ProductBasicSection({
   draft,
   setDraft,
   tagsText,
@@ -33,10 +33,12 @@ export function ProductBasicSection({
   marginCheck,
 }: ProductBasicSectionProps) {
   const ape = useAdminProductEditorI18n();
-  const rf = useRiskControlI18n();
   const ui = useUiKitI18n();
-  const brandIconOptions = buildBrandIconOptions(ui);
-  const tierDisplay = { tierName: lowestTier.name, ...discountDisplay(lowestTier.discount_rate) };
+  const brandIconOptions = useMemo(() => buildBrandIconOptions(ui), [ui]);
+  const tierDisplay = useMemo(
+    () => ({ tierName: lowestTier.name, ...discountDisplay(lowestTier.discount_rate) }),
+    [lowestTier.discount_rate, lowestTier.name]
+  );
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <div className="sm:col-span-2">
@@ -312,11 +314,11 @@ export function ProductBasicSection({
         className="sm:col-span-2 p-4 rounded-xl border space-y-3"
         style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
       >
-        <div className="text-xs font-semibold">{rf.prodRulesHeading}</div>
+        <div className="text-xs font-semibold">{ape.peRulesHeading}</div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <div className="block text-[11px] font-medium mb-1" style={{ color: 'var(--ink-secondary)' }}>
-              {rf.prodMinQtyLabel}
+              {ape.peMinQtyLabel}
             </div>
             <input
               type="number"
@@ -329,7 +331,7 @@ export function ProductBasicSection({
           </div>
           <div>
             <div className="block text-[11px] font-medium mb-1" style={{ color: 'var(--ink-secondary)' }}>
-              {rf.prodMaxQtyLabel}
+              {ape.peMaxQtyLabel}
             </div>
             <input
               type="number"
@@ -347,7 +349,7 @@ export function ProductBasicSection({
             checked={Boolean(draft.require_login)}
             onChange={(e) => setDraft({ ...draft, require_login: e.target.checked })}
           />
-          {rf.prodRequireLoginLabel}
+          {ape.peRequireLoginLabel}
         </label>
       </div>
 
@@ -381,4 +383,4 @@ export function ProductBasicSection({
       </div>
     </div>
   );
-}
+});

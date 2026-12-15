@@ -67,6 +67,7 @@ export function RichTextToolbar({
           onClick={() => onExec('formatBlock', 'H2')}
           className={TOOL_BTN_CLASS}
           title={ui.toolH2}
+          aria-label={ui.toolH2}
         >
           <Heading2 className="w-4 h-4" />
         </button>
@@ -75,13 +76,24 @@ export function RichTextToolbar({
           onClick={() => onExec('formatBlock', 'H3')}
           className={TOOL_BTN_CLASS}
           title={ui.toolH3}
+          aria-label={ui.toolH3}
         >
           <Heading3 className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-color)' }} />
+        <span
+          aria-hidden="true"
+          className="w-px h-4 mx-1"
+          style={{ backgroundColor: 'var(--border-color)' }}
+        />
 
-        <button type="button" onClick={() => onExec('bold')} className={TOOL_BTN_CLASS} title={ui.toolBold}>
+        <button
+          type="button"
+          onClick={() => onExec('bold')}
+          className={TOOL_BTN_CLASS}
+          title={ui.toolBold}
+          aria-label={ui.toolBold}
+        >
           <Bold className="w-4 h-4" />
         </button>
         <button
@@ -89,6 +101,7 @@ export function RichTextToolbar({
           onClick={() => onExec('italic')}
           className={TOOL_BTN_CLASS}
           title={ui.toolItalic}
+          aria-label={ui.toolItalic}
         >
           <Italic className="w-4 h-4" />
         </button>
@@ -97,17 +110,23 @@ export function RichTextToolbar({
           onClick={() => onExec('underline')}
           className={TOOL_BTN_CLASS}
           title={ui.toolUnderline}
+          aria-label={ui.toolUnderline}
         >
           <Underline className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-color)' }} />
+        <span
+          aria-hidden="true"
+          className="w-px h-4 mx-1"
+          style={{ backgroundColor: 'var(--border-color)' }}
+        />
 
         <button
           type="button"
           onClick={() => onExec('insertUnorderedList')}
           className={TOOL_BTN_CLASS}
           title={ui.toolUl}
+          aria-label={ui.toolUl}
         >
           <List className="w-4 h-4" />
         </button>
@@ -116,6 +135,7 @@ export function RichTextToolbar({
           onClick={() => onExec('insertOrderedList')}
           className={TOOL_BTN_CLASS}
           title={ui.toolOl}
+          aria-label={ui.toolOl}
         >
           <ListOrdered className="w-4 h-4" />
         </button>
@@ -124,6 +144,7 @@ export function RichTextToolbar({
           onClick={() => onExec('formatBlock', 'BLOCKQUOTE')}
           className={TOOL_BTN_CLASS}
           title={ui.toolQuote}
+          aria-label={ui.toolQuote}
         >
           <Quote className="w-4 h-4" />
         </button>
@@ -136,6 +157,7 @@ export function RichTextToolbar({
           }
           className={TOOL_BTN_CLASS}
           title={ui.toolCode}
+          aria-label={ui.toolCode}
         >
           <Code className="w-4 h-4" />
         </button>
@@ -144,11 +166,16 @@ export function RichTextToolbar({
           onClick={() => onInsertHtml('<hr /><p><br /></p>')}
           className={TOOL_BTN_CLASS}
           title={ui.toolHr}
+          aria-label={ui.toolHr}
         >
           <Minus className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-color)' }} />
+        <span
+          aria-hidden="true"
+          className="w-px h-4 mx-1"
+          style={{ backgroundColor: 'var(--border-color)' }}
+        />
 
         <input
           ref={fileInputRef}
@@ -169,15 +196,31 @@ export function RichTextToolbar({
           <span>{uploading ? ui.toolUploading : ui.toolUpload}</span>
         </button>
 
-        <button type="button" onClick={onToggleImageModal} className={TOOL_BTN_CLASS} title={ui.toolExtImg}>
+        <button
+          type="button"
+          onClick={onToggleImageModal}
+          className={TOOL_BTN_CLASS}
+          title={ui.toolExtImg}
+          aria-label={ui.toolExtImg}
+        >
           <ImagePlus className="w-4 h-4" />
         </button>
 
-        <button type="button" onClick={onToggleLinkModal} className={TOOL_BTN_CLASS} title={ui.toolLink}>
+        <button
+          type="button"
+          onClick={onToggleLinkModal}
+          className={TOOL_BTN_CLASS}
+          title={ui.toolLink}
+          aria-label={ui.toolLink}
+        >
           <Link2 className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-4 mx-1" style={{ backgroundColor: 'var(--border-color)' }} />
+        <span
+          aria-hidden="true"
+          className="w-px h-4 mx-1"
+          style={{ backgroundColor: 'var(--border-color)' }}
+        />
 
         <button
           type="button"
@@ -185,6 +228,7 @@ export function RichTextToolbar({
           className={TOOL_BTN_CLASS}
           style={{ color: 'var(--success)' }}
           title={ui.toolTipCard}
+          aria-label={ui.toolTipCard}
         >
           <Sparkles className="w-4 h-4" />
         </button>
@@ -194,6 +238,7 @@ export function RichTextToolbar({
           className={TOOL_BTN_CLASS}
           style={{ color: 'var(--warning)' }}
           title={ui.toolWarnCard}
+          aria-label={ui.toolWarnCard}
         >
           <AlertTriangle className="w-4 h-4" />
         </button>
@@ -202,6 +247,7 @@ export function RichTextToolbar({
           onClick={() => onInsertHtml(ui.tplTableCardHtml)}
           className={TOOL_BTN_CLASS}
           title={ui.toolTableCard}
+          aria-label={ui.toolTableCard}
         >
           <Table className="w-4 h-4" />
         </button>
@@ -221,6 +267,7 @@ export function RichTextToolbar({
           <button
             key={m}
             type="button"
+            aria-pressed={mode === m}
             onClick={() => onModeChange(m)}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium cursor-pointer"
             style={{

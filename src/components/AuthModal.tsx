@@ -1,4 +1,4 @@
-import { Loader2, Sparkles, X } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { authApi } from '../api/auth.api';
@@ -9,7 +9,7 @@ import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { useRiskControlI18n } from '../i18n/namespaces/risk-control';
 import { toast } from '../lib/toast';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 import {
   useForgotPasswordMutation,
   useLoginMutation,
@@ -17,6 +17,7 @@ import {
   useResetPasswordMutation,
 } from '../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../types';
+import { AuthDemoShortcuts } from './AuthDemoShortcuts';
 import { TurnstileWidget } from './TurnstileWidget';
 
 interface AuthModalProps {
@@ -45,6 +46,8 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
   const [error, setError] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
+  const submitBusyRef = useRef(false);
+  const sendCodeBusyRef = useRef(false);
 
   const loginMutation = useLoginMutation();
   const registerMutation = useRegisterMutation();
@@ -84,7 +87,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
       } catch {
         // 忽略存储异常
       }
-      dialog.showModal();
+      openDialogModal(dialog);
     } else if (!open && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
@@ -106,7 +109,8 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
       setError(m.authEmailErr);
       return;
     }
-    if (codeCooldownSec > 0 || sendingCode) return;
+    if (codeCooldownSec > 0 || sendingCode || sendCodeBusyRef.current) return;
+    sendCodeBusyRef.current = true;
     setError('');
     try {
       await forgotMutation.mutateAsync(trimmedEmail);
@@ -115,11 +119,15 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
       toast.success(rf.authCodeSentToast);
     } catch (err) {
       setError(err instanceof Error ? err.message : m.authOpFailed);
+    } finally {
+      sendCodeBusyRef.current = false;
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitBusyRef.current || loading) return;
+    submitBusyRef.current = true;
     setError('');
     setLoading(true);
     try {
@@ -128,10 +136,13 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
           email: email.trim(),
           code: resetCode.trim(),
           new_password: password,
+          totp_code: totpCode || undefined,
         });
         toast.success(rf.authResetSuccessToast);
         setPassword('');
         setResetCode('');
+        setTotpCode('');
+        setTotpRequired(false);
         setCodeSent(false);
         switchMode('login');
         return;
@@ -168,6 +179,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
       setError(err instanceof Error ? err.message : m.authOpFailed);
       setTurnstileReset((n) => n + 1);
     } finally {
+      submitBusyRef.current = false;
       setLoading(false);
     }
   };
@@ -232,50 +244,12 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
 
         {/* Demo account shortcuts: completely hidden on real white-label sub-agent domains */}
         {__ACCTHUB_SANDBOX__ && !isRealSubDomain && (
-          <div
-            className="mt-4 p-3 rounded-xl border text-xs"
-            style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-          >
-            <div
-              className="flex items-center gap-1.5 font-medium mb-2"
-              style={{ color: 'var(--ink-secondary)' }}
-            >
-              <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-              {isSubAgentSite ? m.authPreviewShortcuts : m.authDemoShortcuts}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {!isSubAgentSite && (
-                <button
-                  type="button"
-                  onClick={() => quickFillDemo('member')}
-                  className="px-2.5 py-1 rounded-lg border font-medium cursor-pointer"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  {m.authMemberBtn}
-                </button>
-              )}
-              {(!isSubAgentSite || bootstrap?.tenant?.slug === 'studio') && (
-                <button
-                  type="button"
-                  onClick={() => quickFillDemo('agent')}
-                  className="px-2.5 py-1 rounded-lg border font-medium cursor-pointer"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  {isSubAgentSite ? m.authOwnerBtn : m.authAgentBtn}
-                </button>
-              )}
-              {!isSubAgentSite && (
-                <button
-                  type="button"
-                  onClick={() => quickFillDemo('admin')}
-                  className="px-2.5 py-1 rounded-lg border font-medium cursor-pointer"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  {m.authAdminBtn}
-                </button>
-              )}
-            </div>
-          </div>
+          <AuthDemoShortcuts
+            isSubAgentSite={isSubAgentSite}
+            tenantSlug={bootstrap?.tenant?.slug}
+            dict={m}
+            onQuickFill={quickFillDemo}
+          />
         )}
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -449,7 +423,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
             </div>
           </div>
 
-          {mode === 'login' && totpRequired && (
+          {(mode === 'login' || mode === 'forgot') && totpRequired && (
             <div
               className="p-3.5 rounded-xl border space-y-2"
               style={{ borderColor: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
@@ -467,6 +441,8 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
               <input
                 id="auth-totp-code"
                 type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 required
                 pattern="\d{6}"
                 maxLength={6}
@@ -480,6 +456,7 @@ export function AuthModal({ open, bootstrap, onClose, onSuccess }: AuthModalProp
 
           {error && (
             <div
+              role="alert"
               className="p-3 rounded-xl text-xs font-medium"
               style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
             >

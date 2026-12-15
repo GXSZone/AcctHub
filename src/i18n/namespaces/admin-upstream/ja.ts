@@ -212,4 +212,11 @@ export const adminUpstreamJa: AdminUpstreamDict = {
 
   copiedBtn: 'コピー済',
   copyJsonBtn: 'JSON コピー',
+
+  adapterMockShort: '検証サンドボックス',
+  adapterAcgShort: 'AcgFaka',
+  adapterDujiaokaShort: '独角/彩虹',
+  adapterAccthubShort: 'AcctHub 連携',
+  adapterGenericShort: 'カスタム HTTP',
+  loadMoreItemsBtn: 'さらに読み込む（残り {remaining} 件）',
 };

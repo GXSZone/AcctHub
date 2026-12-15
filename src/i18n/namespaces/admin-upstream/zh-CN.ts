@@ -216,6 +216,14 @@ export const adminUpstreamZhCN = {
   // UpstreamJsonDrawer
   copiedBtn: '已复制',
   copyJsonBtn: '复制 JSON',
+
+  // Adapter short badges & progressive table windowing
+  adapterMockShort: '仿真沙盒',
+  adapterAcgShort: '异次元协议',
+  adapterDujiaokaShort: '独角/彩虹协议',
+  adapterAccthubShort: 'AcctHub 互联',
+  adapterGenericShort: '自定义 HTTP',
+  loadMoreItemsBtn: '继续加载更多商品（剩余 {remaining} 项）',
 };
 
 export type AdminUpstreamDict = typeof adminUpstreamZhCN;

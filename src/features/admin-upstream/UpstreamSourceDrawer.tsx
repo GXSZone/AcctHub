@@ -2,21 +2,32 @@
  * 上游货源连接器配置侧滑抽屉（4 标签页组合、保存与保存并同步）
  */
 
-import { Code2, Filter, PlugZap, RefreshCw, Save, Sliders, X } from 'lucide-react';
+import { Code2, Filter, Loader2, PlugZap, RefreshCw, Save, Sliders, X } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { UpstreamSourceInput, UpstreamSourceRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamDrawerI18n } from '../../i18n/namespaces/admin-upstream-drawer';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import {
   useCreateUpstreamSourceMutation,
   useSyncUpstreamSourceMutation,
   useUpdateUpstreamSourceMutation,
 } from '../../queries/upstream.queries';
 import { UpstreamDrawerConnectionTab } from './UpstreamDrawerConnectionTab';
-import { UpstreamDrawerProtocolTab } from './UpstreamDrawerProtocolTab';
-import { UpstreamDrawerFiltersTab, UpstreamDrawerPricingTab } from './UpstreamDrawerRulesTab';
+
+const loadProtocolTab = () =>
+  import('./UpstreamDrawerProtocolTab').then((m) => ({ default: m.UpstreamDrawerProtocolTab }));
+const loadRulesModule = () => import('./UpstreamDrawerRulesTab');
+const LazyUpstreamDrawerProtocolTab = lazy(loadProtocolTab);
+const LazyUpstreamDrawerFiltersTab = lazy(() =>
+  loadRulesModule().then((m) => ({ default: m.UpstreamDrawerFiltersTab }))
+);
+const LazyUpstreamDrawerPricingTab = lazy(() =>
+  loadRulesModule().then((m) => ({ default: m.UpstreamDrawerPricingTab }))
+);
+
 import { emptySourceDraft, type SourceEditorDraft } from './upstream-constants';
 
 type DrawerTab = 'connection' | 'protocol' | 'filters' | 'pricing';
@@ -108,6 +119,7 @@ export function UpstreamSourceDrawer({
   showToast,
 }: UpstreamSourceDrawerProps) {
   const d = useAdminUpstreamDrawerI18n();
+  const m = useCommonModalsI18n();
   const createSourceMutation = useCreateUpstreamSourceMutation();
   const updateSourceMutation = useUpdateUpstreamSourceMutation();
   const syncSourceMutation = useSyncUpstreamSourceMutation();
@@ -144,7 +156,7 @@ export function UpstreamSourceDrawer({
     const dlg = drawerRef.current;
     if (!dlg) return;
     if (editingSourceId !== null) {
-      if (!dlg.open) dlg.showModal();
+      openDialogModal(dlg);
     } else if (dlg.open) {
       dlg.close();
     }
@@ -318,6 +330,7 @@ export function UpstreamSourceDrawer({
   return (
     <dialog
       ref={drawerRef}
+      aria-labelledby="upstream-source-drawer-title"
       {...({ closedby: 'any' } as Record<string, string>)}
       className="acct-dialog acct-drawer"
       style={{ maxWidth: 'min(96vw, 48rem)' }}
@@ -334,7 +347,7 @@ export function UpstreamSourceDrawer({
             >
               UPSTREAM CONNECTOR ENGINE
             </div>
-            <h2 className="font-editorial text-xl font-semibold">
+            <h2 id="upstream-source-drawer-title" className="font-editorial text-xl font-semibold">
               {editingSourceId === 'new' && createdSourceId === null
                 ? d.drawerTitleNew
                 : fmt(d.drawerTitleEdit, { name: sourceDraft.name })}
@@ -342,6 +355,7 @@ export function UpstreamSourceDrawer({
           </div>
           <button
             type="button"
+            aria-label={m.closeBtnAria}
             onClick={closeEditorDrawer}
             className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
@@ -361,6 +375,14 @@ export function UpstreamSourceDrawer({
               <button
                 key={t.id}
                 type="button"
+                onMouseEnter={() => {
+                  if (t.id === 'protocol') void loadProtocolTab();
+                  else if (t.id === 'filters' || t.id === 'pricing') void loadRulesModule();
+                }}
+                onFocus={() => {
+                  if (t.id === 'protocol') void loadProtocolTab();
+                  else if (t.id === 'filters' || t.id === 'pricing') void loadRulesModule();
+                }}
                 onClick={() => setDrawerTab(t.id)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
                 style={{
@@ -393,31 +415,41 @@ export function UpstreamSourceDrawer({
               editingSourceMeta={editingSourceMeta}
             />
           )}
-          {drawerTab === 'protocol' && (
-            <UpstreamDrawerProtocolTab
-              sourceDraft={sourceDraft}
-              setSourceDraft={setSourceDraft}
-              editingSourceMeta={editingSourceMeta}
-            />
-          )}
-          {drawerTab === 'filters' && (
-            <UpstreamDrawerFiltersTab
-              sourceDraft={sourceDraft}
-              setSourceDraft={setSourceDraft}
-              includeInput={includeInput}
-              setIncludeInput={setIncludeInput}
-              excludeInput={excludeInput}
-              setExcludeInput={setExcludeInput}
-              onAddKeywords={addKeywordChips}
-              onRemoveKeyword={removeKeywordChip}
-            />
-          )}
-          {drawerTab === 'pricing' && (
-            <UpstreamDrawerPricingTab
-              sourceDraft={sourceDraft}
-              setSourceDraft={setSourceDraft}
-              categories={categories}
-            />
+          {drawerTab !== 'connection' && (
+            <Suspense
+              fallback={
+                <div className="py-12 flex justify-center">
+                  <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+                </div>
+              }
+            >
+              {drawerTab === 'protocol' && (
+                <LazyUpstreamDrawerProtocolTab
+                  sourceDraft={sourceDraft}
+                  setSourceDraft={setSourceDraft}
+                  editingSourceMeta={editingSourceMeta}
+                />
+              )}
+              {drawerTab === 'filters' && (
+                <LazyUpstreamDrawerFiltersTab
+                  sourceDraft={sourceDraft}
+                  setSourceDraft={setSourceDraft}
+                  includeInput={includeInput}
+                  setIncludeInput={setIncludeInput}
+                  excludeInput={excludeInput}
+                  setExcludeInput={setExcludeInput}
+                  onAddKeywords={addKeywordChips}
+                  onRemoveKeyword={removeKeywordChip}
+                />
+              )}
+              {drawerTab === 'pricing' && (
+                <LazyUpstreamDrawerPricingTab
+                  sourceDraft={sourceDraft}
+                  setSourceDraft={setSourceDraft}
+                  categories={categories}
+                />
+              )}
+            </Suspense>
           )}
         </div>
 

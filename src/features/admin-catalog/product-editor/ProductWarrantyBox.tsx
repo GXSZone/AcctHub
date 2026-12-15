@@ -2,7 +2,7 @@
  * 商品售后质保规则配置卡片组件
  */
 
-import { buildWarrantySummaryTemplate } from '@shared/index';
+import { buildWarrantySummaryTemplate } from '@shared/domain/warranty';
 import { ShieldCheck } from 'lucide-react';
 import type React from 'react';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';

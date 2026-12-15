@@ -123,7 +123,7 @@ export function AgentPortalHeader({
           <a
             href={storefrontPreviewUrl || storefrontPublicUrl}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium no-underline whitespace-nowrap"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >

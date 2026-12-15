@@ -3,8 +3,13 @@
  */
 
 import { Loader2, RefreshCw, Send } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
+
+const loadTicketOrderCard = () =>
+  import('../../components/TicketOrderCard').then((m) => ({ default: m.TicketOrderCard }));
+const LazyTicketOrderCard = lazy(loadTicketOrderCard);
+
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
@@ -36,8 +41,18 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
   const escalateMutation = useEscalateAgentTicketMutation();
   const activeStoreTicket = ticketDetailQuery.data ?? null;
   const [storeReplyText, setStoreReplyText] = useState('');
+  const replyBusyRef = useRef(false);
+  const escalateBusyRef = useRef(false);
+  const ticketScopeSeqRef = useRef(0);
   const onMarkSeenRef = useRef(onMarkTicketSeen);
   onMarkSeenRef.current = onMarkTicketSeen;
+
+  // 切换工单或返回列表时立即清空回复草稿并推进世代号，避免跨客户工单误发草稿
+  useEffect(() => {
+    void selectedTicketId;
+    ticketScopeSeqRef.current += 1;
+    setStoreReplyText('');
+  }, [selectedTicketId]);
 
   useEffect(() => {
     if (!ticketDetailQuery.error) return;
@@ -116,12 +131,15 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
                   type="button"
                   disabled={escalateMutation.isPending}
                   onClick={async () => {
-                    if (escalateMutation.isPending) return;
+                    if (escalateMutation.isPending || escalateBusyRef.current) return;
+                    escalateBusyRef.current = true;
                     try {
                       await escalateMutation.mutateAsync({ id: activeStoreTicket.ticket.id });
                       onToast(ag.atkEscalatedToast);
                     } catch (err) {
                       toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+                    } finally {
+                      escalateBusyRef.current = false;
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
@@ -146,11 +164,13 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
           </div>
 
           {activeStoreTicket.ticket.order_info ? (
-            <TicketOrderCard
-              order={activeStoreTicket.ticket.order_info}
-              showDeliveredPayload
-              title={ag.atkOrderCardTitle}
-            />
+            <Suspense fallback={null}>
+              <LazyTicketOrderCard
+                order={activeStoreTicket.ticket.order_info}
+                showDeliveredPayload
+                title={ag.atkOrderCardTitle}
+              />
+            </Suspense>
           ) : activeStoreTicket.ticket.order_no ? (
             <div
               className="p-3 rounded-xl border text-xs"
@@ -197,16 +217,22 @@ export function AgentTicketsTab({ seenMap = {}, onMarkTicketSeen, onToast }: Age
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!storeReplyText.trim() || replyMutation.isPending) return;
+              if (!storeReplyText.trim() || replyMutation.isPending || replyBusyRef.current) return;
+              const reqSeq = ticketScopeSeqRef.current;
+              replyBusyRef.current = true;
               try {
                 await replyMutation.mutateAsync({
                   id: activeStoreTicket.ticket.id,
                   content: storeReplyText,
                 });
-                setStoreReplyText('');
+                if (ticketScopeSeqRef.current === reqSeq) {
+                  setStoreReplyText('');
+                }
                 onToast(ag.atkRepliedToast);
               } catch (err) {
                 toast.error(err instanceof Error ? err.message : aa.domActionFailErr);
+              } finally {
+                replyBusyRef.current = false;
               }
             }}
             className="flex gap-2"

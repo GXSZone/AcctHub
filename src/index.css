@@ -647,3 +647,37 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
     animation: none;
   }
 }
+
+.acct-skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 99;
+  padding: 0.5rem 1rem;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+  background-color: var(--ink-primary);
+  color: var(--bg-canvas);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
+  transform: translateY(-200%);
+  transition: transform 150ms ease;
+}
+
+.acct-skip-link:focus,
+.acct-skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.acct-catalog-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+
+.acct-catalog-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 232px;
+}

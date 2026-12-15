@@ -1,16 +1,19 @@
 /**
- * 开放平台与 B2B 批采 API 文档主页面（全量租户化：纯 Host 域名识别、无主站信息泄露）
+ * 开放平台与 B2B 批采 API 文档主页面（全量租户化：纯 Host 域名识别、无主站信息泄露、接口大表按需拆包）
  */
 
-import { BookOpen, KeyRound, Layers, Lock, Terminal } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, KeyRound, Layers, Loader2, Lock, Terminal } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { apiRawRequest, getAuthToken } from '../../api/http';
 import { useTenant } from '../../app/TenantContext';
 import { useDocsI18n } from '../../i18n/namespaces/docs';
 import type { UserProfile } from '../../types';
-import { ApiDocsSidebar } from './ApiDocsSidebar';
-import { ApiEndpointCard, type LiveCallResult } from './ApiEndpointCard';
-import { buildEndpoints, buildGroupMeta, type CodeLang, type EndpointSpec } from './api-docs.catalog';
+import type { LiveCallResult } from './ApiEndpointCard';
+import type { CodeLang, EndpointSpec } from './api-docs.catalog';
+
+const LazyApiDocsCatalogSection = lazy(() =>
+  import('./ApiDocsCatalogSection').then((m) => ({ default: m.ApiDocsCatalogSection }))
+);
 
 const LIVE_COOLDOWN_SEC = 3;
 
@@ -66,25 +69,6 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
     const timer = window.setTimeout(() => setCooldownSec((s) => Math.max(0, s - 1)), 1000);
     return () => window.clearTimeout(timer);
   }, [cooldownSec]);
-
-  const groupMeta = useMemo(() => buildGroupMeta(d), [d]);
-  const endpoints = useMemo(() => buildEndpoints(d), [d]);
-
-  const allowedGroups = useMemo(
-    () => groupMeta.filter((g) => g.id !== 'admin' || isSuperAdmin),
-    [groupMeta, isSuperAdmin]
-  );
-
-  const allowedEndpoints = useMemo(
-    () => endpoints.filter((e) => e.group !== 'admin' || isSuperAdmin),
-    [endpoints, isSuperAdmin]
-  );
-
-  const visibleEndpoints = useMemo(
-    () =>
-      activeGroup === 'all' ? allowedEndpoints : allowedEndpoints.filter((e) => e.group === activeGroup),
-    [activeGroup, allowedEndpoints]
-  );
 
   if (isSubAgent && !capabilities.show_api_docs && !isOwnerAgent) {
     return (
@@ -191,170 +175,170 @@ export function ApiDocsPage({ user }: { user: UserProfile | null }) {
     }
   };
 
-  return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8">
-      <div className="flex flex-col lg:flex-row items-start gap-8">
-        <ApiDocsSidebar
-          activeGroup={activeGroup}
-          allowedGroups={allowedGroups}
-          allowedCount={allowedEndpoints.length}
-          visibleEndpoints={visibleEndpoints}
-          onSelectGroup={setActiveGroup}
-        />
+  const heroSection = (
+    <section className="paper-card rounded-2xl p-6 sm:p-8 space-y-5">
+      <div>
+        <div
+          className="text-[11px] font-mono-num uppercase tracking-[0.15em]"
+          style={{ color: 'var(--accent)' }}
+        >
+          {brandName.toUpperCase()} DEVELOPER REFERENCE · V1
+        </div>
+        <h1 className="font-editorial text-3xl sm:text-4xl font-semibold mt-1">
+          {isSubAgent ? `${brandName} API` : d.pageTitle}
+        </h1>
+        <p className="text-sm mt-2 leading-relaxed max-w-3xl" style={{ color: 'var(--ink-secondary)' }}>
+          {d.pageSubtitlePrefix}
+          <code className="font-mono-num">API_DOCS.md</code>
+          {d.pageSubtitleSuffix}
+        </p>
+      </div>
 
-        <main className="flex-1 min-w-0 space-y-6">
-          <section className="paper-card rounded-2xl p-6 sm:p-8 space-y-5">
-            <div>
-              <div
-                className="text-[11px] font-mono-num uppercase tracking-[0.15em]"
-                style={{ color: 'var(--accent)' }}
-              >
-                {brandName.toUpperCase()} DEVELOPER REFERENCE · V1
-              </div>
-              <h1 className="font-editorial text-3xl sm:text-4xl font-semibold mt-1">
-                {isSubAgent ? `${brandName} API` : d.pageTitle}
-              </h1>
-              <p className="text-sm mt-2 leading-relaxed max-w-3xl" style={{ color: 'var(--ink-secondary)' }}>
-                {d.pageSubtitlePrefix}
-                <code className="font-mono-num">API_DOCS.md</code>
-                {d.pageSubtitleSuffix}
-              </p>
-            </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div
+          className="p-4 rounded-xl border"
+          style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold mb-1">
+            <Terminal className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+            Base URL
+          </div>
+          <code className="font-mono-num text-[11.5px] break-all">{origin}</code>
+        </div>
+        <div
+          className="p-4 rounded-xl border"
+          style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold mb-1">
+            <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
+            {d.authCardTitle}
+          </div>
+          <p style={{ color: 'var(--ink-secondary)' }}>
+            {d.authCardDescPart1}
+            <code>Bearer ah_agent_...</code>
+            {d.authCardDescPart2}
+            <code>X-Turnstile-Token</code>
+            {d.authCardDescPart3}
+          </p>
+        </div>
+        <div
+          className="p-4 rounded-xl border"
+          style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold mb-1">
+            <Layers className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+            {d.tenantCardTitle}
+          </div>
+          <p style={{ color: 'var(--ink-secondary)' }}>
+            <code>Host: {typeof window !== 'undefined' ? window.location.host : 'your-domain'}</code>
+          </p>
+        </div>
+      </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div
-                className="p-4 rounded-xl border"
-                style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold mb-1">
-                  <Terminal className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  Base URL
-                </div>
-                <code className="font-mono-num text-[11.5px] break-all">{origin}</code>
-              </div>
-              <div
-                className="p-4 rounded-xl border"
-                style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold mb-1">
-                  <KeyRound className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} />
-                  {d.authCardTitle}
-                </div>
-                <p style={{ color: 'var(--ink-secondary)' }}>
-                  {d.authCardDescPart1}
-                  <code>Bearer ah_agent_...</code>
-                  {d.authCardDescPart2}
-                  <code>X-Turnstile-Token</code>
-                  {d.authCardDescPart3}
-                </p>
-              </div>
-              <div
-                className="p-4 rounded-xl border"
-                style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold mb-1">
-                  <Layers className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  {d.tenantCardTitle}
-                </div>
-                <p style={{ color: 'var(--ink-secondary)' }}>
-                  <code>Host: {typeof window !== 'undefined' ? window.location.host : 'your-domain'}</code>
-                </p>
-              </div>
-            </div>
-
-            <div
-              className="p-4 rounded-2xl border space-y-3"
-              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                  {d.sandboxTitlePrefix}
-                  {canLiveDebug ? d.sandboxModeAuthed : d.sandboxModeGuest}
-                  {d.sandboxTitleSuffix}
-                </div>
-                <div
-                  className="inline-flex rounded-full border p-0.5 text-xs"
-                  style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  {(['curl', 'ts', 'go'] as const).map((l) => (
-                    <button
-                      key={l}
-                      type="button"
-                      onClick={() => setCodeLang(l)}
-                      className="px-3 py-1 rounded-full font-mono-num text-[11px] cursor-pointer"
-                      style={{
-                        backgroundColor: codeLang === l ? 'var(--accent)' : 'transparent',
-                        color: codeLang === l ? '#FAF9F5' : 'var(--ink-secondary)',
-                      }}
-                    >
-                      {l === 'curl' ? 'cURL' : l === 'ts' ? 'TypeScript' : 'Go'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {!canLiveDebug && (
-                <div
-                  className="px-3.5 py-2.5 rounded-xl border text-[11.5px] flex items-center gap-2"
-                  style={{
-                    borderColor: 'var(--border-color)',
-                    backgroundColor: 'var(--bg-surface)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <span>{d.sandboxCcNotice}</span>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="docs-api-key"
-                  className="block text-[11px] font-medium mb-1"
-                  style={{ color: 'var(--ink-muted)' }}
-                >
-                  {d.apiKeyLabel}
-                </label>
-                <input
-                  id="docs-api-key"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={d.apiKeyPlaceholder}
-                  className="acct-input py-1.5 text-xs font-mono-num"
-                />
-              </div>
-            </div>
-          </section>
-
-          <div className="space-y-5">
-            {visibleEndpoints.map((ep) => (
-              <ApiEndpointCard
-                key={ep.id}
-                ep={ep}
-                codeLang={codeLang}
-                origin={origin}
-                canLiveDebug={canLiveDebug}
-                cooldownSec={cooldownSec}
-                copiedId={copiedId}
-                live={liveResults[ep.id]}
-                onCopySnippet={async (epId, snippet) => {
-                  try {
-                    await navigator.clipboard.writeText(snippet);
-                    setCopiedId(epId);
-                    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-                    copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
-                  } catch (err) {
-                    console.warn('Failed to copy API snippet:', err);
-                  }
+      <div
+        className="p-4 rounded-2xl border space-y-3"
+        style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            {d.sandboxTitlePrefix}
+            {canLiveDebug ? d.sandboxModeAuthed : d.sandboxModeGuest}
+            {d.sandboxTitleSuffix}
+          </div>
+          <div
+            className="inline-flex rounded-full border p-0.5 text-xs"
+            style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-surface)' }}
+          >
+            {(['curl', 'ts', 'go'] as const).map((l) => (
+              <button
+                key={l}
+                type="button"
+                onClick={() => setCodeLang(l)}
+                className="px-3 py-1 rounded-full font-mono-num text-[11px] cursor-pointer"
+                style={{
+                  backgroundColor: codeLang === l ? 'var(--accent)' : 'transparent',
+                  color: codeLang === l ? '#FAF9F5' : 'var(--ink-secondary)',
                 }}
-                onRunLive={(target) => void runLiveRequest(target)}
-              />
+              >
+                {l === 'curl' ? 'cURL' : l === 'ts' ? 'TypeScript' : 'Go'}
+              </button>
             ))}
           </div>
-        </main>
+        </div>
+
+        {!canLiveDebug && (
+          <div
+            className="px-3.5 py-2.5 rounded-xl border text-[11.5px] flex items-center gap-2"
+            style={{
+              borderColor: 'var(--border-color)',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>{d.sandboxCcNotice}</span>
+          </div>
+        )}
+
+        <div>
+          <label
+            htmlFor="docs-api-key"
+            className="block text-[11px] font-medium mb-1"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            {d.apiKeyLabel}
+          </label>
+          <input
+            id="docs-api-key"
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={d.apiKeyPlaceholder}
+            className="acct-input py-1.5 text-xs font-mono-num"
+          />
+        </div>
       </div>
+    </section>
+  );
+
+  return (
+    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8">
+      <Suspense
+        fallback={
+          <div className="space-y-6">
+            {heroSection}
+            <div className="py-12 flex justify-center">
+              <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          </div>
+        }
+      >
+        <LazyApiDocsCatalogSection
+          dict={d}
+          isSuperAdmin={isSuperAdmin}
+          activeGroup={activeGroup}
+          onSelectGroup={setActiveGroup}
+          codeLang={codeLang}
+          origin={origin}
+          canLiveDebug={canLiveDebug}
+          cooldownSec={cooldownSec}
+          copiedId={copiedId}
+          liveResults={liveResults}
+          heroSection={heroSection}
+          onCopySnippet={async (epId, snippet) => {
+            try {
+              await navigator.clipboard.writeText(snippet);
+              setCopiedId(epId);
+              if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+              copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+            } catch (err) {
+              console.warn('Failed to copy API snippet:', err);
+            }
+          }}
+          onRunLive={(target) => void runLiveRequest(target)}
+        />
+      </Suspense>
     </div>
   );
 }

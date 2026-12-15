@@ -5,12 +5,16 @@ import {
   AccountCenterPage,
   AdminPage,
   AgentPortalPage,
+  AgentSessionBridge,
   AnnouncementDrawer,
   ApiDocsPage,
   AuthModal,
+  ConfirmDialogHost,
   FloatingSupport,
+  FormValidationHost,
   HelpCenterPage,
   LegalPage,
+  NotFoundView,
   OAuthCallbackPage,
   OrdersPage,
   ProductDetailPage,
@@ -25,27 +29,21 @@ import { PrivateSession } from './app/PrivateSession';
 import { TenantProvider } from './app/TenantContext';
 import { useAppSession } from './app/use-app-session';
 import { useStorefrontEffects, type WelcomePopupState } from './app/use-storefront-effects';
-import { ConfirmDialogHost } from './components/ConfirmDialog';
-import { DownlineGlobalPopupHost } from './components/DownlineGlobalPopupHost';
-import { FormValidationHost } from './components/FormValidationHost';
+import { subscribeConfirm } from './components/ConfirmDialog';
 import { Header } from './components/Header';
-import { NotFoundView } from './components/NotFoundView';
 import { ToastHost } from './components/ToastHost';
 import { I18nProvider, useI18n } from './i18n';
 import { useCommonModalsI18n } from './i18n/namespaces/common-modals';
-import { useRiskControlI18n } from './i18n/namespaces/risk-control';
 import { initThemeSync } from './lib/theme';
 import { toast } from './lib/toast';
 import { initDeferredValidationSync } from './lib/uiHelpers';
 import { CatalogPage } from './pages/CatalogPage';
-import { useAgentNoticesQuery } from './queries/agent.queries';
 import { useBootstrapQuery } from './queries/storefront.queries';
 import type { Announcement } from './types';
 
 function AppShell() {
-  const { locale } = useI18n();
+  const { locale, messages: t } = useI18n();
   const m = useCommonModalsI18n();
-  const rf = useRiskControlI18n();
   const navigate = useNavigate();
   const bootstrapQuery = useBootstrapQuery();
   const bootstrap = bootstrapQuery.data ?? null;
@@ -54,6 +52,9 @@ function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
+  const [validationHostTarget, setValidationHostTarget] = useState<EventTarget | null>(null);
+  const [validationHostMounted, setValidationHostMounted] = useState(false);
+  const [confirmHostMounted, setConfirmHostMounted] = useState(false);
   const [readNoticeIds, setReadNoticeIds] = useState<number[]>(() => {
     try {
       const raw = localStorage.getItem('accthub_read_notice_ids');
@@ -76,14 +77,13 @@ function AppShell() {
     });
   }, []);
 
-  const agentNoticesQuery = useAgentNoticesQuery(user?.role === 'agent', user?.id);
+  const [agentUpstreamNotices, setAgentUpstreamNotices] = useState<Announcement[]>([]);
   const visibleAnnouncements = useMemo(() => {
     const base = bootstrap?.announcements || [];
-    if (user?.role !== 'agent') return base;
-    const dl = agentNoticesQuery.data?.upstream_notices || [];
-    const seen = new Set(dl.map((a) => a.id));
-    return [...dl, ...base.filter((a) => !seen.has(a.id))];
-  }, [agentNoticesQuery.data?.upstream_notices, bootstrap?.announcements, user?.role]);
+    if (user?.role !== 'agent' || agentUpstreamNotices.length === 0) return base;
+    const seen = new Set(agentUpstreamNotices.map((a) => a.id));
+    return [...agentUpstreamNotices, ...base.filter((a) => !seen.has(a.id))];
+  }, [agentUpstreamNotices, bootstrap?.announcements, user?.role]);
 
   const unreadAnnouncementCount = visibleAnnouncements.filter((a) => !readNoticeIds.includes(a.id)).length;
   const [popupState, setPopupState] = useState<WelcomePopupState>({
@@ -157,10 +157,33 @@ function AppShell() {
         setSearchOpen((prev) => !prev);
       }
     };
+    const onFirstInvalid = (event: Event) => {
+      if (
+        !(
+          event.target instanceof HTMLInputElement ||
+          event.target instanceof HTMLSelectElement ||
+          event.target instanceof HTMLTextAreaElement
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.target.classList.add('user-invalid-fallback');
+      event.target.setAttribute('aria-invalid', 'true');
+      setValidationHostTarget(event.target);
+      setValidationHostMounted(true);
+      document.removeEventListener('invalid', onFirstInvalid, true);
+    };
+    const unsubscribeConfirm = subscribeConfirm((req) => {
+      if (req) setConfirmHostMounted(true);
+    });
+    document.addEventListener('invalid', onFirstInvalid, true);
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      unsubscribeConfirm();
       cleanupTheme();
       cleanupValidation();
+      document.removeEventListener('invalid', onFirstInvalid, true);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
@@ -183,6 +206,9 @@ function AppShell() {
   return (
     <TenantProvider bootstrap={bootstrap} isLoading={bootstrapQuery.isLoading} error={bootstrapQuery.error}>
       <div className="min-h-screen flex flex-col">
+        <a href="#acct-main-content" className="acct-skip-link">
+          {t.skipToMain}
+        </a>
         <Header
           bootstrap={bootstrap}
           user={user}
@@ -193,7 +219,7 @@ function AppShell() {
           onLogout={handleLogout}
         />
 
-        <div className="flex-1">
+        <div id="acct-main-content" tabIndex={-1} className="flex-1 outline-none">
           <Suspense fallback={<RouteLoadingFallback />}>
             {awaitingIdentity ? (
               <RouteLoadingFallback />
@@ -299,7 +325,15 @@ function AppShell() {
                     }
                   />
                 </Routes>
-                <DownlineGlobalPopupHost user={user} welcomePopupOpen={popupState.open} />
+                {user?.role === 'agent' && (
+                  <Suspense fallback={null}>
+                    <AgentSessionBridge
+                      user={user}
+                      welcomePopupOpen={popupState.open}
+                      onSyncUpstreamNotices={setAgentUpstreamNotices}
+                    />
+                  </Suspense>
+                )}
               </PrivateSession>
             )}
           </Suspense>
@@ -320,13 +354,13 @@ function AppShell() {
               <span>{bootstrap?.tenant?.footerText || m.appDefaultFooter}</span>
               <span aria-hidden="true">·</span>
               <Link to="/legal/terms" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
-                {rf.legalTermsTitle}
+                {t.footerTerms}
               </Link>
               <Link to="/legal/privacy" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
-                {rf.legalPrivacyTitle}
+                {t.footerPrivacy}
               </Link>
               <Link to="/legal/refund" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
-                {rf.legalRefundTitle}
+                {t.footerRefund}
               </Link>
             </div>
           </div>
@@ -379,8 +413,16 @@ function AppShell() {
             linksJson={bootstrap?.settings?.support_links_json}
           />
         </Suspense>
-        <ConfirmDialogHost />
-        <FormValidationHost />
+        {confirmHostMounted && (
+          <Suspense fallback={null}>
+            <ConfirmDialogHost />
+          </Suspense>
+        )}
+        {validationHostMounted && (
+          <Suspense fallback={null}>
+            <FormValidationHost initialInvalidTarget={validationHostTarget} />
+          </Suspense>
+        )}
         <ToastHost />
       </div>
     </TenantProvider>

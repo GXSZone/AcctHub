@@ -4,12 +4,19 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { ChevronsUpDown, Loader2, Save, Tag } from 'lucide-react';
+import { lazy, Suspense } from 'react';
 import { PaginationBar } from '../../../components/ui/PaginationBar';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
-import { AgentContentOverrideDrawer } from './AgentContentOverrideDrawer';
-import { AgentPricingBatchBar } from './AgentPricingBatchBar';
-import { AgentPricingProductCard } from './AgentPricingProductCard';
+
+const AgentContentOverrideDrawer = lazy(() =>
+  import('./AgentContentOverrideDrawer').then((m) => ({ default: m.AgentContentOverrideDrawer }))
+);
+const LazyAgentPricingBatchBar = lazy(() =>
+  import('./AgentPricingBatchBar').then((m) => ({ default: m.AgentPricingBatchBar }))
+);
+
+import { AgentPricingProductCard, loadAgentPricingSkuTable } from './AgentPricingProductCard';
 import { useAgentPricingState } from './useAgentPricingState';
 
 interface AgentPricingPanelProps {
@@ -64,26 +71,35 @@ export function AgentPricingPanel({ tenantSlug, storeName }: AgentPricingPanelPr
           </div>
         </div>
 
-        <AgentPricingBatchBar
-          batchScopeLabel={s.batchScopeLabel}
-          totalItemsCount={s.items.length}
-          listedCount={s.listedCount}
-          hiddenCount={s.items.length - s.listedCount}
-          batchTargetCount={s.batchTargetCount}
-          listingFilter={s.listingFilter}
-          query={s.query}
-          batchMode={s.batchMode}
-          batchValue={s.batchValue}
-          batchRounding={s.batchRounding}
-          batchApplying={s.batchApplying}
-          onListingFilterChange={s.setListingFilter}
-          onQueryChange={s.setQuery}
-          onBatchModeChange={s.setBatchMode}
-          onBatchValueChange={s.setBatchValue}
-          onBatchRoundingChange={s.setBatchRounding}
-          onBatchApply={() => void s.handleBatchApply()}
-          onBatchReset={() => void s.handleBatchReset()}
-        />
+        <Suspense
+          fallback={
+            <div
+              className="h-24 rounded-2xl border animate-pulse"
+              style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
+            />
+          }
+        >
+          <LazyAgentPricingBatchBar
+            batchScopeLabel={s.batchScopeLabel}
+            totalItemsCount={s.items.length}
+            listedCount={s.listedCount}
+            hiddenCount={s.items.length - s.listedCount}
+            batchTargetCount={s.batchTargetCount}
+            listingFilter={s.listingFilter}
+            query={s.query}
+            batchMode={s.batchMode}
+            batchValue={s.batchValue}
+            batchRounding={s.batchRounding}
+            batchApplying={s.batchApplying}
+            onListingFilterChange={s.setListingFilter}
+            onQueryChange={s.setQuery}
+            onBatchModeChange={s.setBatchMode}
+            onBatchValueChange={s.setBatchValue}
+            onBatchRoundingChange={s.setBatchRounding}
+            onBatchApply={() => void s.handleBatchApply()}
+            onBatchReset={() => void s.handleBatchReset()}
+          />
+        </Suspense>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
           <label
@@ -100,6 +116,8 @@ export function AgentPricingPanel({ tenantSlug, storeName }: AgentPricingPanelPr
           </label>
           <button
             type="button"
+            onMouseEnter={() => void loadAgentPricingSkuTable()}
+            onFocus={() => void loadAgentPricingSkuTable()}
             onClick={s.toggleExpandAll}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer"
             style={{
@@ -171,17 +189,21 @@ export function AgentPricingPanel({ tenantSlug, storeName }: AgentPricingPanelPr
         )}
       </div>
 
-      <AgentContentOverrideDrawer
-        product={s.editingProd}
-        drafts={s.drafts}
-        tenantSlug={tenantSlug}
-        storeName={storeName}
-        onClose={() => s.setEditingProd(null)}
-        onSaved={async (msg) => {
-          s.showToast(msg);
-        }}
-        onError={s.setError}
-      />
+      {s.editingProd && (
+        <Suspense fallback={null}>
+          <AgentContentOverrideDrawer
+            product={s.editingProd}
+            drafts={s.drafts}
+            tenantSlug={tenantSlug}
+            storeName={storeName}
+            onClose={() => s.setEditingProd(null)}
+            onSaved={async (msg) => {
+              s.showToast(msg);
+            }}
+            onError={s.setError}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

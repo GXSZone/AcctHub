@@ -9,12 +9,17 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import QRCode from 'qrcode';
+
 import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { toast } from '../lib/toast';
-import { attachDialogLightDismissFallback, closeDialogSmoothly, isSafeNavigateUrl } from '../lib/uiHelpers';
+import {
+  attachDialogLightDismissFallback,
+  closeDialogSmoothly,
+  isSafeNavigateUrl,
+  openDialogModal,
+} from '../lib/uiHelpers';
 import { useCheckPaymentIntentMutation, useSimulateSandboxPayMutation } from '../queries/orders.queries';
 import {
   hasTerminalOrderFailure,
@@ -27,29 +32,43 @@ import type { OrderRecord, PaymentIntentInfo } from '../types';
 interface AsyncCashierModalProps {
   intent: PaymentIntentInfo | null;
   onClose: () => void;
+  onTerminalClose?: () => void;
   onPaid: (result: { order?: OrderRecord | null; balance?: number }) => void;
 }
 
-/** 判断已付款订单是否处于交付失败终态（统一供 UI 失败提示与回调拦截使用，消除边界状态不对称） */
+/** 判断当前异步支付单是否已进入不可继续支付/不可恢复的终态（过期或订单终态失败），关闭弹窗时可安全释放幂等凭据 */
+export function shouldRetireCheckoutProofOnCashierClose(
+  liveIntent: PaymentIntentInfo | null,
+  order?: OrderRecord | null
+): boolean {
+  if (!liveIntent) return false;
+  if (liveIntent.status === 'expired') return true;
+  if (liveIntent.biz_type !== 'order') return false;
+  return hasTerminalOrderFailure(order) || isCashierDeliveryFailed(liveIntent, order);
+}
+
+/** 判断已付款支付单是否处于履约/入账失败态（覆盖商品订单、钱包充值与代理升级，统一供 UI 失败提示与回调拦截使用） */
 export function isCashierDeliveryFailed(
   liveIntent: PaymentIntentInfo | null,
   order?: OrderRecord | null
 ): boolean {
   return Boolean(
     liveIntent &&
-      liveIntent.biz_type === 'order' &&
       liveIntent.status === 'paid' &&
-      (hasTerminalOrderFailure(order) || liveIntent.fulfill_status === 'failed')
+      (liveIntent.fulfill_status === 'failed' ||
+        (liveIntent.biz_type === 'order' && hasTerminalOrderFailure(order)))
   );
 }
 
-/** 判断异步收银台是否已完成交付/入账并可向宿主派发成功回调（订单处于风控挂单或交付终态失败时留在弹窗展示提示，不触发 onPaid） */
+/** 判断异步收银台是否已完成交付/入账并可向宿主派发成功回调（订单处于风控挂单、凭据锁定或履约失败时留在弹窗展示提示） */
 export function shouldNotifyCashierPaid(
   liveIntent: PaymentIntentInfo | null,
-  result: { order?: OrderRecord | null; balance?: number } | null | undefined,
+  result: { locked?: boolean; order?: OrderRecord | null; balance?: number } | null | undefined,
   alreadyNotifiedIntentNo: string | null
 ): boolean {
-  if (!result || !liveIntent || liveIntent.status !== 'paid') return false;
+  if (!result || result.locked || result.order?.locked || !liveIntent || liveIntent.status !== 'paid') {
+    return false;
+  }
   if (alreadyNotifiedIntentNo === liveIntent.intent_no) return false;
   if (isWalletRechargeAwaitingCredit(liveIntent)) return false;
   if (isOrderAwaitingDelivery(liveIntent, result.order)) return false;
@@ -62,10 +81,13 @@ export function shouldNotifyCashierPaid(
 /**
  * 统一异步支付收银台弹窗（支持 易支付 / Stripe / USDT TRC20 扫码、跳转、自动轮询与沙盒联调模拟）
  */
-export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModalProps) {
+export function AsyncCashierModal({ intent, onClose, onTerminalClose, onPaid }: AsyncCashierModalProps) {
   const m = useCommonModalsI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const actionBusyRef = useRef(false);
+  const actionSeqRef = useRef(0);
+  const closingRef = useRef(false);
   const query = usePaymentIntentQuery(intent);
   const checkPaymentMutation = useCheckPaymentIntentMutation();
   const simulateSandboxMutation = useSimulateSandboxPayMutation();
@@ -73,12 +95,22 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
   const notifiedIntent = useRef<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const checking = checkPaymentMutation.isPending;
-  const simulating = simulateSandboxMutation.isPending;
+  const [activeAction, setActiveAction] = useState<'check' | 'simulate' | null>(null);
+  const checking = checkPaymentMutation.isPending || activeAction === 'check';
+  const simulating = simulateSandboxMutation.isPending || activeAction === 'simulate';
+  const actionBusy = checking || simulating;
+  const shouldRetireRef = useRef(false);
+  shouldRetireRef.current = shouldRetireCheckoutProofOnCashierClose(liveIntent, query.data?.order);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      actionSeqRef.current += 1;
+      actionBusyRef.current = false;
+      closingRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -86,7 +118,7 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (liveIntent && !dialog.open) {
-      dialog.showModal?.();
+      openDialogModal(dialog);
     } else if (!liveIntent && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
@@ -95,23 +127,51 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    return attachDialogLightDismissFallback(dialog, onClose);
-  }, [onClose]);
+    return attachDialogLightDismissFallback(dialog, () => {
+      if (shouldRetireRef.current) onTerminalClose?.();
+      onClose();
+    });
+  }, [onClose, onTerminalClose]);
+
+  const qrSource = liveIntent ? liveIntent.qr_content || liveIntent.pay_url : '';
+  const intentNo = intent?.intent_no ?? null;
+  const latestIntentNoRef = useRef<string | null>(intentNo);
+  latestIntentNoRef.current = intentNo;
 
   useEffect(() => {
-    if (!intent) {
-      setQrDataUrl('');
+    void intentNo;
+    actionSeqRef.current += 1;
+    actionBusyRef.current = false;
+    closingRef.current = false;
+    setActiveAction(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (!intentNo) {
+      notifiedIntent.current = null;
+    }
+    setCopiedField(null);
+  }, [intentNo]);
+
+  useEffect(() => {
+    setQrDataUrl('');
+    if (!qrSource) {
       return;
     }
-    const content = intent.qr_content || intent.pay_url;
-    if (content) {
-      void QRCode.toDataURL(content, { width: 220, margin: 1 })
-        .then(setQrDataUrl)
-        .catch(() => setQrDataUrl(''));
-    } else {
-      setQrDataUrl('');
-    }
-  }, [intent]);
+    let active = true;
+    void import('qrcode')
+      .then((m) => m.default.toDataURL(qrSource, { width: 220, margin: 1 }))
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrSource]);
 
   useEffect(() => {
     const result = query.data;
@@ -123,7 +183,25 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
   }, [liveIntent, onPaid, query.data]);
 
   const handleClose = () => {
-    void closeDialogSmoothly(dialogRef.current).then(onClose);
+    if (closingRef.current) return;
+    closingRef.current = true;
+    actionSeqRef.current += 1;
+    actionBusyRef.current = false;
+    setActiveAction(null);
+    const closeIntentNo = latestIntentNoRef.current;
+    const closeSeq = actionSeqRef.current;
+    const retireOnClose = shouldRetireRef.current;
+    void closeDialogSmoothly(dialogRef.current)
+      .then(() => {
+        if (latestIntentNoRef.current !== closeIntentNo || actionSeqRef.current !== closeSeq) return;
+        if (retireOnClose) onTerminalClose?.();
+        onClose();
+      })
+      .finally(() => {
+        if (actionSeqRef.current === closeSeq) {
+          closingRef.current = false;
+        }
+      });
   };
 
   if (!liveIntent) {
@@ -148,38 +226,70 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
         ? 'ERC20 (Ethereum)'
         : 'TRC20 (TRON)';
   const copyVal = async (key: string, val: string) => {
+    const copyIntentNo = latestIntentNoRef.current;
+    const copySeq = actionSeqRef.current;
     try {
       await navigator.clipboard.writeText(val);
+      if (latestIntentNoRef.current !== copyIntentNo || actionSeqRef.current !== copySeq) return;
       setCopiedField(key);
       toast.success(m.cshCopied);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 1600);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (latestIntentNoRef.current === copyIntentNo && actionSeqRef.current === copySeq) {
+          setCopiedField(null);
+        }
+      }, 1600);
     } catch {
+      if (latestIntentNoRef.current !== copyIntentNo || actionSeqRef.current !== copySeq) return;
       toast.error(m.authOpFailed, { alertRole: false });
     }
   };
 
   const handleManualCheck = async () => {
+    if (actionBusyRef.current || closingRef.current) return;
+    const targetIntentNo = liveIntent.intent_no;
+    const reqSeq = ++actionSeqRef.current;
+    actionBusyRef.current = true;
+    setActiveAction('check');
     toast.clearErrors();
     try {
       await checkPaymentMutation.mutateAsync({
-        intentNo: liveIntent.intent_no,
+        intentNo: targetIntentNo,
         viewToken: intent?.view_token,
       });
+      if (latestIntentNoRef.current !== targetIntentNo || actionSeqRef.current !== reqSeq) return;
       await query.refetch({ throwOnError: true });
     } catch (e) {
+      if (latestIntentNoRef.current !== targetIntentNo || actionSeqRef.current !== reqSeq) return;
       toast.error(e instanceof Error ? e.message : m.cshCheckErr, { alertRole: false });
+    } finally {
+      if (actionSeqRef.current === reqSeq) {
+        actionBusyRef.current = false;
+        setActiveAction(null);
+      }
     }
   };
 
   const handleSimulatePay = __ACCTHUB_SANDBOX__
     ? async () => {
+        if (actionBusyRef.current || closingRef.current) return;
+        const targetIntentNo = liveIntent.intent_no;
+        const reqSeq = ++actionSeqRef.current;
+        actionBusyRef.current = true;
+        setActiveAction('simulate');
         toast.clearErrors();
         try {
-          await simulateSandboxMutation.mutateAsync(liveIntent.intent_no);
+          await simulateSandboxMutation.mutateAsync(targetIntentNo);
+          if (latestIntentNoRef.current !== targetIntentNo || actionSeqRef.current !== reqSeq) return;
           await query.refetch({ throwOnError: true });
         } catch (e) {
+          if (latestIntentNoRef.current !== targetIntentNo || actionSeqRef.current !== reqSeq) return;
           toast.error(e instanceof Error ? e.message : (m.cshSandboxErr ?? ''), { alertRole: false });
+        } finally {
+          if (actionSeqRef.current === reqSeq) {
+            actionBusyRef.current = false;
+            setActiveAction(null);
+          }
         }
       }
     : undefined;
@@ -246,19 +356,33 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
         </div>
 
         {deliveryFailed || awaitingDelivery ? (
-          <div
-            className="rounded-xl p-4 text-sm"
-            style={{ backgroundColor: 'var(--bg-subtle)' }}
-            role="status"
-          >
-            {deliveryFailed ? m.cshDeliveryFailedBanner : m.cshAwaitingDeliveryBanner}
+          <div className="space-y-2.5 text-sm" role="status">
+            <div className="rounded-xl p-4" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+              {deliveryFailed ? m.cshDeliveryFailedBanner : m.cshAwaitingDeliveryBanner}
+            </div>
+            {(awaitingDelivery || !hasTerminalOrderFailure(query.data?.order)) && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleManualCheck()}
+                className="px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center gap-1.5"
+                style={{ borderColor: 'var(--border-color)' }}
+              >
+                {checking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                {m.cshCheckBtn}
+              </button>
+            )}
           </div>
         ) : awaitingCredit ? (
           <div className="space-y-2 text-sm" role="status">
             <p>{m.cshAwaitingCreditBanner}</p>
             <button
               type="button"
-              disabled={checking}
+              disabled={actionBusy}
               onClick={() => void handleManualCheck()}
               className="px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer"
               style={{ borderColor: 'var(--border-color)' }}
@@ -358,7 +482,7 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={checking}
+                disabled={actionBusy}
                 onClick={() => void handleManualCheck()}
                 className="flex-1 py-2 rounded-xl text-xs font-medium border cursor-pointer inline-flex items-center justify-center gap-1.5"
                 style={{ borderColor: 'var(--border-color)' }}
@@ -374,7 +498,7 @@ export function AsyncCashierModal({ intent, onClose, onPaid }: AsyncCashierModal
               {__ACCTHUB_SANDBOX__ && liveIntent.sandbox_simulated && handleSimulatePay && (
                 <button
                   type="button"
-                  disabled={simulating}
+                  disabled={actionBusy}
                   onClick={() => void handleSimulatePay()}
                   className="flex-1 py-2 rounded-xl text-xs font-medium cursor-pointer inline-flex items-center justify-center gap-1.5"
                   style={{ backgroundColor: 'var(--success)', color: '#FAF9F5' }}

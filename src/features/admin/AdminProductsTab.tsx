@@ -2,18 +2,22 @@
  * 总控后台商品与卡密管理标签页
  */
 
+import { formatWarrantyTypeShort } from '@shared/domain/warranty';
 import { AlertTriangle, ExternalLink, KeyRound, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import { BrandBadge } from '../../components/BrandIcon';
 import { openConfirm } from '../../components/ConfirmDialog';
-import { formatWarrantyTypeShort } from '../../components/TicketOrderCard';
 import { PaginationBar } from '../../components/ui/PaginationBar';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../i18n/namespaces/admin-catalog';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useDeleteAdminProductMutation, useUpdateAdminProductMutation } from '../../queries/admin.queries';
-import { AdminCardLookupModal } from './AdminCardLookupModal';
+
+const loadCardLookupModal = () =>
+  import('./AdminCardLookupModal').then((m) => ({ default: m.AdminCardLookupModal }));
+const LazyAdminCardLookupModal = lazy(loadCardLookupModal);
+
 import type { AdminProductRow } from './admin.types';
 
 interface AdminProductsTabProps {
@@ -52,6 +56,7 @@ export function AdminProductsTab({
   const deleteProductMutation = useDeleteAdminProductMutation();
   const [lookupOpen, setLookupOpen] = useState(false);
   const [busyProductId, setBusyProductId] = useState<number | null>(null);
+  const busyProductRef = useRef(false);
   const filterKey = `${prodSearch}|${prodCatFilter}`;
   const [pageState, setPageState] = useState({ key: filterKey, page: 1 });
   const PAGE_SIZE = 12;
@@ -90,6 +95,7 @@ export function AdminProductsTab({
             />
             <input
               type="text"
+              aria-label={act.prodSearchPlaceholder}
               value={prodSearch}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={act.prodSearchPlaceholder}
@@ -97,6 +103,7 @@ export function AdminProductsTab({
             />
           </div>
           <select
+            aria-label={fmt(act.prodAllCategoriesOpt, { count: products.length })}
             value={prodCatFilter}
             onChange={(e) => onCatFilterChange(Number(e.target.value))}
             className="acct-input h-9 w-full sm:w-48 px-3 py-0 text-xs shrink-0"
@@ -113,6 +120,8 @@ export function AdminProductsTab({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onMouseEnter={() => void loadCardLookupModal()}
+            onFocus={() => void loadCardLookupModal()}
             onClick={() => setLookupOpen(true)}
             className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl border text-xs font-medium cursor-pointer whitespace-nowrap"
             style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)' }}
@@ -249,7 +258,8 @@ export function AdminProductsTab({
                       type="button"
                       disabled={busyProductId === p.id}
                       onClick={async () => {
-                        if (busyProductId !== null) return;
+                        if (busyProductRef.current) return;
+                        busyProductRef.current = true;
                         setBusyProductId(p.id);
                         try {
                           await updateProductMutation.mutateAsync({
@@ -261,6 +271,7 @@ export function AdminProductsTab({
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : aa.domActionFailErr);
                         } finally {
+                          busyProductRef.current = false;
                           setBusyProductId(null);
                         }
                       }}
@@ -276,7 +287,8 @@ export function AdminProductsTab({
                       type="button"
                       disabled={busyProductId === p.id}
                       onClick={async () => {
-                        if (busyProductId !== null) return;
+                        if (busyProductRef.current) return;
+                        busyProductRef.current = true;
                         setBusyProductId(p.id);
                         try {
                           await updateProductMutation.mutateAsync({
@@ -288,6 +300,7 @@ export function AdminProductsTab({
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : aa.domActionFailErr);
                         } finally {
+                          busyProductRef.current = false;
                           setBusyProductId(null);
                         }
                       }}
@@ -323,7 +336,7 @@ export function AdminProductsTab({
                       <a
                         href={`/item/${p.id}`}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="p-1.5 rounded-lg border inline-flex items-center justify-center"
                         style={{ borderColor: 'var(--border-color)', color: 'var(--ink-secondary)' }}
                         title={act.prodPreviewLinkTitle}
@@ -335,14 +348,15 @@ export function AdminProductsTab({
                         type="button"
                         disabled={busyProductId === p.id}
                         onClick={async () => {
-                          if (busyProductId !== null) return;
+                          if (busyProductRef.current) return;
                           const ok = await openConfirm({
                             title: act.prodDeleteTitle,
                             description: fmt(act.prodDeleteDesc, { title: p.title }),
                             confirmLabel: act.prodDeleteConfirm,
                             tone: 'danger',
                           });
-                          if (!ok) return;
+                          if (!ok || busyProductRef.current) return;
+                          busyProductRef.current = true;
                           setBusyProductId(p.id);
                           try {
                             await deleteProductMutation.mutateAsync(p.id);
@@ -351,6 +365,7 @@ export function AdminProductsTab({
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : aa.domActionFailErr);
                           } finally {
+                            busyProductRef.current = false;
                             setBusyProductId(null);
                           }
                         }}
@@ -377,7 +392,15 @@ export function AdminProductsTab({
           onPageChange={setPage}
         />
       </div>
-      <AdminCardLookupModal open={lookupOpen} onClose={() => setLookupOpen(false)} showToast={showToast} />
+      {lookupOpen && (
+        <Suspense fallback={null}>
+          <LazyAdminCardLookupModal
+            open={lookupOpen}
+            onClose={() => setLookupOpen(false)}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

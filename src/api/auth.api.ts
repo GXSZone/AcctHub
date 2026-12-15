@@ -72,15 +72,24 @@ export const authApi = {
       body: JSON.stringify({ email }),
     }),
 
-  resetPassword: (email: string, code: string, new_password: string) =>
+  resetPassword: (email: string, code: string, new_password: string, totp_code?: string) =>
     apiRequest<{ ok: boolean; message: string }>('/api/auth/reset-password', {
       method: 'POST',
-      body: JSON.stringify({ email, code, new_password }),
+      body: JSON.stringify({
+        email,
+        code,
+        new_password,
+        ...(totp_code?.trim() ? { totp_code: totp_code.trim() } : {}),
+      }),
     }),
 
-  changePassword: (current_password: string, new_password: string) =>
+  changePassword: (current_password: string, new_password: string, totp_code?: string) =>
     apiRequest<{ ok: boolean; token: string; message: string }>('/api/auth/change-password', {
       method: 'POST',
-      body: JSON.stringify({ current_password, new_password }),
+      body: JSON.stringify({
+        current_password,
+        new_password,
+        ...(totp_code?.trim() ? { totp_code: totp_code.trim() } : {}),
+      }),
     }),
 };

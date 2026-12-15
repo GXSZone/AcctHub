@@ -10,7 +10,11 @@ import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
 import { useCommonModalsI18n } from '../../../i18n/namespaces/common-modals';
 import { useUiKitI18n } from '../../../i18n/namespaces/ui-kit';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
+import {
+  attachDialogLightDismissFallback,
+  closeDialogSmoothly,
+  openDialogModal,
+} from '../../../lib/uiHelpers';
 import {
   useCreateAdminCategoryMutation,
   useCreateAdminGroupMutation,
@@ -52,7 +56,7 @@ export function CategoryGroupModal({
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (mode) {
-      if (!dlg.open) dlg.showModal();
+      openDialogModal(dlg);
     } else if (dlg.open) {
       dlg.close();
     }
@@ -66,6 +70,7 @@ export function CategoryGroupModal({
   return (
     <dialog
       ref={dialogRef}
+      aria-labelledby="category-group-modal-title"
       {...({ closedby: 'any' } as Record<string, string>)}
       className="acct-dialog rounded-2xl p-0 w-full max-w-md"
     >
@@ -107,7 +112,7 @@ export function CategoryGroupModal({
           className="flex items-center justify-between pb-3 border-b"
           style={{ borderColor: 'var(--border-color)' }}
         >
-          <h3 className="font-editorial text-lg font-semibold">
+          <h3 id="category-group-modal-title" className="font-editorial text-lg font-semibold">
             {mode === 'edit' ? act.modalGrpEditTitle : act.modalGrpCreateTitle}
           </h3>
           <button
@@ -224,7 +229,7 @@ export function CategoryItemModal({
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (mode) {
-      if (!dlg.open) dlg.showModal();
+      openDialogModal(dlg);
     } else if (dlg.open) {
       dlg.close();
     }
@@ -238,6 +243,7 @@ export function CategoryItemModal({
   return (
     <dialog
       ref={dialogRef}
+      aria-labelledby="category-modal-title"
       {...({ closedby: 'any' } as Record<string, string>)}
       className="acct-dialog rounded-2xl p-0 w-full max-w-lg"
     >
@@ -287,7 +293,7 @@ export function CategoryItemModal({
         >
           <div className="flex items-center gap-2.5">
             <BrandBadge icon={form.icon} size="sm" />
-            <h3 className="font-editorial text-lg font-semibold">
+            <h3 id="category-modal-title" className="font-editorial text-lg font-semibold">
               {mode === 'edit' ? act.modalCatEditTitle : act.modalCatCreateTitle}
             </h3>
           </div>

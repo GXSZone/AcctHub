@@ -12,8 +12,12 @@ export const AuthModal = lazy(() => import('./components/AuthModal').then((m) =>
 export const AnnouncementDrawer = lazy(() =>
   import('./components/AnnouncementDrawer').then((m) => ({ default: m.AnnouncementDrawer }))
 );
-// WelcomePopupModal 体积轻量且被 DownlineGlobalPopupHost 等宿主静态引用，统一静态重导出以消除混导 Chunk 警告
-export { WelcomePopupModal } from './components/WelcomePopupModal';
+export const WelcomePopupModal = lazy(() =>
+  import('./components/WelcomePopupModal').then((m) => ({ default: m.WelcomePopupModal }))
+);
+export const AgentSessionBridge = lazy(() =>
+  import('./components/AgentSessionBridge').then((m) => ({ default: m.AgentSessionBridge }))
+);
 export const FloatingSupport = lazy(() =>
   import('./components/FloatingSupport').then((m) => ({ default: m.FloatingSupport }))
 );
@@ -50,6 +54,15 @@ export const OAuthCallbackPage = lazy(() =>
   import('./pages/OAuthCallbackPage').then((m) => ({ default: m.OAuthCallbackPage }))
 );
 export const LegalPage = lazy(() => import('./pages/LegalPage').then((m) => ({ default: m.LegalPage })));
+export const NotFoundView = lazy(() =>
+  import('./components/NotFoundView').then((m) => ({ default: m.NotFoundView }))
+);
+export const FormValidationHost = lazy(() =>
+  import('./components/FormValidationHost').then((m) => ({ default: m.FormValidationHost }))
+);
+export const ConfirmDialogHost = lazy(() =>
+  import('./components/ConfirmDialogHost').then((m) => ({ default: m.ConfirmDialogHost }))
+);
 
 export function RouteLoadingFallback() {
   const m = useCommonModalsI18n();

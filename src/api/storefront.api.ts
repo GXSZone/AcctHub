@@ -53,6 +53,7 @@ export const storefrontApi = {
       use_promo_balance?: boolean;
       group_buy_mode?: 'regular' | 'start' | 'join';
       group_buy_code?: string;
+      access_code?: string;
     }
   ) =>
     apiRequest<{

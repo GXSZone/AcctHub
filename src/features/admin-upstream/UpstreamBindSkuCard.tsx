@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import type { UpstreamItemRecord } from '../../api/upstream.api';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useSaveUpstreamBindingMutation } from '../../queries/upstream.queries';
 import type { ProductSpec } from '../../types';
 
@@ -33,6 +34,7 @@ export function UpstreamBindSkuCard({
   showToast,
 }: UpstreamBindSkuCardProps) {
   const au = useAdminUpstreamI18n();
+  const m = useCommonModalsI18n();
   const saveBindingMutation = useSaveUpstreamBindingMutation();
   const [targetProductId, setTargetProductId] = useState<number>(products[0]?.id || 0);
   const [targetSpecId, setTargetSpecId] = useState<string>('default');
@@ -89,7 +91,7 @@ export function UpstreamBindSkuCard({
           <GitBranch className="w-4 h-4" />
           {fmt(au.bindTitle, { title: item.raw_title })}
         </div>
-        <button type="button" onClick={onClose} className="p-1 cursor-pointer">
+        <button type="button" aria-label={m.closeBtnAria} onClick={onClose} className="p-1 cursor-pointer">
           <X className="w-4 h-4" />
         </button>
       </div>

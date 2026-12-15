@@ -208,6 +208,7 @@ export function AccountAffiliateTab({ onToast }: AccountAffiliateTabProps) {
             <input
               type="text"
               readOnly
+              aria-label={fmt(acc.affInviteCardTitle, { code: data.referral_code || '-' })}
               value={fullInviteUrl}
               className="acct-input font-mono-num text-xs flex-1"
             />

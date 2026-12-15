@@ -123,6 +123,10 @@ export function AgentPrivateCatalogTab({
   const [cardsLoop, setCardsLoop] = useState(false);
   const [deletingProductId, setDeletingProductId] = useState<number | null>(null);
   const [deletingCardId, setDeletingCardId] = useState<number | null>(null);
+  const importBusyRef = useRef(false);
+  const deleteProductBusyRef = useRef(false);
+  const deleteCardBusyRef = useRef(false);
+  const cardsScopeSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
@@ -169,12 +173,18 @@ export function AgentPrivateCatalogTab({
   };
 
   const openCards = (prod: AgentPrivateProductItem) => {
+    if (cardsProduct?.id !== prod.id) {
+      cardsScopeSeqRef.current += 1;
+      setCardsDraft('');
+    }
     setCardsProduct(prod);
     setCardsSpecId(prod.specs?.[0]?.id || 'default');
   };
 
   const handleImportCards = async () => {
-    if (!cardsProduct || !cardsDraft.trim() || importing) return;
+    if (!cardsProduct || !cardsDraft.trim() || importing || importBusyRef.current) return;
+    const reqSeq = cardsScopeSeqRef.current;
+    importBusyRef.current = true;
     try {
       const res = await importCardsMutation.mutateAsync({
         productId: cardsProduct.id,
@@ -185,29 +195,42 @@ export function AgentPrivateCatalogTab({
           dedupe: cardsDedupe,
         },
       });
-      setCardsDraft('');
+      if (cardsScopeSeqRef.current === reqSeq) {
+        setCardsDraft('');
+      }
       onToast(fmt(ss.privCardsImportedToast, { count: res.imported }));
     } catch (err) {
       onError(err instanceof Error ? err.message : aa.domActionFailErr);
+    } finally {
+      importBusyRef.current = false;
     }
   };
 
   const handleDeleteProduct = async (prod: AgentPrivateProductItem) => {
-    if (deletingProductId !== null) return;
-    const ok = await openConfirm({
-      title: ss.privDeleteConfirmTitle,
-      description: fmt(ss.privDeleteConfirmDesc, { title: prod.title }),
-      confirmLabel: ss.privDeleteBtn,
-      tone: 'danger',
-    });
-    if (!ok) return;
-    setDeletingProductId(prod.id);
+    if (deletingProductId !== null || deleteProductBusyRef.current) return;
+    deleteProductBusyRef.current = true;
     try {
+      const ok = await openConfirm({
+        title: ss.privDeleteConfirmTitle,
+        description: fmt(ss.privDeleteConfirmDesc, { title: prod.title }),
+        confirmLabel: ss.privDeleteBtn,
+        tone: 'danger',
+      });
+      if (!ok) return;
+      setDeletingProductId(prod.id);
       await deleteProductMutation.mutateAsync(prod.id);
-      if (cardsProduct?.id === prod.id) setCardsProduct(null);
+      setCardsProduct((prev) => {
+        if (prev?.id === prod.id) {
+          cardsScopeSeqRef.current += 1;
+          setCardsDraft('');
+          return null;
+        }
+        return prev;
+      });
     } catch (err) {
       onError(err instanceof Error ? err.message : aa.domActionFailErr);
     } finally {
+      deleteProductBusyRef.current = false;
       setDeletingProductId(null);
     }
   };
@@ -421,7 +444,8 @@ export function AgentPrivateCatalogTab({
                       type="button"
                       disabled={deletingCardId === c.id}
                       onClick={async () => {
-                        if (deletingCardId !== null) return;
+                        if (deletingCardId !== null || deleteCardBusyRef.current) return;
+                        deleteCardBusyRef.current = true;
                         setDeletingCardId(c.id);
                         try {
                           await deleteCardMutation.mutateAsync({
@@ -431,6 +455,7 @@ export function AgentPrivateCatalogTab({
                         } catch (err) {
                           onError(err instanceof Error ? err.message : aa.domActionFailErr);
                         } finally {
+                          deleteCardBusyRef.current = false;
                           setDeletingCardId(null);
                         }
                       }}
@@ -447,16 +472,18 @@ export function AgentPrivateCatalogTab({
         </div>
       )}
 
-      <Suspense fallback={null}>
-        <ProductEditorDrawer
-          open={editorOpen}
-          product={editorProduct}
-          categories={categories}
-          agentTiers={agentTiers}
-          onClose={() => setEditorOpen(false)}
-          onSave={handleSaveProduct}
-        />
-      </Suspense>
+      {(editorOpen || editorProduct !== null) && (
+        <Suspense fallback={null}>
+          <ProductEditorDrawer
+            open={editorOpen}
+            product={editorProduct}
+            categories={categories}
+            agentTiers={agentTiers}
+            onClose={() => setEditorOpen(false)}
+            onSave={handleSaveProduct}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -301,4 +301,6 @@ export const accountEn: AccountDict = {
   tkDetailClosingBtn: 'Closing...',
   tkDetailCloseFailErr: 'Failed to close ticket',
   tkDetailReplyFailErr: 'Failed to send reply',
+  secTotpCodeLabel: '6-Digit 2FA Verification Code',
+  secTotpCodePlaceholder: 'Enter 6-digit authenticator code',
 };

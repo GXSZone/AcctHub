@@ -4,7 +4,7 @@
 
 import { Loader2, ShieldAlert, Sparkles } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { AiConfigResponse, AiProviderType } from '../../api/ai.api';
 import { fmt } from '../../i18n';
 import { useAdminAiI18n } from '../../i18n/namespaces/admin-ai';
@@ -14,7 +14,9 @@ import {
   useUpdateAiConfigMutation,
 } from '../../queries/admin.queries';
 import { AdminAiConfigForm, buildAiProviderCards } from './AdminAiConfigForm';
-import { type AdminAiProductSample, AdminAiSandbox } from './AdminAiSandbox';
+import type { AdminAiProductSample } from './AdminAiSandbox';
+
+const AdminAiSandbox = lazy(() => import('./AdminAiSandbox').then((m) => ({ default: m.AdminAiSandbox })));
 
 interface AdminAiPanelProps {
   products: AdminAiProductSample[];
@@ -191,7 +193,16 @@ export function AdminAiPanel({ products, onAppliedToProduct, showToast }: AdminA
           onClearKey={() => void handleClearKey()}
           onTest={() => void handleTest()}
         />
-        <AdminAiSandbox products={products} onAppliedToProduct={onAppliedToProduct} showToast={showToast} />
+        <Suspense
+          fallback={
+            <div className="lg:col-span-5 paper-card rounded-2xl p-10 flex items-center justify-center gap-2 text-xs">
+              <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+              {aai.aiLoading}
+            </div>
+          }
+        >
+          <AdminAiSandbox products={products} onAppliedToProduct={onAppliedToProduct} showToast={showToast} />
+        </Suspense>
       </div>
     </div>
   );

@@ -77,6 +77,7 @@ export function useValidateCouponMutation() {
       use_promo_balance,
       group_buy_mode,
       group_buy_code,
+      access_code,
     }: ValidateCouponInput) =>
       storefrontApi.validateCoupon(code, subtotal, {
         product_id,
@@ -86,6 +87,7 @@ export function useValidateCouponMutation() {
         use_promo_balance,
         group_buy_mode,
         group_buy_code,
+        access_code,
       }),
   });
 }
@@ -163,8 +165,8 @@ export function useForgotPasswordMutation() {
 
 export function useResetPasswordMutation() {
   return useMutation({
-    mutationFn: (input: { email: string; code: string; new_password: string }) =>
-      authApi.resetPassword(input.email, input.code, input.new_password),
+    mutationFn: (input: { email: string; code: string; new_password: string; totp_code?: string }) =>
+      authApi.resetPassword(input.email, input.code, input.new_password, input.totp_code),
   });
 }
 

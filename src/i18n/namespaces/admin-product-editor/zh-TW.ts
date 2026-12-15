@@ -150,6 +150,8 @@ export const adminProductEditorZhTW: AdminProductEditorDict = {
   peAddFaqBtn: '新增 FAQ',
   peFaqQPh: '問題',
   peFaqAPh: '解答',
+  peRemoveFieldAria: '刪除自訂收集欄位',
+  peRemoveFaqAria: '刪除常見問題條目',
 
   peAiDefaultProdTitle: '未命名 AI 訂閱商品',
   peAiFailErr: 'AI 最佳化呼叫失敗',
@@ -176,4 +178,9 @@ export const adminProductEditorZhTW: AdminProductEditorDict = {
   peAiFieldFaq: '常見問題 FAQ（{count} 組）',
   peAiDiscardBtn: '放棄本次建議',
   peAiApplyBtn: '套用所選最佳化至表單',
+  peTabMarketing: '行銷形態（秒殺/口令/套餐/拼團）',
+  peRulesHeading: '購買風控限制',
+  peMinQtyLabel: '最低起購件數',
+  peMaxQtyLabel: '單筆限購件數（0 不限）',
+  peRequireLoginLabel: '僅限登入會員購買（禁止遊客下單）',
 };

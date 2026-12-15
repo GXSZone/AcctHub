@@ -119,6 +119,7 @@ export function Admin2FaPanel({ showToast }: { showToast: (msg: string) => void 
               <input
                 type="text"
                 readOnly
+                aria-label={pc.admin2FaSecretLabel}
                 value={setupData.secret}
                 className="acct-input font-mono-num text-xs"
               />
@@ -128,6 +129,7 @@ export function Admin2FaPanel({ showToast }: { showToast: (msg: string) => void 
               <input
                 type="text"
                 readOnly
+                aria-label={pc.admin2FaOtpUriLabel}
                 value={setupData.otpauth_url}
                 className="acct-input font-mono-num text-[11px]"
               />
@@ -137,6 +139,7 @@ export function Admin2FaPanel({ showToast }: { showToast: (msg: string) => void 
               <input
                 type="text"
                 required
+                aria-label={pc.admin2FaCodeLabel}
                 pattern="\d{6}"
                 maxLength={6}
                 value={code}
@@ -162,6 +165,7 @@ export function Admin2FaPanel({ showToast }: { showToast: (msg: string) => void 
             <input
               type="text"
               required
+              aria-label={pc.admin2FaCodeLabel}
               pattern="\d{6}"
               maxLength={6}
               value={code}

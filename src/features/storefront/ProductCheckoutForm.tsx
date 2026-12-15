@@ -6,23 +6,40 @@ import type { PublicGroupBuySessionDto } from '@shared/contracts/commerce.contra
 import { resolveLocalizedField } from '@shared/domain/i18n';
 import { discountDisplay, formatYuanPrice } from '@shared/domain/money';
 import { Minus, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
-import { DemoCashierModal } from '../../components/DemoCashierModal';
-import { TurnstileWidget } from '../../components/TurnstileWidget';
 import { fmt, useI18n } from '../../i18n';
-import { useCommerceI18n } from '../../i18n/namespaces/commerce';
+
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useDisplayCurrency } from '../../lib/currency';
 import { toast } from '../../lib/toast';
 import type { BootstrapPayload, OrderRecord, PaymentIntentInfo, Product, UserProfile } from '../../types';
-import { CardSelectionPicker } from '../commerce/CardSelectionPicker';
-import { GroupBuySelector } from '../commerce/ProductCommerceWidgets';
 import { ProductBulkPromoBox } from './ProductBulkPromoBox';
 import { ProductPaymentSection } from './ProductPaymentSection';
+import { ProductSpecSelector } from './ProductSpecSelector';
 import { useProductCheckout } from './useProductCheckout';
+
+export interface MobileCheckoutSummary {
+  payableAmount: number;
+  specName: string;
+  quantity: number;
+  stock: number;
+}
+
+const LazyGroupBuySelector = lazy(() =>
+  import('../commerce/ProductCommerceWidgets').then((m) => ({ default: m.GroupBuySelector }))
+);
+const LazyCardSelectionPicker = lazy(() =>
+  import('../commerce/CardSelectionPicker').then((m) => ({ default: m.CardSelectionPicker }))
+);
+const LazyTurnstileWidget = lazy(() =>
+  import('../../components/TurnstileWidget').then((m) => ({ default: m.TurnstileWidget }))
+);
+const LazyDemoCashierModal = lazy(() =>
+  import('../../components/DemoCashierModal').then((m) => ({ default: m.DemoCashierModal }))
+);
 
 interface ProductCheckoutFormProps {
   product: Product;
@@ -36,6 +53,7 @@ interface ProductCheckoutFormProps {
   onOpenAuth: () => void;
   onDelivered: (order: OrderRecord, balance?: number) => void;
   onRequirePayment: (intent: PaymentIntentInfo) => void;
+  onSummaryChange?: (summary: MobileCheckoutSummary) => void;
 }
 
 export function ProductCheckoutForm({
@@ -50,10 +68,11 @@ export function ProductCheckoutForm({
   onOpenAuth,
   onDelivered,
   onRequirePayment,
+  onSummaryChange,
 }: ProductCheckoutFormProps) {
   const { locale } = useI18n();
   const sf = useStorefrontI18n();
-  const cm = useCommerceI18n();
+
   const pc = useExtensionsI18n();
   const rf = useRiskControlI18n();
   const { currency, formatMoney } = useDisplayCurrency();
@@ -73,16 +92,83 @@ export function ProductCheckoutForm({
   const productRequiresLogin = !user && (Boolean(product.require_login) || c.groupBuyMode !== 'regular');
   const guestRequiresLogin = !user && (bootstrap?.mail_delivery_enabled === false || productRequiresLogin);
 
+  const applyCouponRef = useRef(c.handleApplyCoupon);
+  applyCouponRef.current = c.handleApplyCoupon;
+  const restockSubRef = useRef(c.handleRestockSubscribe);
+  restockSubRef.current = c.handleRestockSubscribe;
+  const setCouponInput = c.setCouponInput;
+  const setCouponError = c.setCouponError;
+
+  const handleCouponInputChange = useCallback(
+    (val: string) => {
+      setCouponInput(val);
+      setCouponError('');
+    },
+    [setCouponError, setCouponInput]
+  );
+  const handleApplyCoupon = useCallback(() => {
+    void applyCouponRef.current();
+  }, []);
+  const handleRestockSubscribe = useCallback(() => {
+    void restockSubRef.current();
+  }, []);
+  const minBuyQtyRef = useRef(c.minBuyQty);
+  minBuyQtyRef.current = c.minBuyQty;
+  const maxBuyQtyRef = useRef(c.maxBuyQty);
+  maxBuyQtyRef.current = c.maxBuyQty;
+  const setQuantity = c.setQuantity;
+  const handleSelectBulkQty = useCallback(
+    (q: number) => {
+      setQuantity(Math.min(maxBuyQtyRef.current, Math.max(minBuyQtyRef.current, q)));
+    },
+    [setQuantity]
+  );
+  const appliedBulkTier = useMemo(
+    () => c.bulkDisplayTiers.find((tier) => tier.min_qty === c.unitEval.appliedBulkTier?.min_qty) ?? null,
+    [c.bulkDisplayTiers, c.unitEval.appliedBulkTier?.min_qty]
+  );
+
+  const summaryCbRef = useRef(onSummaryChange);
+  summaryCbRef.current = onSummaryChange;
+  const activeSpecLabel = resolveLocalizedField({
+    locale,
+    baseZh: c.activeSpec?.name || '',
+    legacyEn: c.activeSpec?.name_en,
+    field: 'title',
+  });
+  useEffect(() => {
+    summaryCbRef.current?.({
+      payableAmount: c.payableWithFee,
+      specName: activeSpecLabel,
+      quantity: c.quantity,
+      stock: c.activeSpecStock,
+    });
+  }, [activeSpecLabel, c.activeSpecStock, c.payableWithFee, c.quantity]);
+
+  const hasGroupBuy = Boolean(product.group_buy?.enabled && product.group_buy.price);
+  const hasCardSelection = c.groupBuyMode === 'regular' && Boolean(product.allow_card_selection);
+  const shouldMountTurnstile = Boolean(
+    !user &&
+      c.activeSpecStock > 0 &&
+      bootstrap?.security?.turnstile_enabled &&
+      bootstrap?.security?.turnstile_site_key
+  );
+
   const handleFormSubmit = (e: React.FormEvent) => {
+    if (c.submitting) {
+      e.preventDefault();
+      return;
+    }
     if (guestRequiresLogin) {
       e.preventDefault();
-      toast.warning(
-        c.groupBuyMode !== 'regular'
-          ? cm.groupBuyLoginHint
-          : productRequiresLogin
-            ? rf.prodLoginOnlyHint
-            : sf.guestLoginRequiredToast
-      );
+      if (c.groupBuyMode !== 'regular') {
+        void import('../../i18n/namespaces/commerce')
+          .then((m) => m.preloadCommerceI18n(locale))
+          .then((cm) => toast.warning(cm.groupBuyLoginHint))
+          .catch(() => toast.warning(sf.guestLoginRequiredToast));
+      } else {
+        toast.warning(productRequiresLogin ? rf.prodLoginOnlyHint : sf.guestLoginRequiredToast);
+      }
       onOpenAuth();
       return;
     }
@@ -159,83 +245,40 @@ export function ProductCheckoutForm({
           </span>
         </div>
 
-        {/* 规格选择器 */}
-        {product.specs.length > 0 && (
-          <div>
-            <div className="text-xs font-semibold mb-2">{sf.selectSpecTitle}</div>
-            <div className="space-y-2">
-              {product.specs.map((spec) => {
-                const selected = spec.id === c.activeSpec?.id;
-                const specCards =
-                  product.stock_mode === 'cards' && product.delivery_type !== 'api_key'
-                    ? (product.spec_stock?.[spec.id] ??
-                      (product.specs.length <= 1 ? (product.spec_stock?.default ?? 0) : 0))
-                    : undefined;
-                const soldOut = typeof specCards === 'number' && specCards <= 0;
-                return (
-                  <button
-                    key={spec.id}
-                    type="button"
-                    onClick={() => c.setSelectedSpecId(spec.id)}
-                    className="w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer"
-                    style={{
-                      borderColor: selected ? 'var(--accent)' : 'var(--border-color)',
-                      backgroundColor: selected ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                      opacity: soldOut ? 0.6 : 1,
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold">
-                        {resolveLocalizedField({
-                          locale,
-                          baseZh: spec.name,
-                          legacyEn: spec.name_en,
-                          field: 'title',
-                        })}
-                      </span>
-                      <span className="font-mono-num text-sm font-semibold shrink-0">
-                        {fmtPrice(spec.price)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-1">
-                      <span className="text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
-                        {spec.description || spec.badge || sf.instantDelivery}
-                      </span>
-                      {typeof specCards === 'number' && (
-                        <span
-                          className="text-[10.5px] font-mono-num font-medium"
-                          style={{ color: soldOut ? 'var(--danger)' : 'var(--success)' }}
-                        >
-                          {soldOut ? sf.soldOutLabel : `${sf.inStockPrefix} ${specCards}`}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* 拼团合租模式与公开拼团选择 */}
-        <GroupBuySelector
-          config={product.group_buy}
-          openSessions={openGroupBuys}
-          mode={c.groupBuyMode}
-          selectedCode={c.groupBuyCode}
-          isSignedIn={Boolean(user)}
-          onSelectMode={c.selectGroupBuyMode}
+        <ProductSpecSelector
+          specs={product.specs}
+          stockMode={product.stock_mode}
+          deliveryType={product.delivery_type}
+          specStock={product.spec_stock}
+          activeSpecId={c.activeSpec?.id}
+          onSelectSpec={c.setSelectedSpecId}
         />
 
+        {/* 拼团合租模式与公开拼团选择 */}
+        {hasGroupBuy && (
+          <Suspense fallback={null}>
+            <LazyGroupBuySelector
+              config={product.group_buy}
+              openSessions={openGroupBuys}
+              mode={c.groupBuyMode}
+              selectedCode={c.groupBuyCode}
+              isSignedIn={Boolean(user)}
+              onSelectMode={c.selectGroupBuyMode}
+            />
+          </Suspense>
+        )}
+
         {/* 卡密预选选号器 */}
-        {c.groupBuyMode === 'regular' && (
-          <CardSelectionPicker
-            productId={product.id}
-            specId={c.activeSpec?.id || 'default'}
-            enabled={Boolean(product.allow_card_selection)}
-            selectedCardId={c.selectedCardId}
-            onSelect={c.selectCard}
-          />
+        {hasCardSelection && (
+          <Suspense fallback={null}>
+            <LazyCardSelectionPicker
+              productId={product.id}
+              specId={c.activeSpec?.id || 'default'}
+              enabled
+              selectedCardId={c.selectedCardId}
+              onSelect={c.selectCard}
+            />
+          </Suspense>
         )}
 
         {/* 购买数量 */}
@@ -246,44 +289,54 @@ export function ProductCheckoutForm({
               {c.minBuyQty > 1 ? `${fmt(rf.prodMinQtyHint, { min: c.minBuyQty })} · ` : ''}(max {c.maxBuyQty})
             </span>
           </div>
-          <div
-            className="inline-flex items-center rounded-xl border overflow-hidden"
+          <fieldset
+            aria-label={sf.quantityTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp' && c.activeSpecStock > 0) {
+                e.preventDefault();
+                c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1));
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                c.setQuantity((q) => Math.max(c.minBuyQty, q - 1));
+              }
+            }}
+            className="inline-flex items-center rounded-xl border overflow-hidden p-0 m-0 min-w-0"
             style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
           >
             <button
               type="button"
               disabled={c.quantity <= c.minBuyQty}
               onClick={() => c.setQuantity((q) => Math.max(c.minBuyQty, q - 1))}
-              className="px-3 py-1.5 cursor-pointer disabled:opacity-35"
+              className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
               aria-label={sf.decQtyAria}
             >
-              <Minus className="w-3.5 h-3.5" />
+              <Minus className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            <span className="px-4 font-mono-num text-sm font-semibold">{c.quantity}</span>
+            <span aria-live="polite" aria-atomic="true" className="px-4 font-mono-num text-sm font-semibold">
+              {c.quantity}
+            </span>
             <button
               type="button"
               disabled={c.quantity >= c.maxBuyQty || c.activeSpecStock <= 0}
               onClick={() => c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1))}
-              className="px-3 py-1.5 cursor-pointer disabled:opacity-35"
+              className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
               aria-label={sf.incQtyAria}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-          </div>
+          </fieldset>
         </div>
 
         <ProductBulkPromoBox
           maxBuyQty={c.maxBuyQty}
           tiers={c.bulkDisplayTiers}
           quantity={c.quantity}
-          appliedBulkTier={
-            c.bulkDisplayTiers.find((tier) => tier.min_qty === c.unitEval.appliedBulkTier?.min_qty) ?? null
-          }
+          appliedBulkTier={appliedBulkTier}
           nextBulkTier={c.unitEval.nextBulkTier}
           user={user}
           usePromoBalance={c.usePromoBalance}
           promoUsedPreview={c.promoUsedPreview}
-          onSelectQty={(q) => c.setQuantity(Math.min(c.maxBuyQty, Math.max(1, q)))}
+          onSelectQty={handleSelectBulkQty}
           onTogglePromoBalance={c.setUsePromoBalance}
         />
         {c.canRecover && (
@@ -328,7 +381,12 @@ export function ProductCheckoutForm({
                 legacyEn: field.label_en,
                 field: 'title',
               })}
-              {field.required && <span style={{ color: 'var(--accent)' }}> *</span>}
+              {field.required && (
+                <span aria-hidden="true" style={{ color: 'var(--accent)' }}>
+                  {' '}
+                  *
+                </span>
+              )}
             </label>
             {field.type === 'select' && Array.isArray(field.options) && field.options.length > 0 ? (
               <select
@@ -433,40 +491,44 @@ export function ProductCheckoutForm({
           submitting={c.submitting}
           onSelectPayment={c.setPaymentMethod}
           onOpenAuth={onOpenAuth}
-          onCouponInputChange={(val) => {
-            c.setCouponInput(val);
-            c.setCouponError('');
-          }}
-          onApplyCoupon={() => void c.handleApplyCoupon()}
+          onCouponInputChange={handleCouponInputChange}
+          onApplyCoupon={handleApplyCoupon}
           onRestockEmailChange={c.setRestockEmail}
-          onRestockSubscribe={() => void c.handleRestockSubscribe()}
+          onRestockSubscribe={handleRestockSubscribe}
         />
-        {!user && c.activeSpecStock > 0 && (
-          <TurnstileWidget
-            enabled={bootstrap?.security?.turnstile_enabled}
-            siteKey={bootstrap?.security?.turnstile_site_key}
-            action="order_create"
-            resetSignal={c.turnstileReset}
-            onToken={c.setTurnstileToken}
-          />
+        {shouldMountTurnstile && (
+          <Suspense fallback={null}>
+            <LazyTurnstileWidget
+              enabled={bootstrap?.security?.turnstile_enabled}
+              siteKey={bootstrap?.security?.turnstile_site_key}
+              action="order_create"
+              resetSignal={c.turnstileReset}
+              onToken={c.setTurnstileToken}
+            />
+          </Suspense>
         )}
       </form>
-      {__ACCTHUB_SANDBOX__ && (
-        <DemoCashierModal
-          open={demoCashierOpen}
-          amount={c.totalAmount}
-          productTitle={product.title}
-          specName={c.activeSpec?.name || ''}
-          quantity={c.quantity}
-          contactEmail={c.contactEmail}
-          submitting={c.submitting}
-          onCancel={() => {
-            if (!c.submitting) setDemoCashierOpen(false);
-          }}
-          onConfirmPay={() => {
-            void c.handleCheckout().finally(() => setDemoCashierOpen(false));
-          }}
-        />
+      {__ACCTHUB_SANDBOX__ && demoCashierOpen && (
+        <Suspense fallback={null}>
+          <LazyDemoCashierModal
+            open={demoCashierOpen}
+            amount={c.totalAmount}
+            productTitle={product.title}
+            specName={c.activeSpec?.name || ''}
+            quantity={c.quantity}
+            contactEmail={c.contactEmail}
+            submitting={c.submitting}
+            onCancel={() => {
+              if (!c.submitting) setDemoCashierOpen(false);
+            }}
+            onConfirmPay={() => {
+              if (c.submitting) return;
+              void c.handleCheckout().then((outcome) => {
+                if (outcome !== 'busy') setDemoCashierOpen(false);
+              });
+            }}
+          />
+        </Suspense>
       )}
     </aside>
   );

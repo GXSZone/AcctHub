@@ -8,7 +8,7 @@ import { AlertTriangle, CheckCircle2, CreditCard, Loader2, Lock, ShieldCheck, Wa
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import type { AgentTierInfo, PaymentMethod } from '../../types';
 
 export interface TierPayConfirmPayload {
@@ -36,6 +36,21 @@ type SlugStatus = {
   reason: string;
   suggestions: string[];
 };
+
+const VALID_CANDIDATE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,22}[a-z0-9])$/;
+
+export function validateCandidateAgentSlug(
+  rawSlug: string,
+  messages: { minErr: string; formatErr: string }
+): { state: 'empty' } | { state: 'invalid'; reason: string } | { state: 'valid'; slug: string } {
+  const cleaned = rawSlug.trim().toLowerCase();
+  if (!cleaned) return { state: 'empty' };
+  if (cleaned.length < 3) return { state: 'invalid', reason: messages.minErr };
+  if (!VALID_CANDIDATE_SLUG_RE.test(cleaned) || cleaned.includes('--')) {
+    return { state: 'invalid', reason: messages.formatErr };
+  }
+  return { state: 'valid', slug: cleaned };
+}
 
 export function AgentTierPayModal({
   open,
@@ -113,15 +128,19 @@ export function AgentTierPayModal({
   // 首次开通时对用户输入的二级域名前缀做防抖实时查重
   useEffect(() => {
     if (!open || isUpgrade) return;
-    const cleaned = desiredSlug.trim().toLowerCase();
-    if (!cleaned) {
+    const checkResult = validateCandidateAgentSlug(desiredSlug, {
+      minErr: ag.bdSlugMinErr,
+      formatErr: ag.payModalSlugRequiredErr,
+    });
+    if (checkResult.state === 'empty') {
       setSlugCheck({ state: 'idle', reason: '', suggestions: [] });
       return;
     }
-    if (cleaned.length < 3) {
-      setSlugCheck({ state: 'conflict', reason: ag.bdSlugMinErr, suggestions: [] });
+    if (checkResult.state === 'invalid') {
+      setSlugCheck({ state: 'conflict', reason: checkResult.reason, suggestions: [] });
       return;
     }
+    const cleaned = checkResult.slug;
     const checkSlug = onCheckSlugRef.current;
     if (!checkSlug) return;
     setSlugCheck({ state: 'checking', reason: '', suggestions: [] });
@@ -139,32 +158,56 @@ export function AgentTierPayModal({
             suggestions: res.suggestions || [],
           });
         }
-      } catch {
-        if (!cancelled) setSlugCheck({ state: 'idle', reason: '', suggestions: [] });
+      } catch (err) {
+        if (!cancelled) {
+          setSlugCheck({
+            state: 'conflict',
+            reason: err instanceof Error && err.message ? err.message : ag.tierActionFailErr,
+            suggestions: [],
+          });
+        }
       }
     }, 320);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [ag.bdSlugMinErr, ag.bdSlugTakenErr, desiredSlug, isUpgrade, open]);
+  }, [
+    ag.bdSlugMinErr,
+    ag.bdSlugTakenErr,
+    ag.payModalSlugRequiredErr,
+    ag.tierActionFailErr,
+    desiredSlug,
+    isUpgrade,
+    open,
+  ]);
+
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+  const closingRef = useRef(false);
 
   useEffect(() => {
+    closingRef.current = false;
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) openDialogModal(dialog);
     else if (!open && dialog.open) void closeDialogSmoothly(dialog);
   }, [open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    return attachDialogLightDismissFallback(dialog, onClose);
+    return attachDialogLightDismissFallback(dialog, onClose, () => !submittingRef.current);
   }, [onClose]);
 
   const handleClose = () => {
-    if (submitting) return;
-    void closeDialogSmoothly(dialogRef.current).then(onClose);
+    if (submittingRef.current || closingRef.current) return;
+    closingRef.current = true;
+    void closeDialogSmoothly(dialogRef.current)
+      .then(onClose)
+      .finally(() => {
+        closingRef.current = false;
+      });
   };
 
   const selectedOption = options.find((o) => o.id === selected);
@@ -177,7 +220,7 @@ export function AgentTierPayModal({
   return (
     <dialog
       ref={dialogRef}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: submitting ? 'none' : 'any' } as Record<string, string>)}
       aria-labelledby="agent-tier-pay-title"
       className="acct-dialog"
     >
@@ -235,10 +278,11 @@ export function AgentTierPayModal({
                 <input
                   type="text"
                   maxLength={64}
+                  disabled={submitting}
                   value={desiredBrand}
                   onChange={(e) => setDesiredBrand(e.target.value)}
                   placeholder={ag.payModalBrandPlaceholder}
-                  className="acct-input text-xs"
+                  className="acct-input text-xs disabled:opacity-60"
                 />
               </div>
 
@@ -263,6 +307,7 @@ export function AgentTierPayModal({
                 >
                   <input
                     type="text"
+                    disabled={submitting}
                     value={desiredSlug}
                     onChange={(e) =>
                       setDesiredSlug(
@@ -273,7 +318,7 @@ export function AgentTierPayModal({
                       )
                     }
                     placeholder={ag.domSlugPlaceholder}
-                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono-num bg-transparent outline-none"
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono-num bg-transparent outline-none disabled:opacity-60"
                     style={{ color: 'var(--ink-primary)' }}
                   />
                   <span
@@ -319,8 +364,9 @@ export function AgentTierPayModal({
                           <button
                             key={sug}
                             type="button"
+                            disabled={submitting}
                             onClick={() => setDesiredSlug(sug)}
-                            className="px-2 py-0.5 rounded-md border font-mono-num cursor-pointer"
+                            className="px-2 py-0.5 rounded-md border font-mono-num cursor-pointer disabled:opacity-50"
                             style={{
                               borderColor: 'var(--accent)',
                               backgroundColor: 'var(--accent-soft)',
@@ -359,8 +405,9 @@ export function AgentTierPayModal({
                     <button
                       key={opt.id}
                       type="button"
+                      disabled={submitting}
                       onClick={() => setSelected(opt.id)}
-                      className="w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                      className="w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors disabled:opacity-60"
                       style={{
                         borderColor: active ? 'var(--accent)' : 'var(--border-color)',
                         backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',

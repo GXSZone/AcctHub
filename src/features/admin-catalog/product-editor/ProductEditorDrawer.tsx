@@ -1,30 +1,45 @@
 /**
- * 商品全功能滑出式编辑器主壳（编辑模式 + 主站整页实时预览 + AI 优化 + 防亏拦截）
+ * 商品全功能滑出式编辑器主壳（首屏仅加载基础分栏，多规格/营销/富文本/表单/AI/预览按需懒加载 + 窄依赖防抖渲染）
  */
 
 import { discountDisplay } from '@shared/domain/money';
 import { CheckCircle2, Loader2, Save, X } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../../components/ConfirmDialog';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
-import { useCommerceI18n } from '../../../i18n/namespaces/commerce';
 import { useCommonModalsI18n } from '../../../i18n/namespaces/common-modals';
 import { toast } from '../../../lib/toast';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
-import { useUpstreamBindingsQuery, useUpstreamSourcesQuery } from '../../../queries/admin.queries';
+import {
+  attachDialogLightDismissFallback,
+  closeDialogSmoothly,
+  openDialogModal,
+} from '../../../lib/uiHelpers';
 import { useProductQuery } from '../../../queries/storefront.queries';
-import { ProductPreviewView } from '../../product/ProductPreviewView';
-import { ProductAiAssistantPanel } from './ProductAiAssistantPanel';
 import { ProductBasicSection } from './ProductBasicSection';
-import { ProductContentSection, ProductFormsFaqSection } from './ProductContentFormsSection';
 import { ProductEditorHeader } from './ProductEditorHeader';
-import { ProductMarketingSection } from './ProductMarketingSection';
-import { ProductSpecsSection } from './ProductSpecsSection';
 import { computeProductMarginCheck, type EditableProduct } from './product-editor.types';
 
 export type { EditableProduct } from './product-editor.types';
+
+const loadSpecsSection = () =>
+  import('./ProductSpecsSection').then((m) => ({ default: m.ProductSpecsSection }));
+const loadMarketingSection = () =>
+  import('./ProductMarketingSection').then((m) => ({ default: m.ProductMarketingSection }));
+const loadContentSection = () => import('./ProductContentFormsSection');
+const loadFormsFaqSection = () => import('./ProductFormsFaqSection');
+const loadAiAssistantPanel = () =>
+  import('./ProductAiAssistantPanel').then((m) => ({ default: m.ProductAiAssistantPanel }));
+const loadPreviewView = () =>
+  import('../../product/ProductPreviewView').then((m) => ({ default: m.ProductPreviewView }));
+
+const LazyProductSpecsSection = lazy(loadSpecsSection);
+const LazyProductMarketingSection = lazy(loadMarketingSection);
+const LazyProductContentSection = lazy(loadContentSection);
+const LazyProductFormsFaqSection = lazy(loadFormsFaqSection);
+const LazyProductAiAssistantPanel = lazy(loadAiAssistantPanel);
+const LazyProductPreviewView = lazy(loadPreviewView);
 
 interface ProductEditorDrawerProps {
   open: boolean;
@@ -38,6 +53,13 @@ interface ProductEditorDrawerProps {
 
 type EditorSection = 'basic' | 'specs' | 'marketing' | 'content' | 'forms';
 
+function prefetchEditorSection(section: EditorSection): void {
+  if (section === 'specs') void loadSpecsSection();
+  else if (section === 'marketing') void loadMarketingSection();
+  else if (section === 'content') void loadContentSection();
+  else if (section === 'forms') void loadFormsFaqSection();
+}
+
 export function ProductEditorDrawer({
   open,
   product,
@@ -48,32 +70,24 @@ export function ProductEditorDrawer({
   onSave,
 }: ProductEditorDrawerProps) {
   const ape = useAdminProductEditorI18n();
-  const cm = useCommerceI18n();
   const m = useCommonModalsI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [drawerMode, setDrawerMode] = useState<'edit' | 'preview'>('edit');
   const [section, setSection] = useState<EditorSection>('basic');
-  const [draft, setDraft] = useState<EditableProduct | null>(null);
-  const [tagsText, setTagsText] = useState('');
+  const [draft, setDraft] = useState<EditableProduct | null>(() => (product ? { ...product } : null));
+  const [tagsText, setTagsText] = useState(() => (product?.tags || []).join(', '));
   const [saving, setSaving] = useState(false);
-  const [previewSpecId, setPreviewSpecId] = useState('');
+  const [previewSpecId, setPreviewSpecId] = useState(() => product?.specs?.[0]?.id || 'default');
   const [aiOpen, setAiOpen] = useState(false);
   const [aiAppliedBanner, setAiAppliedBanner] = useState('');
+
   const activeProductId = open && isSuperAdmin ? (product?.id ?? undefined) : undefined;
 
-  const productQuery = useProductQuery(open && product?.id ? String(product.id) : undefined);
-  const bindingsQuery = useUpstreamBindingsQuery(activeProductId, Boolean(activeProductId));
-  const sourcesQuery = useUpstreamSourcesQuery(Boolean(activeProductId));
-
-  const liveProductMeta = productQuery.data?.product ?? null;
-  const skuBindings = useMemo(
-    () =>
-      activeProductId
-        ? (bindingsQuery.data?.bindings ?? []).filter((binding) => binding.product_id === activeProductId)
-        : [],
-    [bindingsQuery.data?.bindings, activeProductId]
+  // 按需门控网络查询：仅切换到「整页预览」时才查询前台实时库存与销量，默认编辑态零额外请求
+  const productQuery = useProductQuery(
+    open && drawerMode === 'preview' && product?.id ? String(product.id) : undefined
   );
-  const upSources = sourcesQuery.data?.sources ?? [];
+  const liveProductMeta = productQuery.data?.product ?? null;
 
   useEffect(() => {
     if (!product) return;
@@ -90,7 +104,7 @@ export function ProductEditorDrawer({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) openDialogModal(dialog);
     else if (!open && dialog.open) void closeDialogSmoothly(dialog);
   }, [open]);
 
@@ -100,9 +114,42 @@ export function ProductEditorDrawer({
     return attachDialogLightDismissFallback(dialog, onClose);
   }, [onClose]);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     void closeDialogSmoothly(dialogRef.current).then(onClose);
-  };
+  }, [onClose]);
+
+  const handleToggleAi = useCallback(() => {
+    void loadAiAssistantPanel();
+    setDrawerMode((prevMode) => {
+      if (prevMode === 'preview') {
+        setAiOpen(true);
+        return 'edit';
+      }
+      setAiOpen((prevAi) => !prevAi);
+      return prevMode;
+    });
+  }, []);
+
+  const handleCloseAi = useCallback(() => setAiOpen(false), []);
+  const handleBackToEdit = useCallback(() => setDrawerMode('edit'), []);
+  const handlePrefetchAi = useCallback(() => {
+    void loadAiAssistantPanel();
+  }, []);
+  const handlePrefetchPreview = useCallback(() => {
+    void loadPreviewView();
+  }, []);
+
+  const handleAiApply = useCallback(
+    (nextDraft: EditableProduct, nextTags: string, count: number) => {
+      setDraft(nextDraft);
+      setTagsText(nextTags);
+      setAiOpen(false);
+      if (count > 0) {
+        setAiAppliedBanner(fmt(ape.peAiAppliedBanner, { count }));
+      }
+    },
+    [ape.peAiAppliedBanner]
+  );
 
   const lowestTier = useMemo(() => {
     if (!agentTiers || agentTiers.length === 0)
@@ -110,12 +157,73 @@ export function ProductEditorDrawer({
     return [...agentTiers].sort((a, b) => a.discount_rate - b.discount_rate)[0];
   }, [agentTiers, ape.peLowestTierFallback]);
 
-  const marginCheck = useMemo(
-    () => computeProductMarginCheck(draft, lowestTier, ape),
-    [draft, lowestTier, ape]
-  );
+  // 窄依赖毛利防亏计算：仅在价格、成本与规格数组变更时重算，输入标题/详情/FAQ/标签零重算开销
+  const draftBasePrice = draft?.base_price;
+  const draftCostPrice = draft?.cost_price;
+  const draftSpecs = draft?.specs;
+  const marginCheck = useMemo(() => {
+    if (draftBasePrice === undefined || !draftSpecs) {
+      return { baseAgentPrice: 0, baseLoss: 0, baseSafeRetail: 0, issues: [] };
+    }
+    return computeProductMarginCheck(
+      {
+        base_price: draftBasePrice,
+        cost_price: draftCostPrice ?? null,
+        specs: draftSpecs,
+      } as EditableProduct,
+      lowestTier,
+      ape
+    );
+  }, [draftBasePrice, draftCostPrice, draftSpecs, lowestTier, ape]);
 
-  if (!draft) return <dialog ref={dialogRef} className="acct-dialog acct-drawer" />;
+  const previewComputed = useMemo(() => {
+    if (!draft || drawerMode !== 'preview') return null;
+    const previewTags = tagsText
+      .split(/[,，\n]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const previewCategoryName = categories.find((c) => c.id === draft.category_id)?.name || '';
+    const previewSpecsList =
+      draft.specs.length > 0
+        ? draft.specs
+        : [
+            {
+              id: 'default',
+              name: ape.peStdSpecName,
+              price: Number(draft.base_price || 0),
+              original_price: draft.original_price ?? undefined,
+            },
+          ];
+    const activePreviewSpec = previewSpecsList.find((s) => s.id === previewSpecId) || previewSpecsList[0];
+    const previewTotalStock =
+      draft.stock_mode === 'seats'
+        ? Math.max(0, Number(draft.seat_total || 0) - Number(draft.seat_used || 0))
+        : draft.stock_mode === 'manual_stock' || draft.delivery_type === 'api_key'
+          ? Math.max(0, Number(draft.manual_stock || 0))
+          : (liveProductMeta?.available_stock ?? 0);
+    const viewSpecs = previewSpecsList.map((s) => ({
+      id: s.id,
+      name: s.name,
+      price: Number(s.price || 0),
+      originalPrice: s.original_price,
+      stock:
+        draft.stock_mode === 'cards'
+          ? (liveProductMeta?.spec_stock?.[s.id] ?? previewTotalStock)
+          : previewTotalStock,
+      badge: s.badge,
+      description: s.description,
+    }));
+    return {
+      previewTags,
+      previewCategoryName,
+      activeSpecId: activePreviewSpec?.id || '',
+      previewTotalStock,
+      viewSpecs,
+    };
+  }, [ape.peStdSpecName, categories, draft, drawerMode, liveProductMeta, previewSpecId, tagsText]);
+
+  if (!draft)
+    return <dialog ref={dialogRef} aria-label={ape.peHeaderNewTitle} className="acct-dialog acct-drawer" />;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,34 +273,16 @@ export function ProductEditorDrawer({
   const sectionTabs: Array<{ id: EditorSection; label: string }> = [
     { id: 'basic', label: ape.peTabBasic },
     { id: 'specs', label: fmt(ape.peTabSpecs, { count: draft.specs.length }) },
-    { id: 'marketing', label: cm.editorSectionMarketing },
+    { id: 'marketing', label: ape.peTabMarketing },
     { id: 'content', label: ape.peTabContent },
     { id: 'forms', label: fmt(ape.peTabForms, { count: draft.faq.length + draft.custom_fields.length }) },
   ];
 
-  const previewTags = tagsText
-    .split(/[,，\n]/)
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const previewCategoryName = categories.find((c) => c.id === draft.category_id)?.name || '';
-  const previewSpecsList =
-    draft.specs.length > 0
-      ? draft.specs
-      : [
-          {
-            id: 'default',
-            name: ape.peStdSpecName,
-            price: Number(draft.base_price || 0),
-            original_price: draft.original_price ?? undefined,
-          },
-        ];
-  const activePreviewSpec = previewSpecsList.find((s) => s.id === previewSpecId) || previewSpecsList[0];
-  const previewTotalStock =
-    draft.stock_mode === 'seats'
-      ? Math.max(0, Number(draft.seat_total || 0) - Number(draft.seat_used || 0))
-      : draft.stock_mode === 'manual_stock' || draft.delivery_type === 'api_key'
-        ? Math.max(0, Number(draft.manual_stock || 0))
-        : (liveProductMeta?.available_stock ?? 0);
+  const sectionSpinner = (
+    <div className="py-12 flex items-center justify-center">
+      <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+    </div>
+  );
 
   return (
     <dialog
@@ -209,16 +299,11 @@ export function ProductEditorDrawer({
           isSuperAdmin={isSuperAdmin}
           drawerMode={drawerMode}
           aiOpen={aiOpen}
-          onToggleAi={() => {
-            if (drawerMode === 'preview') {
-              setDrawerMode('edit');
-              setAiOpen(true);
-            } else {
-              setAiOpen((o) => !o);
-            }
-          }}
+          onToggleAi={handleToggleAi}
           onChangeMode={setDrawerMode}
           onClose={handleClose}
+          onPrefetchAi={handlePrefetchAi}
+          onPrefetchPreview={handlePrefetchPreview}
         />
 
         {drawerMode === 'edit' && (
@@ -230,6 +315,8 @@ export function ProductEditorDrawer({
               <button
                 key={t.id}
                 type="button"
+                onMouseEnter={() => prefetchEditorSection(t.id)}
+                onFocus={() => prefetchEditorSection(t.id)}
                 onClick={() => setSection(t.id)}
                 className="px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                 style={{
@@ -271,20 +358,15 @@ export function ProductEditorDrawer({
             )}
 
             {isSuperAdmin && aiOpen && (
-              <ProductAiAssistantPanel
-                draft={draft}
-                tagsText={tagsText}
-                categories={categories}
-                onClose={() => setAiOpen(false)}
-                onApply={(nextDraft, nextTags, count) => {
-                  setDraft(nextDraft);
-                  setTagsText(nextTags);
-                  setAiOpen(false);
-                  if (count > 0) {
-                    setAiAppliedBanner(fmt(ape.peAiAppliedBanner, { count }));
-                  }
-                }}
-              />
+              <Suspense fallback={sectionSpinner}>
+                <LazyProductAiAssistantPanel
+                  draft={draft}
+                  tagsText={tagsText}
+                  categories={categories}
+                  onClose={handleCloseAi}
+                  onApply={handleAiApply}
+                />
+              </Suspense>
             )}
 
             {section === 'basic' && (
@@ -300,60 +382,69 @@ export function ProductEditorDrawer({
             )}
 
             {section === 'specs' && (
-              <ProductSpecsSection
-                draft={draft}
-                setDraft={setDraft}
-                lowestTier={lowestTier}
-                isSuperAdmin={isSuperAdmin && draft.id === activeProductId}
-                skuBindings={skuBindings}
-                upSources={upSources}
-              />
+              <Suspense fallback={sectionSpinner}>
+                <LazyProductSpecsSection
+                  draft={draft}
+                  setDraft={setDraft}
+                  lowestTier={lowestTier}
+                  isSuperAdmin={isSuperAdmin && draft.id === activeProductId}
+                />
+              </Suspense>
             )}
 
-            {section === 'marketing' && <ProductMarketingSection draft={draft} setDraft={setDraft} />}
-            {section === 'content' && <ProductContentSection draft={draft} setDraft={setDraft} />}
-            {section === 'forms' && <ProductFormsFaqSection draft={draft} setDraft={setDraft} />}
+            {section === 'marketing' && (
+              <Suspense fallback={sectionSpinner}>
+                <LazyProductMarketingSection draft={draft} setDraft={setDraft} />
+              </Suspense>
+            )}
+
+            {section === 'content' && (
+              <Suspense fallback={sectionSpinner}>
+                <LazyProductContentSection draft={draft} setDraft={setDraft} />
+              </Suspense>
+            )}
+
+            {section === 'forms' && (
+              <Suspense fallback={sectionSpinner}>
+                <LazyProductFormsFaqSection draft={draft} setDraft={setDraft} />
+              </Suspense>
+            )}
           </div>
         ) : (
-          <ProductPreviewView
-            bannerText={ape.pePreviewBanner}
-            onBackToEdit={() => setDrawerMode('edit')}
-            productId={draft.id}
-            categoryName={previewCategoryName}
-            title={draft.title.trim() || ape.peUnnamedProd}
-            subtitle={draft.subtitle}
-            iconKey={draft.icon_key}
-            accentColor={draft.accent_color}
-            tags={previewTags}
-            deliveryType={draft.delivery_type}
-            warrantyType={draft.warranty_type}
-            warrantyDays={draft.warranty_days}
-            warrantySummary={draft.warranty_summary}
-            totalStock={previewTotalStock}
-            salesCount={liveProductMeta?.sales_count ?? 0}
-            riskNotice={draft.risk_notice}
-            detailHtml={draft.detail_markdown}
-            emptyDetailHint={ape.pePreviewEmptyDetail}
-            faq={draft.faq}
-            customFields={draft.custom_fields}
-            priceHeaderLabel={ape.pePreviewPriceHeader}
-            specs={previewSpecsList.map((s) => ({
-              id: s.id,
-              name: s.name,
-              price: Number(s.price || 0),
-              originalPrice: s.original_price,
-              stock:
-                draft.stock_mode === 'cards'
-                  ? (liveProductMeta?.spec_stock?.[s.id] ?? previewTotalStock)
-                  : previewTotalStock,
-              badge: s.badge,
-              description: s.description,
-            }))}
-            activeSpecId={activePreviewSpec?.id || ''}
-            onSelectSpec={setPreviewSpecId}
-            fallbackBasePrice={draft.base_price}
-            fallbackOriginalPrice={draft.original_price}
-          />
+          previewComputed && (
+            <Suspense
+              fallback={<div className="flex-1 flex items-center justify-center">{sectionSpinner}</div>}
+            >
+              <LazyProductPreviewView
+                bannerText={ape.pePreviewBanner}
+                onBackToEdit={handleBackToEdit}
+                productId={draft.id}
+                categoryName={previewComputed.previewCategoryName}
+                title={draft.title.trim() || ape.peUnnamedProd}
+                subtitle={draft.subtitle}
+                iconKey={draft.icon_key}
+                accentColor={draft.accent_color}
+                tags={previewComputed.previewTags}
+                deliveryType={draft.delivery_type}
+                warrantyType={draft.warranty_type}
+                warrantyDays={draft.warranty_days}
+                warrantySummary={draft.warranty_summary}
+                totalStock={previewComputed.previewTotalStock}
+                salesCount={liveProductMeta?.sales_count ?? 0}
+                riskNotice={draft.risk_notice}
+                detailHtml={draft.detail_markdown}
+                emptyDetailHint={ape.pePreviewEmptyDetail}
+                faq={draft.faq}
+                customFields={draft.custom_fields}
+                priceHeaderLabel={ape.pePreviewPriceHeader}
+                specs={previewComputed.viewSpecs}
+                activeSpecId={previewComputed.activeSpecId}
+                onSelectSpec={setPreviewSpecId}
+                fallbackBasePrice={draft.base_price}
+                fallbackOriginalPrice={draft.original_price}
+              />
+            </Suspense>
+          )
         )}
 
         <div

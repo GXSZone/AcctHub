@@ -3,11 +3,11 @@
  */
 
 import { Loader2, Menu } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useTransition } from 'react';
-import { AdminOverviewDashboard } from '../../components/AdminOverviewDashboard';
-import { NotFoundView } from '../../components/NotFoundView';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
+
 import { fmt } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { reconcileKeyValueDraft } from '../../lib/draftReconcile';
 import { toast } from '../../lib/toast';
 import {
   useAdminOverviewQuery,
@@ -18,12 +18,8 @@ import { useAdminDomainsQuery } from '../../queries/admin-ops.queries';
 import type { UserProfile } from '../../types';
 import type { EditableProduct } from '../admin-catalog/product-editor/product-editor.types';
 import type { NoticeSubTab } from '../admin-notice/AdminNoticeCenter';
-import { AdminMarketingPanel, AdminTicketsPanel } from '../admin-ops';
-import { type AdminAgentsSubTab, AdminAgentsTab } from './AdminAgentsTab';
-import { AdminOrdersTab } from './AdminOrdersTab';
-import { AdminProductsTab } from './AdminProductsTab';
-import { AdminSettingsTab } from './AdminSettingsTab';
-import { AdminSidebar } from './AdminSidebar';
+import type { AdminAgentsSubTab } from './AdminAgentsTab';
+import type { AdminSidebar as AdminSidebarType } from './AdminSidebar';
 import {
   type AdminOverview,
   type AdminTab,
@@ -33,8 +29,31 @@ import {
 } from './admin.types';
 import { buildAdminNavGroups } from './admin-nav';
 
+const LazyAdminOverviewDashboard = lazy(() =>
+  import('../../components/AdminOverviewDashboard').then((m) => ({ default: m.AdminOverviewDashboard }))
+);
+const LazyAdminSidebar = lazy(() =>
+  import('./AdminSidebar').then((m) => ({ default: m.AdminSidebar }))
+) as unknown as typeof AdminSidebarType;
+const LazyNotFoundView = lazy(() =>
+  import('../../components/NotFoundView').then((m) => ({ default: m.NotFoundView }))
+);
+const AdminAgentsTab = lazy(() => import('./AdminAgentsTab').then((m) => ({ default: m.AdminAgentsTab })));
 const AdminAiPanel = lazy(() =>
   import('../admin-ai/AdminAiPanel').then((m) => ({ default: m.AdminAiPanel }))
+);
+const AdminMarketingPanel = lazy(() =>
+  import('../admin-ops/AdminMarketingPanel').then((m) => ({ default: m.AdminMarketingPanel }))
+);
+const AdminOrdersTab = lazy(() => import('./AdminOrdersTab').then((m) => ({ default: m.AdminOrdersTab })));
+const AdminProductsTab = lazy(() =>
+  import('./AdminProductsTab').then((m) => ({ default: m.AdminProductsTab }))
+);
+const AdminSettingsTab = lazy(() =>
+  import('./AdminSettingsTab').then((m) => ({ default: m.AdminSettingsTab }))
+);
+const AdminTicketsPanel = lazy(() =>
+  import('../admin-ops/AdminTicketsPanel').then((m) => ({ default: m.AdminTicketsPanel }))
 );
 const AdminAuditTab = lazy(() => import('./AdminAuditTab').then((m) => ({ default: m.AdminAuditTab })));
 const AdminCategoryManager = lazy(() =>
@@ -122,10 +141,11 @@ export function AdminPage({
     await refetchOverview();
   }, [refetchOverview]);
 
+  const lastServerSettingsRef = useRef<Record<string, string>>({});
   useEffect(() => {
-    if (data?.settings) {
-      setSettingsDraft(data.settings);
-    }
+    const nextSettings = data?.settings;
+    if (!nextSettings) return;
+    setSettingsDraft((prev) => reconcileKeyValueDraft(prev, lastServerSettingsRef.current, nextSettings));
   }, [data?.settings]);
 
   const userRole = user?.role;
@@ -159,6 +179,52 @@ export function AdminPage({
     onStorefrontUpdated();
   };
 
+  const toggleSidebarCollapse = useCallback(() => setSidebarCollapsed((c) => !c), []);
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+
+  const pendingTicketsCount = useMemo(
+    () => (data?.tickets || []).filter((t) => t.status === 'open' || t.status === 'escalated').length,
+    [data?.tickets]
+  );
+  const upstreamExcCount = Number(data?.stats.upstream_exceptions || 0);
+  const pendingWithdrawalsCount = useMemo(
+    () => (data?.withdrawals || []).filter((w) => w.status === 'pending').length,
+    [data?.withdrawals]
+  );
+  const pendingDomainsCount = pendingDomainsQuery.data?.items?.length ?? 0;
+  const agentTodoCount = pendingWithdrawalsCount + pendingDomainsCount;
+
+  const lowStockProducts = useMemo(
+    () =>
+      (data?.products || [])
+        .filter((p) => p.is_active)
+        .map((p) => {
+          const stock =
+            p.stock_mode === 'cards'
+              ? p.available_cards + Number(p.upstream_cached_stock || 0)
+              : p.stock_mode === 'seats'
+                ? Math.max(0, p.seat_total - p.seat_used)
+                : p.manual_stock;
+          return { id: p.id, title: p.title, stock };
+        })
+        .filter((p) => p.stock <= 3)
+        .sort((a, b) => a.stock - b.stock),
+    [data?.products]
+  );
+
+  const navGroups = useMemo(
+    () =>
+      buildAdminNavGroups({
+        isSuperAdmin,
+        pendingTicketsCount,
+        upstreamExcCount,
+        agentTodoCount,
+        dict: ac,
+      }),
+    [ac, agentTodoCount, isSuperAdmin, pendingTicketsCount, upstreamExcCount]
+  );
+  const allNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
+
   if (loading && !data) {
     return (
       <div className="py-24 flex justify-center">
@@ -168,53 +234,29 @@ export function AdminPage({
   }
 
   if (!authorized || !data) {
-    return <NotFoundView />;
+    return (
+      <Suspense fallback={null}>
+        <LazyNotFoundView />
+      </Suspense>
+    );
   }
 
-  const pendingTicketsCount = (data.tickets || []).filter(
-    (t) => t.status === 'open' || t.status === 'escalated'
-  ).length;
-  const upstreamExcCount = Number(data.stats.upstream_exceptions || 0);
-  const pendingWithdrawalsCount = (data.withdrawals || []).filter((w) => w.status === 'pending').length;
-  const pendingDomainsCount = pendingDomainsQuery.data?.items?.length ?? 0;
-  const agentTodoCount = pendingWithdrawalsCount + pendingDomainsCount;
-
-  const lowStockProducts = (data.products || [])
-    .filter((p) => p.is_active)
-    .map((p) => {
-      const stock =
-        p.stock_mode === 'cards'
-          ? p.available_cards + Number(p.upstream_cached_stock || 0)
-          : p.stock_mode === 'seats'
-            ? Math.max(0, p.seat_total - p.seat_used)
-            : p.manual_stock;
-      return { id: p.id, title: p.title, stock };
-    })
-    .filter((p) => p.stock <= 3)
-    .sort((a, b) => a.stock - b.stock);
-
-  const navGroups = buildAdminNavGroups({
-    isSuperAdmin,
-    pendingTicketsCount,
-    upstreamExcCount,
-    agentTodoCount,
-    dict: ac,
-  });
-  const allNavItems = navGroups.flatMap((g) => g.items);
   const currentNav = allNavItems.find((i) => i.id === tab) || allNavItems[0];
 
   return (
     <div className="max-w-[1480px] mx-auto px-4 sm:px-6 pt-4 pb-6">
       <div className="flex flex-col lg:flex-row gap-6 items-start">
-        <AdminSidebar
-          navGroups={navGroups}
-          activeTab={tab}
-          collapsed={sidebarCollapsed}
-          mobileOpen={mobileNavOpen}
-          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-          onCloseMobile={() => setMobileNavOpen(false)}
-          onSelectTab={switchTab}
-        />
+        <Suspense fallback={null}>
+          <LazyAdminSidebar
+            navGroups={navGroups}
+            activeTab={tab}
+            collapsed={sidebarCollapsed}
+            mobileOpen={mobileNavOpen}
+            onToggleCollapse={toggleSidebarCollapse}
+            onCloseMobile={closeMobileNav}
+            onSelectTab={switchTab}
+          />
+        </Suspense>
 
         <main className="flex-1 min-w-0 w-full min-h-[calc(100dvh-7rem)] space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -254,7 +296,7 @@ export function AdminPage({
             }
           >
             {tab === 'overview' && (
-              <AdminOverviewDashboard
+              <LazyAdminOverviewDashboard
                 stats={data.stats}
                 securityWarnings={data.security_warnings}
                 pendingTicketsCount={pendingTicketsCount}
@@ -421,26 +463,32 @@ export function AdminPage({
                 showToast={showToast}
               />
             )}
+          </Suspense>
 
-            <ProductEditorDrawer
-              open={editorOpen}
-              product={editorProduct}
-              categories={data.categories}
-              agentTiers={data.agent_tiers}
-              isSuperAdmin={isSuperAdmin}
-              onClose={() => setEditorOpen(false)}
-              onSave={handleSaveProduct}
-            />
+          <Suspense fallback={null}>
+            {(editorOpen || editorProduct !== null) && (
+              <ProductEditorDrawer
+                open={editorOpen}
+                product={editorProduct}
+                categories={data.categories}
+                agentTiers={data.agent_tiers}
+                isSuperAdmin={isSuperAdmin}
+                onClose={() => setEditorOpen(false)}
+                onSave={handleSaveProduct}
+              />
+            )}
 
-            <CardVaultModal
-              open={Boolean(cardModalProduct)}
-              product={cardModalProduct}
-              onClose={() => setCardModalProduct(null)}
-              onChanged={() => {
-                void loadOverview();
-                onStorefrontUpdated();
-              }}
-            />
+            {cardModalProduct !== null && (
+              <CardVaultModal
+                open={Boolean(cardModalProduct)}
+                product={cardModalProduct}
+                onClose={() => setCardModalProduct(null)}
+                onChanged={() => {
+                  void loadOverview();
+                  onStorefrontUpdated();
+                }}
+              />
+            )}
           </Suspense>
         </main>
       </div>

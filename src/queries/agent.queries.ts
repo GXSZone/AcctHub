@@ -44,8 +44,9 @@ export function useAgentTicketsQuery(enabled: boolean) {
     queryKey: queryKeys.agentTickets(),
     queryFn: () => agentApi.listTickets(),
     enabled,
-    // 每 20 秒轮询并在窗口重新聚焦时刷新，确保顾客或总控新消息及时点亮店铺工单角标
-    refetchInterval: enabled ? 20_000 : false,
+    // 每 20 秒轮询并在窗口重新聚焦时刷新；鉴权失效或后台标签页自动暂停轮询防空转风暴
+    refetchInterval: (query) => (enabled && query.state.status !== 'error' ? 20_000 : false),
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }

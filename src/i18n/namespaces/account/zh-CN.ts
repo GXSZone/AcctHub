@@ -292,6 +292,8 @@ export const accountZhCN = {
   tkDetailClosingBtn: '关闭中...',
   tkDetailCloseFailErr: '关闭工单失败',
   tkDetailReplyFailErr: '发送回复失败',
+  secTotpCodeLabel: '两步验证 6 位动态码（2FA）',
+  secTotpCodePlaceholder: '请输入验证器中的 6 位数字',
 } as const;
 
 export type AccountDict = Record<keyof typeof accountZhCN, string>;

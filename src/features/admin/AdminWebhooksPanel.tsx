@@ -1,4 +1,4 @@
-import { BUSINESS_WEBHOOK_EVENTS, type BusinessWebhookEvent } from '@shared/contracts/extensions.contract';
+import { BUSINESS_WEBHOOK_EVENTS, type BusinessWebhookEvent } from '@shared/constants/enums';
 import { Loader2, Plus, Send, Trash2, Webhook } from 'lucide-react';
 import { useState } from 'react';
 import { fmt } from '../../i18n';

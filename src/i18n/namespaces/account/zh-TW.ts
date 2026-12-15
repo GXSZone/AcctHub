@@ -293,4 +293,6 @@ export const accountZhTW: AccountDict = {
   tkDetailClosingBtn: '關閉中...',
   tkDetailCloseFailErr: '關閉工單失敗',
   tkDetailReplyFailErr: '發送回覆失敗',
+  secTotpCodeLabel: '兩步驟驗證 6 位動態碼（2FA）',
+  secTotpCodePlaceholder: '請輸入驗證器中的 6 位數字',
 };

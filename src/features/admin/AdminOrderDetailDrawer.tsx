@@ -3,11 +3,12 @@
  */
 
 import { Ban, CheckCircle2, Loader2, Send, ShieldAlert, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import {
   useAddIpBlacklistMutation,
   useAdminOrderDetailQuery,
@@ -33,6 +34,7 @@ export function AdminOrderDetailDrawer({
   const m = useCommonModalsI18n();
   const [manualPayload, setManualPayload] = useState('');
   const [manualNote, setManualNote] = useState('');
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   const detailQuery = useAdminOrderDetailQuery(orderNo);
   const banIpMutation = useAddIpBlacklistMutation();
@@ -40,12 +42,24 @@ export function AdminOrderDetailDrawer({
   const manualConfirmMutation = useManualConfirmOrderMutation();
   const busy = banIpMutation.isPending || approveMutation.isPending || manualConfirmMutation.isPending;
 
+  const handleClose = useCallback(() => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  }, [onClose]);
+
   useEffect(() => {
     if (orderNo !== null) {
       setManualPayload('');
       setManualNote('');
     }
-  }, [orderNo]);
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (orderNo !== null) {
+      openDialogModal(dlg);
+    } else if (dlg.open) {
+      dlg.close?.();
+    }
+    return attachDialogLightDismissFallback(dlg, onClose);
+  }, [orderNo, onClose]);
 
   if (!orderNo) return null;
 
@@ -94,21 +108,28 @@ export function AdminOrderDetailDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="paper-card rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden text-xs">
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="admin-order-detail-title"
+      className="acct-dialog acct-dialog-wide"
+    >
+      <div className="w-full max-h-[88vh] flex flex-col overflow-hidden text-xs">
         <div
           className="px-6 py-4 border-b flex items-center justify-between gap-2 shrink-0"
           style={{ borderColor: 'var(--border-color)' }}
         >
           <div>
-            <h3 className="font-editorial text-lg font-semibold">{rf.ordDetailTitle}</h3>
+            <h3 id="admin-order-detail-title" className="font-editorial text-lg font-semibold">
+              {rf.ordDetailTitle}
+            </h3>
             <div className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
               {orderNo}
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label={m.closeBtnAria}
             className="p-1.5 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
@@ -256,6 +277,7 @@ export function AdminOrderDetailDrawer({
                     {rf.ordManualConfirmHint}
                   </p>
                   <textarea
+                    aria-label={rf.ordManualPayloadPlaceholder}
                     rows={3}
                     value={manualPayload}
                     onChange={(e) => setManualPayload(e.target.value)}
@@ -263,6 +285,7 @@ export function AdminOrderDetailDrawer({
                     className="acct-input font-mono-num text-xs"
                   />
                   <input
+                    aria-label={rf.ordManualNotePlaceholder}
                     type="text"
                     value={manualNote}
                     onChange={(e) => setManualNote(e.target.value)}
@@ -289,6 +312,6 @@ export function AdminOrderDetailDrawer({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

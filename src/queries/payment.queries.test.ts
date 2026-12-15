@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OrderRecord, PaymentIntentInfo } from '../types';
 import {
   hasDeliveredOrder,
+  hasSettledPostPayOrderHandoff,
   hasTerminalOrderFailure,
   isOrderAwaitingDelivery,
   isWalletRechargeAwaitingCredit,
@@ -30,12 +31,13 @@ describe('payment.queries 轮询与终态判定', () => {
       'expired',
       'failed',
       'fulfillment_failed',
+      'refunding',
       'refunded',
       'risk_review',
     ]) {
       expect(hasTerminalOrderFailure({ status } as OrderRecord)).toBe(true);
     }
-    for (const status of ['pending_payment', 'paid', 'upstream_pending', 'delivered']) {
+    for (const status of ['pending_payment', 'paid', 'upstream_pending', 'grouping', 'delivered']) {
       expect(hasTerminalOrderFailure({ status } as OrderRecord)).toBe(false);
     }
   });
@@ -67,7 +69,7 @@ describe('payment.queries 轮询与终态判定', () => {
     }
   });
 
-  it('resolvePaymentPollInterval 在接口错误或 locked 返回 null 时立即停止轮询', () => {
+  it('resolvePaymentPollInterval 在接口错误、locked: true 或返回 null 时立即停止轮询', () => {
     expect(
       resolvePaymentPollInterval('error', {
         intent: baseIntent,
@@ -75,12 +77,18 @@ describe('payment.queries 轮询与终态判定', () => {
       })
     ).toBe(false);
 
-    // ordersApi.getPaymentIntent 在 result.locked === true 时返回 null
+    expect(
+      resolvePaymentPollInterval('success', {
+        locked: true,
+        intent: baseIntent,
+        order: null,
+      })
+    ).toBe(false);
     expect(resolvePaymentPollInterval('success', null)).toBe(false);
     expect(resolvePaymentPollInterval('pending', undefined)).toBe(false);
   });
 
-  it('resolvePaymentPollInterval 仅在 pending 或已付款待入账/待交付时返回 3000ms，终态返回 false', () => {
+  it('覆盖 wallet_recharge 与 agent_upgrade 入账中继续轮询、入账完成或失败立即停轮询', () => {
     expect(
       resolvePaymentPollInterval('success', {
         intent: baseIntent,
@@ -88,43 +96,77 @@ describe('payment.queries 轮询与终态判定', () => {
       })
     ).toBe(3000);
 
-    // 钱包充值已付款但未完成入账继续轮询；入账 done 后停止
-    const walletPaid: PaymentIntentInfo = {
-      ...baseIntent,
-      biz_type: 'wallet_recharge',
-      status: 'paid',
-      fulfill_status: 'processing',
-    };
-    expect(isWalletRechargeAwaitingCredit(walletPaid)).toBe(true);
-    expect(resolvePaymentPollInterval('success', { intent: walletPaid })).toBe(3000);
-    expect(
-      resolvePaymentPollInterval('success', {
-        intent: { ...walletPaid, fulfill_status: 'done' },
-      })
-    ).toBe(false);
+    for (const bizType of ['wallet_recharge', 'agent_upgrade'] as const) {
+      const processingIntent: PaymentIntentInfo = {
+        ...baseIntent,
+        biz_type: bizType,
+        status: 'paid',
+        fulfill_status: 'processing',
+      };
+      expect(isWalletRechargeAwaitingCredit(processingIntent)).toBe(true);
+      expect(resolvePaymentPollInterval('success', { intent: processingIntent })).toBe(3000);
 
-    // 订单已付款但触发风控挂单（risk_review）或处于 cancelled 终态，立即停止轮询
-    const orderPaid: PaymentIntentInfo = {
+      const doneIntent: PaymentIntentInfo = { ...processingIntent, fulfill_status: 'done' };
+      expect(isWalletRechargeAwaitingCredit(doneIntent)).toBe(false);
+      expect(resolvePaymentPollInterval('success', { intent: doneIntent })).toBe(false);
+
+      const failedIntent: PaymentIntentInfo = { ...processingIntent, fulfill_status: 'failed' };
+      expect(isWalletRechargeAwaitingCredit(failedIntent)).toBe(false);
+      expect(resolvePaymentPollInterval('success', { intent: failedIntent })).toBe(false);
+    }
+  });
+
+  it('覆盖拼团 grouping、人工发货 paid 与直收待补款 awaiting_agent_funding 在同步履约完成后优雅停止轮询', () => {
+    const orderPaidProcessing: PaymentIntentInfo = {
       ...baseIntent,
       biz_type: 'order',
       status: 'paid',
-      fulfill_status: 'pending',
+      fulfill_status: 'processing',
     };
-    for (const terminalStatus of ['risk_review', 'cancelled']) {
+    const orderPaidDone: PaymentIntentInfo = {
+      ...orderPaidProcessing,
+      fulfill_status: 'done',
+    };
+
+    // 同步履约尚未完成（processing）时，status=paid 仍继续轮询等待自动发卡
+    expect(isOrderAwaitingDelivery(orderPaidProcessing, { status: 'paid' } as OrderRecord)).toBe(true);
+    expect(
+      resolvePaymentPollInterval('success', {
+        intent: orderPaidProcessing,
+        order: { status: 'paid' } as OrderRecord,
+      })
+    ).toBe(3000);
+
+    // 同步履约已完成（fulfill_status=done）且进入 grouping / paid（人工单） / awaiting_agent_funding 交接态时立即停轮询
+    for (const handoffStatus of ['grouping', 'paid', 'awaiting_agent_funding'] as const) {
+      const handoffOrder = { status: handoffStatus, delivered_payload: '' } as OrderRecord;
+      expect(hasSettledPostPayOrderHandoff(orderPaidDone, handoffOrder)).toBe(true);
+      expect(isOrderAwaitingDelivery(orderPaidDone, handoffOrder)).toBe(false);
       expect(
         resolvePaymentPollInterval('success', {
-          intent: orderPaid,
-          order: { status: terminalStatus, delivered_payload: '' } as OrderRecord,
+          intent: orderPaidDone,
+          order: handoffOrder,
         })
       ).toBe(false);
     }
+
+    // 上游异步直采单（upstream_pending）即便支付单 fulfill_status=done 仍保持轮询直至上游出卡或失败
+    const upstreamPendingOrder = { status: 'upstream_pending', delivered_payload: '' } as OrderRecord;
+    expect(hasSettledPostPayOrderHandoff(orderPaidDone, upstreamPendingOrder)).toBe(false);
+    expect(isOrderAwaitingDelivery(orderPaidDone, upstreamPendingOrder)).toBe(true);
+    expect(
+      resolvePaymentPollInterval('success', {
+        intent: orderPaidDone,
+        order: upstreamPendingOrder,
+      })
+    ).toBe(3000);
 
     // 订单交付成功后停止轮询
     const deliveredOrder = { status: 'delivered', delivered_payload: 'CARD-1234' } as OrderRecord;
     expect(hasDeliveredOrder(deliveredOrder)).toBe(true);
     expect(
       resolvePaymentPollInterval('success', {
-        intent: { ...orderPaid, fulfill_status: 'done' },
+        intent: orderPaidDone,
         order: deliveredOrder,
       })
     ).toBe(false);

@@ -3,6 +3,7 @@
  */
 
 import { ExternalLink, Eye, FileEdit, Sparkles, X } from 'lucide-react';
+import { memo } from 'react';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
 
 interface ProductEditorHeaderProps {
@@ -14,9 +15,11 @@ interface ProductEditorHeaderProps {
   onToggleAi: () => void;
   onChangeMode: (mode: 'edit' | 'preview') => void;
   onClose: () => void;
+  onPrefetchAi?: () => void;
+  onPrefetchPreview?: () => void;
 }
 
-export function ProductEditorHeader({
+export const ProductEditorHeader = memo(function ProductEditorHeader({
   productId,
   title,
   isSuperAdmin,
@@ -25,6 +28,8 @@ export function ProductEditorHeader({
   onToggleAi,
   onChangeMode,
   onClose,
+  onPrefetchAi,
+  onPrefetchPreview,
 }: ProductEditorHeaderProps) {
   const ape = useAdminProductEditorI18n();
   return (
@@ -48,6 +53,8 @@ export function ProductEditorHeader({
         {isSuperAdmin && (
           <button
             type="button"
+            onMouseEnter={onPrefetchAi}
+            onFocus={onPrefetchAi}
             onClick={onToggleAi}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap border transition-colors"
             style={{
@@ -79,6 +86,8 @@ export function ProductEditorHeader({
           </button>
           <button
             type="button"
+            onMouseEnter={onPrefetchPreview}
+            onFocus={onPrefetchPreview}
             onClick={() => onChangeMode('preview')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-medium cursor-pointer transition-colors whitespace-nowrap"
             style={{
@@ -95,7 +104,7 @@ export function ProductEditorHeader({
           <a
             href={`/item/${productId}`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-medium no-underline whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)]"
             style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-secondary)' }}
             title={ape.peHeaderLiveLinkTitle}
@@ -116,4 +125,4 @@ export function ProductEditorHeader({
       </div>
     </div>
   );
-}
+});

@@ -46,6 +46,9 @@ export function ProductAccessGate({
           <input
             type="text"
             required
+            aria-label={cm.accessCodePlaceholder}
+            aria-invalid={hasAttemptedWrong ? 'true' : undefined}
+            aria-describedby={hasAttemptedWrong ? 'product-access-gate-err' : undefined}
             value={code}
             onChange={(e) => setCode(e.target.value)}
             placeholder={cm.accessCodePlaceholder}
@@ -53,7 +56,12 @@ export function ProductAccessGate({
           />
         </div>
         {hasAttemptedWrong && (
-          <div className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
+          <div
+            id="product-access-gate-err"
+            role="alert"
+            className="text-xs font-medium"
+            style={{ color: 'var(--danger)' }}
+          >
             {cm.accessWrongErr}
           </div>
         )}

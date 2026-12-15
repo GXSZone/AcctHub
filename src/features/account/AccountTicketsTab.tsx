@@ -4,8 +4,8 @@
 
 import { TICKET_CATEGORIES } from '@shared/constants/enums';
 import { Loader2, Plus, Send } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import {
@@ -15,7 +15,12 @@ import {
   useCreateTicketMutation,
 } from '../../queries/account.queries';
 
-import { AccountTicketDetail } from './AccountTicketDetail';
+const LazyTicketOrderCard = lazy(() =>
+  import('../../components/TicketOrderCard').then((m) => ({ default: m.TicketOrderCard }))
+);
+const LazyAccountTicketDetail = lazy(() =>
+  import('./AccountTicketDetail').then((m) => ({ default: m.AccountTicketDetail }))
+);
 
 interface AccountTicketsTabProps {
   presetTicket?: { orderNo: string; category: string; subject: string } | null;
@@ -256,7 +261,9 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
           </div>
 
           {selectedOrderSnapshot && (
-            <TicketOrderCard order={selectedOrderSnapshot} title={acc.tkSelectedOrderCardTitle} />
+            <Suspense fallback={null}>
+              <LazyTicketOrderCard order={selectedOrderSnapshot} title={acc.tkSelectedOrderCardTitle} />
+            </Suspense>
           )}
 
           <div>
@@ -304,17 +311,25 @@ export function AccountTicketsTab({ presetTicket, onClearPreset, onToast, onErro
       )}
 
       {activeTicket ? (
-        <AccountTicketDetail
-          ticket={activeTicket.ticket}
-          messages={activeTicket.messages}
-          onBack={() => setActiveTicketId(null)}
-          onRefresh={async () => {
-            await activeTicketQuery.refetch();
-            await ticketsQuery.refetch();
-          }}
-          onToast={onToast}
-          onError={onError}
-        />
+        <Suspense
+          fallback={
+            <div className="paper-card rounded-2xl p-10 flex justify-center">
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          }
+        >
+          <LazyAccountTicketDetail
+            ticket={activeTicket.ticket}
+            messages={activeTicket.messages}
+            onBack={() => setActiveTicketId(null)}
+            onRefresh={async () => {
+              await activeTicketQuery.refetch();
+              await ticketsQuery.refetch();
+            }}
+            onToast={onToast}
+            onError={onError}
+          />
+        </Suspense>
       ) : (
         <div className="paper-card rounded-2xl p-5">
           {ticketsQuery.isLoading ? (

@@ -1,37 +1,8 @@
 import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
-
-export interface ConfirmOptions {
-  title: string;
-  description: string;
-  detail?: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  tone?: 'danger' | 'accent';
-}
-
-interface PendingConfirm extends ConfirmOptions {
-  resolve: (accepted: boolean) => void;
-}
-
-type ConfirmListener = (req: PendingConfirm | null) => void;
-let activeListener: ConfirmListener | null = null;
-
-/**
- * Open a Claude-editorial styled confirmation dialog anywhere in the app.
- * Replaces native browser window.confirm() with a themed native <dialog>.
- */
-export function openConfirm(options: ConfirmOptions): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    if (!activeListener) {
-      resolve(false);
-      return;
-    }
-    activeListener({ ...options, resolve });
-  });
-}
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
+import { clearPendingConfirm, type PendingConfirm, subscribeConfirm } from './ConfirmDialog';
 
 export function ConfirmDialogHost() {
   const [pending, setPending] = useState<PendingConfirm | null>(null);
@@ -39,19 +10,14 @@ export function ConfirmDialogHost() {
   const pendingRef = useRef<PendingConfirm | null>(null);
   pendingRef.current = pending;
 
-  useEffect(() => {
-    activeListener = (req) => setPending(req);
-    return () => {
-      activeListener = null;
-    };
-  }, []);
+  useEffect(() => subscribeConfirm(setPending), []);
 
   const settle = useCallback((accepted: boolean) => {
     const current = pendingRef.current;
     if (!current) return;
     pendingRef.current = null;
     void closeDialogSmoothly(dialogRef.current).then(() => {
-      setPending(null);
+      clearPendingConfirm();
       current.resolve(accepted);
     });
   }, []);
@@ -60,7 +26,7 @@ export function ConfirmDialogHost() {
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (pending) {
-      if (!dlg.open) dlg.showModal();
+      openDialogModal(dlg);
     } else if (dlg.open) {
       dlg.close();
     }
@@ -89,7 +55,11 @@ export function ConfirmDialogHost() {
                 color: isDanger ? 'var(--danger)' : 'var(--accent)',
               }}
             >
-              {isDanger ? <AlertTriangle className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
+              {isDanger ? (
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+              )}
             </div>
 
             <div className="min-w-0 flex-1 pt-0.5">
@@ -108,7 +78,7 @@ export function ConfirmDialogHost() {
                   style={{ color: 'var(--ink-muted)' }}
                   aria-label={m.dlgCloseAria}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
               <p

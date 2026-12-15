@@ -3,9 +3,16 @@
  */
 
 import { Headphones, Loader2, Send } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
-import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { PaginationBar } from '../../components/ui/PaginationBar';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
+
+const loadTicketOrderCard = () =>
+  import('../../components/TicketOrderCard').then((m) => ({ default: m.TicketOrderCard }));
+const LazyTicketOrderCard = lazy(loadTicketOrderCard);
+const TICKET_PAGE_SIZE = 25;
+
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
@@ -28,6 +35,13 @@ export function AdminTicketsPanel({
   const ao = useAdminOpsI18n();
   const aa = useAdminAgentsI18n();
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(tickets.length / TICKET_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const pagedTickets = useMemo(
+    () => tickets.slice((safePage - 1) * TICKET_PAGE_SIZE, safePage * TICKET_PAGE_SIZE),
+    [tickets, safePage]
+  );
   const detailQuery = useAdminTicketDetailQuery(selectedTicketId);
   const replyMutation = useReplyAdminTicketMutation();
   const statusMutation = useUpdateAdminTicketStatusMutation();
@@ -126,46 +140,48 @@ export function AdminTicketsPanel({
           </div>
 
           {active.ticket.order_info ? (
-            <TicketOrderCard
-              order={active.ticket.order_info}
-              showDeliveredPayload
-              title={ao.tkOrderCardTitle}
-              replacingUpstream={replacingUpstream}
-              onReplaceViaUpstream={async () => {
-                const ok = await openConfirm({
-                  title: ao.tkReplaceConfirmTitle,
-                  description: ao.tkReplaceConfirmDesc,
-                  detail: fmt(ao.tkReplaceConfirmDetail, {
-                    orderNo: active.ticket.order_info?.order_no || '',
-                  }),
-                  confirmLabel: ao.tkReplaceConfirmBtn,
-                  tone: 'accent',
-                });
-                if (!ok) return;
-                try {
-                  const res = await replaceUpstreamMutation.mutateAsync({
-                    ticketId: active.ticket.id,
-                    payload: { quantity: 1 },
+            <Suspense fallback={null}>
+              <LazyTicketOrderCard
+                order={active.ticket.order_info}
+                showDeliveredPayload
+                title={ao.tkOrderCardTitle}
+                replacingUpstream={replacingUpstream}
+                onReplaceViaUpstream={async () => {
+                  const ok = await openConfirm({
+                    title: ao.tkReplaceConfirmTitle,
+                    description: ao.tkReplaceConfirmDesc,
+                    detail: fmt(ao.tkReplaceConfirmDetail, {
+                      orderNo: active.ticket.order_info?.order_no || '',
+                    }),
+                    confirmLabel: ao.tkReplaceConfirmBtn,
+                    tone: 'accent',
                   });
-                  if (res.status !== 'delivered' && !['pending', 'timeout_unknown'].includes(res.status)) {
-                    throw new Error(res.errorMessage || ao.tkReplaceFailErr);
+                  if (!ok) return;
+                  try {
+                    const res = await replaceUpstreamMutation.mutateAsync({
+                      ticketId: active.ticket.id,
+                      payload: { quantity: 1 },
+                    });
+                    if (res.status !== 'delivered' && !['pending', 'timeout_unknown'].includes(res.status)) {
+                      throw new Error(res.errorMessage || ao.tkReplaceFailErr);
+                    }
+                    showToast(
+                      res.status !== 'delivered'
+                        ? ao.tkReplacePendingToast
+                        : [
+                            fmt(ao.tkReplaceOkToast, {
+                              upstreamOrderNo: res.upstreamOrderNo,
+                              cost: res.cost,
+                            }),
+                            res.mailStatus === 'sent' ? ao.tkReplaceMailSent : ao.tkReplaceMailUnconfirmed,
+                          ].join(' ')
+                    );
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : ao.tkReplaceFailErr);
                   }
-                  showToast(
-                    res.status !== 'delivered'
-                      ? ao.tkReplacePendingToast
-                      : [
-                          fmt(ao.tkReplaceOkToast, {
-                            upstreamOrderNo: res.upstreamOrderNo,
-                            cost: res.cost,
-                          }),
-                          res.mailStatus === 'sent' ? ao.tkReplaceMailSent : ao.tkReplaceMailUnconfirmed,
-                        ].join(' ')
-                  );
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : ao.tkReplaceFailErr);
-                }
-              }}
-            />
+                }}
+              />
+            </Suspense>
           ) : active.ticket.order_no ? (
             <div
               className="p-3 rounded-xl border text-xs"
@@ -272,10 +288,12 @@ export function AdminTicketsPanel({
         </p>
       ) : (
         <div className="space-y-2">
-          {tickets.map((tk) => (
+          {pagedTickets.map((tk) => (
             <button
               key={tk.id}
               type="button"
+              onMouseEnter={() => void loadTicketOrderCard()}
+              onFocus={() => void loadTicketOrderCard()}
               onClick={() => setSelectedTicketId(tk.id)}
               className="w-full p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer"
               style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
@@ -347,6 +365,12 @@ export function AdminTicketsPanel({
               </span>
             </button>
           ))}
+          <PaginationBar
+            page={safePage}
+            totalPages={totalPages}
+            totalItems={tickets.length}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

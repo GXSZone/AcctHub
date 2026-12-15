@@ -7,25 +7,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin.api';
 import { agentApi } from '../api/agent.api';
 import { extensionsApi } from '../api/extensions.api';
-import { getCurrentHostScope } from '../api/http';
 import { invalidateOuterStorefrontQueries } from '../app/query-client';
 import { queryKeys } from './query-keys';
 
+import { selectableCardsQueryKey, useSelectableCardsQuery } from './selectable-cards.queries';
+
+export { useSelectableCardsQuery };
+
 export const extensionsQueryKeys = {
-  selectableCards: (productId: number, specId: string) =>
-    ['storefront', 'selectable-cards', getCurrentHostScope(), productId, specId] as const,
+  selectableCards: selectableCardsQueryKey,
   admin2Fa: () => ['admin', '2fa-status'] as const,
   adminWebhooks: () => ['admin', 'webhooks'] as const,
 };
-
-export function useSelectableCardsQuery(productId: number, specId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: extensionsQueryKeys.selectableCards(productId, specId),
-    queryFn: () => extensionsApi.listSelectableCards(String(productId), specId),
-    enabled,
-    staleTime: 15_000,
-  });
-}
 
 export function useAdmin2FaStatusQuery() {
   return useQuery({

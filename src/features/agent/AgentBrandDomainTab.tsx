@@ -16,21 +16,31 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { HeaderLinksEditor } from '../../components/HeaderLinksEditor';
-import { SupportConfigEditor } from '../../components/SupportConfigEditor';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import { useAgentBrandUpdateMutation } from '../../queries/agent.queries';
 import {
   useAgentSiteSettingsQuery,
   useUpdateAgentSiteSettingsMutation,
 } from '../../queries/agent-ops.queries';
 import type { AgentInfo } from '../../types';
-import { AgentDomainCard } from './AgentDomainCard';
-import { AgentPaymentConfigTab } from './AgentPaymentConfigTab';
 import { AgentSeoThemeBox } from './AgentSeoThemeBox';
-import { AgentSitePrefsCard } from './AgentSitePrefsCard';
+
+const HeaderLinksEditor = lazy(() =>
+  import('../../components/HeaderLinksEditor').then((m) => ({ default: m.HeaderLinksEditor }))
+);
+const SupportConfigEditor = lazy(() =>
+  import('../../components/SupportConfigEditor').then((m) => ({ default: m.SupportConfigEditor }))
+);
+const AgentDomainCard = lazy(() => import('./AgentDomainCard').then((m) => ({ default: m.AgentDomainCard })));
+const AgentSitePrefsCard = lazy(() =>
+  import('./AgentSitePrefsCard').then((m) => ({ default: m.AgentSitePrefsCard }))
+);
+const AgentPaymentConfigTab = lazy(() =>
+  import('./AgentPaymentConfigTab').then((m) => ({ default: m.AgentPaymentConfigTab }))
+);
 
 const MailConfigPanel = lazy(() =>
   import('../mail/MailConfigPanel').then((m) => ({ default: m.MailConfigPanel }))
@@ -219,7 +229,7 @@ export function AgentBrandDomainTab({
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = subTab === item.id;
           return (
@@ -228,7 +238,16 @@ export function AgentBrandDomainTab({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => setSubTab(item.id)}
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(
+                  e,
+                  tabs.map((t) => t.id),
+                  idx,
+                  setSubTab
+                )
+              }
               className="px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5"
               style={{
                 backgroundColor: active ? 'var(--accent)' : 'transparent',
@@ -335,7 +354,9 @@ export function AgentBrandDomainTab({
       {/* Tab 2：顶部导航外链与悬浮客服 */}
       {subTab === 'nav_support' && (
         <div className="paper-card rounded-2xl p-6 space-y-5">
-          <HeaderLinksEditor linksJson={headerLinksJson} onChangeJson={setHeaderLinksJson} />
+          <Suspense fallback={null}>
+            <HeaderLinksEditor linksJson={headerLinksJson} onChangeJson={setHeaderLinksJson} />
+          </Suspense>
 
           <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--border-color)' }}>
             <div className="flex items-center gap-1.5 text-xs font-semibold">
@@ -381,12 +402,14 @@ export function AgentBrandDomainTab({
               </div>
             </div>
 
-            <SupportConfigEditor
-              mediaJson={supportMediaJson}
-              linksJson={supportLinksJson}
-              onChangeMediaJson={setSupportMediaJson}
-              onChangeLinksJson={setSupportLinksJson}
-            />
+            <Suspense fallback={null}>
+              <SupportConfigEditor
+                mediaJson={supportMediaJson}
+                linksJson={supportLinksJson}
+                onChangeMediaJson={setSupportMediaJson}
+                onChangeLinksJson={setSupportLinksJson}
+              />
+            </Suspense>
           </div>
 
           <button
@@ -408,17 +431,28 @@ export function AgentBrandDomainTab({
 
       {/* Tab 3：独立域名绑定与站点展示开关 */}
       {subTab === 'domain' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <AgentDomainCard agent={agent} domainConfig={domainConfig} onToast={onToast} onError={onError} />
-          <AgentSitePrefsCard
-            showApiDocs={showApiDocs}
-            inheritPlatformHelp={inheritPlatformHelp}
-            savingPrefs={savingPrefs}
-            onChangeShowApiDocs={setShowApiDocs}
-            onChangeInheritHelp={setInheritPlatformHelp}
-            onSave={() => void handleSavePrefs()}
-          />
-        </div>
+        <Suspense
+          fallback={
+            <div
+              className="paper-card rounded-2xl p-8 flex items-center justify-center gap-2 text-xs"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <AgentDomainCard agent={agent} domainConfig={domainConfig} onToast={onToast} onError={onError} />
+            <AgentSitePrefsCard
+              showApiDocs={showApiDocs}
+              inheritPlatformHelp={inheritPlatformHelp}
+              savingPrefs={savingPrefs}
+              onChangeShowApiDocs={setShowApiDocs}
+              onChangeInheritHelp={setInheritPlatformHelp}
+              onSave={() => void handleSavePrefs()}
+            />
+          </div>
+        </Suspense>
       )}
 
       {/* Tab 4：发信邮箱 */}
@@ -460,12 +494,23 @@ export function AgentBrandDomainTab({
 
       {/* Tab 6：自有收款渠道（仅获授权分站可见） */}
       {subTab === 'own_payment' && allowOwnPayment && (
-        <AgentPaymentConfigTab
-          allowPrivateProducts={allowPrivateProducts}
-          onGoPrivateCatalog={onGoPrivateCatalog}
-          onToast={onToast}
-          onError={onError}
-        />
+        <Suspense
+          fallback={
+            <div
+              className="paper-card rounded-2xl p-8 flex items-center justify-center gap-2 text-xs"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          }
+        >
+          <AgentPaymentConfigTab
+            allowPrivateProducts={allowPrivateProducts}
+            onGoPrivateCatalog={onGoPrivateCatalog}
+            onToast={onToast}
+            onError={onError}
+          />
+        </Suspense>
       )}
     </div>
   );

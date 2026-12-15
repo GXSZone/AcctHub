@@ -2,7 +2,7 @@ import { ArrowRight, Loader2, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 import { useConciergeMatchMutation } from '../queries/storefront.queries';
 import type { Product } from '../types';
 import { BrandBadge } from './BrandIcon';
@@ -29,7 +29,7 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      dialog.showModal();
+      openDialogModal(dialog);
       const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 40);
       return () => window.clearTimeout(focusTimer);
     }
@@ -103,6 +103,7 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
               type="search"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              aria-label={m.srchPlaceholder}
               placeholder={m.srchPlaceholder}
               className="acct-input flex-1"
             />
@@ -138,6 +139,8 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
 
         {reasoning && (
           <div
+            role="status"
+            aria-live="polite"
             className="mt-4 p-3.5 rounded-xl text-xs leading-relaxed"
             style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--ink-primary)' }}
           >

@@ -7,6 +7,7 @@ import { useState } from 'react';
 import type { AiOptimizeSuggestion } from '../../../api/ai.api';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
+import { useCommonModalsI18n } from '../../../i18n/namespaces/common-modals';
 import { useOptimizeProductAiMutation } from '../../../queries/admin.queries';
 import type { EditableProduct } from './product-editor.types';
 
@@ -26,6 +27,7 @@ export function ProductAiAssistantPanel({
   onApply,
 }: ProductAiAssistantPanelProps) {
   const ape = useAdminProductEditorI18n();
+  const m = useCommonModalsI18n();
   const optimizeMutation = useOptimizeProductAiMutation();
   const [aiScope, setAiScope] = useState<'all' | 'titles' | 'detail' | 'faq'>('all');
   const [aiTone, setAiTone] = useState<'editorial' | 'conversion' | 'technical'>('editorial');
@@ -141,6 +143,7 @@ export function ProductAiAssistantPanel({
         </div>
         <button
           type="button"
+          aria-label={m.closeBtnAria}
           onClick={onClose}
           className="p-1 rounded cursor-pointer"
           style={{ color: 'var(--ink-muted)' }}

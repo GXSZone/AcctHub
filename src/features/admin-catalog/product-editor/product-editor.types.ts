@@ -2,7 +2,8 @@
  * 商品编辑器共享类型定义与多级代理防亏毛利实时测算工具
  */
 
-import { type BundleItemDto, type ProductTierPricingRule, roundUpCurrency as roundUp2 } from '@shared/index';
+import { roundUpCurrency as roundUp2 } from '@shared/domain/money';
+import type { BundleItemDto, ProductTierPricingRule } from '@shared/index';
 import { fmt } from '../../../i18n';
 import type { AdminProductEditorDict } from '../../../i18n/namespaces/admin-product-editor';
 import type { ProductCustomField, ProductFaq, ProductSpec, WarrantyType } from '../../../types';

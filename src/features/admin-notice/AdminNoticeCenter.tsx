@@ -2,10 +2,9 @@
  * 站点消息、横幅、弹窗与直属下级通知管理中心（同时支持总控与代理分站）
  */
 
-import { BellRing, BookOpen, Megaphone, Newspaper, Users } from 'lucide-react';
+import { BellRing, BookOpen, Loader2, Megaphone, Newspaper, Users } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
-import { WelcomePopupModal } from '../../components/WelcomePopupModal';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminNoticeI18n } from '../../i18n/namespaces/admin-notice';
@@ -25,11 +24,22 @@ import {
   useUpdateAgentNoticeSettingsMutation,
 } from '../../queries/agent-ops.queries';
 import type { Announcement } from '../../types';
-import { AdminHelpTab, type HelpArticleRow } from '../admin/AdminHelpTab';
-import { NoticeDownlinesSection } from './NoticeDownlinesSection';
-import { NoticeListSection } from './NoticeListSection';
-import { NoticePopupSection } from './NoticePopupSection';
+import type { HelpArticleRow } from '../admin/AdminHelpTab';
 import { NoticeTickerSection } from './NoticeTickerSection';
+
+const preloadNoticePopup = () => import('./NoticePopupSection');
+const preloadNoticeList = () => import('./NoticeListSection');
+const preloadNoticeDownlines = () => import('./NoticeDownlinesSection');
+const preloadAdminHelp = () => import('../admin/AdminHelpTab');
+const preloadWelcomePopup = () => import('../../components/WelcomePopupModal');
+
+const NoticePopupSection = lazy(() => preloadNoticePopup().then((m) => ({ default: m.NoticePopupSection })));
+const NoticeListSection = lazy(() => preloadNoticeList().then((m) => ({ default: m.NoticeListSection })));
+const NoticeDownlinesSection = lazy(() =>
+  preloadNoticeDownlines().then((m) => ({ default: m.NoticeDownlinesSection }))
+);
+const AdminHelpTab = lazy(() => preloadAdminHelp().then((m) => ({ default: m.AdminHelpTab })));
+const WelcomePopupModal = lazy(() => preloadWelcomePopup().then((m) => ({ default: m.WelcomePopupModal })));
 
 const NOTICE_SETTING_KEYS = [
   'ticker_enabled',
@@ -84,7 +94,7 @@ export function AdminNoticeCenter({
 
   const isAgent = mode === 'agent';
   const siteLabel = isAgent ? an.siteLabelAgent : an.siteLabelAdmin;
-  const agentHelpQuery = useAgentHelpQuery(isAgent);
+  const agentHelpQuery = useAgentHelpQuery(isAgent && subTab === 'help');
   const agentHelpArticles: HelpArticleRow[] = agentHelpQuery.data?.items ?? [];
 
   const updateAdminSettingsMutation = useUpdateAdminSettingsMutation();
@@ -237,6 +247,12 @@ export function AdminNoticeCenter({
             <button
               key={item.id}
               type="button"
+              onMouseEnter={() => {
+                if (item.id === 'popup') void preloadNoticePopup();
+                else if (item.id === 'notices') void preloadNoticeList();
+                else if (item.id === 'downlines') void preloadNoticeDownlines();
+                else if (item.id === 'help') void preloadAdminHelp();
+              }}
               onClick={() => setSubTab(item.id)}
               className="paper-card h-full rounded-2xl p-4 text-left cursor-pointer transition-all flex flex-col justify-between gap-2 min-w-0"
               style={{
@@ -283,81 +299,101 @@ export function AdminNoticeCenter({
         />
       )}
 
-      {subTab === 'popup' && (
-        <NoticePopupSection
-          siteLabel={siteLabel}
-          popupEnabled={popupEnabled}
-          settingsDraft={settingsDraft}
-          setSettingsDraft={setSettingsDraft}
-          onSaveSettings={persistSettings}
-          onPreviewPopup={() => setPreviewPopupOpen(true)}
-        />
-      )}
-
-      {subTab === 'notices' && (
-        <NoticeListSection
-          siteLabel={siteLabel}
-          announcements={storefrontAnnouncements}
-          onCreate={createAnnouncement}
-          onUpdate={updateAnnouncement}
-          onDelete={deleteAnnouncement}
-          showToast={showToast}
-        />
-      )}
-
-      {subTab === 'downlines' && (
-        <NoticeDownlinesSection
-          downlinePopupEnabled={downlinePopupEnabled}
-          settingsDraft={settingsDraft}
-          setSettingsDraft={setSettingsDraft}
-          announcements={downlineAnnouncements}
-          onSaveSettings={persistSettings}
-          onPreviewDownlinePopup={(override) =>
-            setPreviewDownlinePopup({
-              open: true,
-              title: override?.title,
-              content: override?.content,
-            })
-          }
-          onDeletePopupHistory={deleteDownlinePopupHistory}
-          onCreate={createAnnouncement}
-          onUpdate={updateAnnouncement}
-          onDelete={deleteAnnouncement}
-          showToast={showToast}
-        />
-      )}
-
-      {subTab === 'help' && (
-        <AdminHelpTab
-          mode={mode}
-          articles={activeHelpArticles}
-          onStorefrontUpdated={onStorefrontUpdated}
-          showToast={showToast}
-        />
-      )}
-
-      <WelcomePopupModal
-        open={previewPopupOpen}
-        title={settingsDraft.popup_title || fmt(an.previewPopupDefaultTitle, { siteLabel })}
-        content={settingsDraft.popup_content || an.previewPopupDefaultBody}
-        badge={fmt(an.previewPopupBadge, { siteLabel })}
-        showDismissToday={false}
-        onClose={() => setPreviewPopupOpen(false)}
-      />
-
-      <WelcomePopupModal
-        open={previewDownlinePopup.open}
-        title={
-          previewDownlinePopup.title ?? (settingsDraft.downline_popup_title || an.previewDownlineDefaultTitle)
+      <Suspense
+        fallback={
+          <div
+            className="paper-card rounded-2xl p-10 flex items-center justify-center gap-2 text-xs"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+          </div>
         }
-        content={
-          previewDownlinePopup.content ??
-          (settingsDraft.downline_popup_content || an.previewDownlineDefaultBody)
-        }
-        badge={an.previewDownlineBadge}
-        showDismissToday={false}
-        onClose={() => setPreviewDownlinePopup({ open: false })}
-      />
+      >
+        {subTab === 'popup' && (
+          <NoticePopupSection
+            siteLabel={siteLabel}
+            popupEnabled={popupEnabled}
+            settingsDraft={settingsDraft}
+            setSettingsDraft={setSettingsDraft}
+            onSaveSettings={persistSettings}
+            onPreviewPopup={() => setPreviewPopupOpen(true)}
+          />
+        )}
+
+        {subTab === 'notices' && (
+          <NoticeListSection
+            siteLabel={siteLabel}
+            announcements={storefrontAnnouncements}
+            onCreate={createAnnouncement}
+            onUpdate={updateAnnouncement}
+            onDelete={deleteAnnouncement}
+            showToast={showToast}
+          />
+        )}
+
+        {subTab === 'downlines' && (
+          <NoticeDownlinesSection
+            downlinePopupEnabled={downlinePopupEnabled}
+            settingsDraft={settingsDraft}
+            setSettingsDraft={setSettingsDraft}
+            announcements={downlineAnnouncements}
+            onSaveSettings={persistSettings}
+            onPreviewDownlinePopup={(override) =>
+              setPreviewDownlinePopup({
+                open: true,
+                title: override?.title,
+                content: override?.content,
+              })
+            }
+            onDeletePopupHistory={deleteDownlinePopupHistory}
+            onCreate={createAnnouncement}
+            onUpdate={updateAnnouncement}
+            onDelete={deleteAnnouncement}
+            showToast={showToast}
+          />
+        )}
+
+        {subTab === 'help' && (
+          <AdminHelpTab
+            mode={mode}
+            articles={activeHelpArticles}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        )}
+      </Suspense>
+
+      {(previewPopupOpen || previewDownlinePopup.open) && (
+        <Suspense fallback={null}>
+          {previewPopupOpen && (
+            <WelcomePopupModal
+              open={previewPopupOpen}
+              title={settingsDraft.popup_title || fmt(an.previewPopupDefaultTitle, { siteLabel })}
+              content={settingsDraft.popup_content || an.previewPopupDefaultBody}
+              badge={fmt(an.previewPopupBadge, { siteLabel })}
+              showDismissToday={false}
+              onClose={() => setPreviewPopupOpen(false)}
+            />
+          )}
+
+          {previewDownlinePopup.open && (
+            <WelcomePopupModal
+              open={previewDownlinePopup.open}
+              title={
+                previewDownlinePopup.title ??
+                (settingsDraft.downline_popup_title || an.previewDownlineDefaultTitle)
+              }
+              content={
+                previewDownlinePopup.content ??
+                (settingsDraft.downline_popup_content || an.previewDownlineDefaultBody)
+              }
+              badge={an.previewDownlineBadge}
+              showDismissToday={false}
+              onClose={() => setPreviewDownlinePopup({ open: false })}
+            />
+          )}
+        </Suspense>
+      )}
     </div>
   );
 }

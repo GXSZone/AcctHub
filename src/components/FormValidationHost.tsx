@@ -22,6 +22,26 @@ interface ValidationBubbleState {
 const BUBBLE_MAX_WIDTH = 320;
 const VIEWPORT_MARGIN = 12;
 const ANCHOR_GAP = 10;
+const VALIDATION_BUBBLE_ID = 'acct-validation-bubble-msg';
+
+function attachDescribedBy(el: ValidatableElement, token: string): void {
+  const existing = (el.getAttribute('aria-describedby') || '').trim().split(/\s+/).filter(Boolean);
+  if (!existing.includes(token)) {
+    el.setAttribute('aria-describedby', [...existing, token].join(' '));
+  }
+}
+
+function detachDescribedBy(el: ValidatableElement, token: string): void {
+  const remaining = (el.getAttribute('aria-describedby') || '')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t && t !== token);
+  if (remaining.length > 0) {
+    el.setAttribute('aria-describedby', remaining.join(' '));
+  } else {
+    el.removeAttribute('aria-describedby');
+  }
+}
 
 function isValidatableControl(el: EventTarget | null): el is ValidatableElement {
   return (
@@ -79,13 +99,18 @@ function computeAnchorPosition(el: ValidatableElement): Omit<ValidationBubbleSta
   return { top, left, arrowLeft, placement };
 }
 
-export function FormValidationHost() {
+export function FormValidationHost({
+  initialInvalidTarget,
+}: {
+  initialInvalidTarget?: EventTarget | null;
+} = {}) {
   const m = useCommonModalsI18n();
   const dictRef = useRef(m);
   dictRef.current = m;
 
   const [bubble, setBubble] = useState<ValidationBubbleState | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const initialTargetRef = useRef(initialInvalidTarget);
   const activeFieldRef = useRef<ValidatableElement | null>(null);
   const batchClaimedRef = useRef(false);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -93,6 +118,9 @@ export function FormValidationHost() {
   useEffect(() => {
     const clearBubble = () => {
       clearTimeout(hideTimerRef.current);
+      if (activeFieldRef.current) {
+        detachDescribedBy(activeFieldRef.current, VALIDATION_BUBBLE_ID);
+      }
       setBubble(null);
       activeFieldRef.current = null;
     };
@@ -113,7 +141,11 @@ export function FormValidationHost() {
         batchClaimedRef.current = false;
       });
 
+      if (activeFieldRef.current && activeFieldRef.current !== target) {
+        detachDescribedBy(activeFieldRef.current, VALIDATION_BUBBLE_ID);
+      }
       activeFieldRef.current = target;
+      attachDescribedBy(target, VALIDATION_BUBBLE_ID);
       try {
         target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         target.focus({ preventScroll: true });
@@ -139,6 +171,8 @@ export function FormValidationHost() {
       const target = event.target;
       if (isValidatableControl(target) && target.validity.valid) {
         target.classList.remove('user-invalid-fallback');
+        target.removeAttribute('aria-invalid');
+        detachDescribedBy(target, VALIDATION_BUBBLE_ID);
       }
       if (activeFieldRef.current && target === activeFieldRef.current) {
         clearBubble();
@@ -160,6 +194,16 @@ export function FormValidationHost() {
     };
 
     document.addEventListener('invalid', onInvalid, true);
+    const initTarget = initialTargetRef.current;
+    if (initTarget && isValidatableControl(initTarget) && !initTarget.validity.valid) {
+      activeFieldRef.current = initTarget;
+      initTarget.setAttribute('aria-invalid', 'true');
+      attachDescribedBy(initTarget, VALIDATION_BUBBLE_ID);
+      const message = resolveValidationMessage(initTarget, dictRef.current);
+      const pos = computeAnchorPosition(initTarget);
+      setBubble({ message, ...pos });
+      hideTimerRef.current = setTimeout(clearBubble, 4500);
+    }
     document.addEventListener('input', onFieldEdit, true);
     document.addEventListener('change', onFieldEdit, true);
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -196,20 +240,19 @@ export function FormValidationHost() {
     }
   }, [bubble]);
 
-  if (!bubble) return null;
-
   return (
     <div
       ref={hostRef}
       popover="manual"
       role="alert"
       aria-live="assertive"
+      aria-atomic="true"
       className="acct-validation-popover fixed z-[96] pointer-events-none"
       style={{
-        top: `${bubble.top}px`,
-        left: `${bubble.left}px`,
+        top: bubble ? `${bubble.top}px` : '-9999px',
+        left: bubble ? `${bubble.left}px` : '-9999px',
         maxWidth: `min(${BUBBLE_MAX_WIDTH}px, calc(100vw - ${VIEWPORT_MARGIN * 2}px))`,
-        transform: bubble.placement === 'top' ? 'translateY(-100%)' : undefined,
+        transform: bubble?.placement === 'top' ? 'translateY(-100%)' : undefined,
         margin: 0,
         padding: 0,
         border: 'none',
@@ -217,42 +260,47 @@ export function FormValidationHost() {
         overflow: 'visible',
       }}
     >
-      <div
-        className="relative pointer-events-auto rounded-xl border px-3.5 py-2.5 flex items-center gap-2.5 text-xs leading-snug font-medium"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
-          color: 'var(--ink-primary)',
-          boxShadow: '0 12px 28px -10px rgba(18, 17, 16, 0.24), 0 2px 6px rgba(18, 17, 16, 0.06)',
-        }}
-      >
-        <span
-          aria-hidden="true"
-          className="absolute w-2.5 h-2.5 rotate-45"
+      {bubble && (
+        <div
+          className="relative pointer-events-auto rounded-xl border px-3.5 py-2.5 flex items-center gap-2.5 text-xs leading-snug font-medium"
           style={{
-            left: `${bubble.arrowLeft}px`,
-            ...(bubble.placement === 'bottom'
-              ? {
-                  top: '-6px',
-                  borderTop: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
-                  borderLeft: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
-                }
-              : {
-                  bottom: '-6px',
-                  borderRight: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
-                  borderBottom: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
-                }),
             backgroundColor: 'var(--bg-surface)',
+            borderColor: 'color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
+            color: 'var(--ink-primary)',
+            boxShadow: '0 12px 28px -10px rgba(18, 17, 16, 0.24), 0 2px 6px rgba(18, 17, 16, 0.06)',
           }}
-        />
-        <span
-          className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
-          style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
         >
-          <AlertCircle className="w-3.5 h-3.5" />
-        </span>
-        <span className="break-words">{bubble.message}</span>
-      </div>
+          <span
+            aria-hidden="true"
+            className="absolute w-2.5 h-2.5 rotate-45"
+            style={{
+              left: `${bubble.arrowLeft}px`,
+              ...(bubble.placement === 'bottom'
+                ? {
+                    top: '-6px',
+                    borderTop: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
+                    borderLeft: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
+                  }
+                : {
+                    bottom: '-6px',
+                    borderRight: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
+                    borderBottom: '1px solid color-mix(in srgb, var(--danger) 55%, var(--border-strong))',
+                  }),
+              backgroundColor: 'var(--bg-surface)',
+            }}
+          />
+          <span
+            className="w-6 h-6 rounded-lg inline-flex items-center justify-center shrink-0"
+            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+            aria-hidden="true"
+          >
+            <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+          </span>
+          <span id={VALIDATION_BUBBLE_ID} className="break-words">
+            {bubble.message}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

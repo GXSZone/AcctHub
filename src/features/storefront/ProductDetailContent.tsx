@@ -4,29 +4,89 @@
 
 import { BUSINESS_LIMITS } from '@shared/constants/limits';
 import { resolveLocalizedField } from '@shared/domain/i18n';
+import { formatWarrantyTypeShort } from '@shared/domain/warranty';
 import { Cpu, HelpCircle, ShieldAlert, ShieldCheck, ShieldOff, Users } from 'lucide-react';
-import { useState } from 'react';
+import { lazy, memo, Suspense, useState } from 'react';
 import { BrandBadge } from '../../components/BrandIcon';
-import { RichContentRenderer } from '../../components/RichContentRenderer';
-import { formatWarrantyTypeShort } from '../../components/TicketOrderCard';
 import { fmt, useI18n } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useDisplayCurrency } from '../../lib/currency';
 import type { Product } from '../../types';
-import { FlashSaleBanner } from '../commerce/FlashSaleBanner';
-import { BundleItemsBox } from '../commerce/ProductCommerceWidgets';
 
-interface ProductDetailContentProps {
-  product: Product;
-}
+const LazyFlashSaleBanner = lazy(() =>
+  import('../commerce/FlashSaleBanner').then((m) => ({ default: m.FlashSaleBanner }))
+);
+const LazyBundleItemsBox = lazy(() =>
+  import('../commerce/ProductCommerceWidgets').then((m) => ({ default: m.BundleItemsBox }))
+);
+const LazyRichContentRenderer = lazy(() =>
+  import('../../components/RichContentRenderer').then((m) => ({ default: m.RichContentRenderer }))
+);
 
-export function ProductDetailContent({ product }: ProductDetailContentProps) {
-  const { locale } = useI18n();
+const ApiCostEstimator = memo(function ApiCostEstimator() {
   const sf = useStorefrontI18n();
   const { formatMoney } = useDisplayCurrency();
   const [monthlyMillions, setMonthlyMillions] = useState(12);
   const officialApiCost = Number((monthlyMillions * 9.5).toFixed(0));
   const poolApiCost = Number((officialApiCost * 0.52).toFixed(0));
+
+  return (
+    <div
+      className="mt-6 p-5 rounded-2xl border"
+      style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
+    >
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <Cpu className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+          {sf.apiCalcTitle}
+        </div>
+        <span className="text-xs font-mono-num font-semibold" style={{ color: 'var(--accent)' }}>
+          {fmt(sf.apiCalcMonthly, { millions: monthlyMillions })}
+        </span>
+      </div>
+      <input
+        type="range"
+        min={2}
+        max={100}
+        step={2}
+        value={monthlyMillions}
+        onChange={(e) => setMonthlyMillions(Number(e.target.value))}
+        className="w-full cursor-pointer"
+        aria-label={sf.apiCalcSliderAria}
+      />
+      <div className="grid grid-cols-3 gap-3 mt-4 text-xs">
+        <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--bg-surface)' }}>
+          <div style={{ color: 'var(--ink-muted)' }}>{sf.apiCalcOfficial}</div>
+          <div className="font-mono-num text-base font-semibold mt-0.5 line-through">
+            {formatMoney(officialApiCost)}
+          </div>
+        </div>
+        <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--accent-soft)' }}>
+          <div style={{ color: 'var(--accent)' }}>{sf.apiCalcHubPool}</div>
+          <div className="font-mono-num text-base font-semibold mt-0.5" style={{ color: 'var(--accent)' }}>
+            {formatMoney(poolApiCost)}
+          </div>
+        </div>
+        <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--success-soft)' }}>
+          <div style={{ color: 'var(--success)' }}>{sf.apiCalcSaved}</div>
+          <div className="font-mono-num text-base font-semibold mt-0.5" style={{ color: 'var(--success)' }}>
+            {formatMoney(officialApiCost - poolApiCost)}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface ProductDetailContentProps {
+  product: Product;
+}
+
+export const ProductDetailContent = memo(function ProductDetailContent({
+  product,
+}: ProductDetailContentProps) {
+  const { locale } = useI18n();
+  const sf = useStorefrontI18n();
   const displayTitle = resolveLocalizedField({
     locale,
     baseZh: product.title,
@@ -41,10 +101,17 @@ export function ProductDetailContent({ product }: ProductDetailContentProps) {
     translationsJson: product.translations_json,
     field: 'subtitle',
   });
+  const hasFlashSale = Boolean(product.flash_sale);
+  const hasBundleItems = Boolean(product.bundle_items && product.bundle_items.length > 0);
+  const hasDetailMarkdown = Boolean(product.detail_markdown?.trim());
 
   return (
     <article className="lg:col-span-7 xl:col-span-8 space-y-6">
-      <FlashSaleBanner flashSale={product.flash_sale} />
+      {hasFlashSale && (
+        <Suspense fallback={null}>
+          <LazyFlashSaleBanner flashSale={product.flash_sale} />
+        </Suspense>
+      )}
       <div className="paper-card rounded-2xl p-6 sm:p-8">
         <div className="flex items-start gap-4">
           <BrandBadge icon={product.icon_key} accentColor={product.accent_color} size="lg" />
@@ -117,7 +184,11 @@ export function ProductDetailContent({ product }: ProductDetailContentProps) {
         </div>
 
         {/* 组合套餐子商品清单 */}
-        <BundleItemsBox items={product.bundle_items} />
+        {hasBundleItems && (
+          <Suspense fallback={null}>
+            <LazyBundleItemsBox items={product.bundle_items} />
+          </Suspense>
+        )}
 
         {/* 售后质保说明横幅 */}
         <div
@@ -219,72 +290,27 @@ export function ProductDetailContent({ product }: ProductDetailContentProps) {
           </div>
         )}
 
-        {/* API 算力成本交互测算器 */}
-        {product.delivery_type === 'api_key' && (
-          <div
-            className="mt-6 p-5 rounded-2xl border"
-            style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-          >
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Cpu className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                {sf.apiCalcTitle}
-              </div>
-              <span className="text-xs font-mono-num font-semibold" style={{ color: 'var(--accent)' }}>
-                {fmt(sf.apiCalcMonthly, { millions: monthlyMillions })}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={2}
-              max={100}
-              step={2}
-              value={monthlyMillions}
-              onChange={(e) => setMonthlyMillions(Number(e.target.value))}
-              className="w-full cursor-pointer"
-              aria-label={sf.apiCalcSliderAria}
-            />
-            <div className="grid grid-cols-3 gap-3 mt-4 text-xs">
-              <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                <div style={{ color: 'var(--ink-muted)' }}>{sf.apiCalcOfficial}</div>
-                <div className="font-mono-num text-base font-semibold mt-0.5 line-through">
-                  {formatMoney(officialApiCost)}
-                </div>
-              </div>
-              <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--accent-soft)' }}>
-                <div style={{ color: 'var(--accent)' }}>{sf.apiCalcHubPool}</div>
-                <div
-                  className="font-mono-num text-base font-semibold mt-0.5"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  {formatMoney(poolApiCost)}
-                </div>
-              </div>
-              <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--success-soft)' }}>
-                <div style={{ color: 'var(--success)' }}>{sf.apiCalcSaved}</div>
-                <div
-                  className="font-mono-num text-base font-semibold mt-0.5"
-                  style={{ color: 'var(--success)' }}
-                >
-                  {formatMoney(officialApiCost - poolApiCost)}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* API 算力成本交互测算器（独立隔离状态防整页滑块重渲染） */}
+        {product.delivery_type === 'api_key' && <ApiCostEstimator />}
 
         {/* 图文详情正文 */}
-        <div className="mt-8 pt-6 border-t" style={{ borderColor: 'var(--border-color)' }}>
-          {product.summary_markdown && (
-            <p
-              className="font-editorial text-lg leading-relaxed mb-5 pb-4 border-b"
-              style={{ color: 'var(--ink-primary)', borderColor: 'var(--border-color)' }}
-            >
-              {product.summary_markdown}
-            </p>
-          )}
-          <RichContentRenderer content={product.detail_markdown} />
-        </div>
+        {(product.summary_markdown || hasDetailMarkdown) && (
+          <div className="mt-8 pt-6 border-t" style={{ borderColor: 'var(--border-color)' }}>
+            {product.summary_markdown && (
+              <p
+                className="font-editorial text-lg leading-relaxed mb-5 pb-4 border-b"
+                style={{ color: 'var(--ink-primary)', borderColor: 'var(--border-color)' }}
+              >
+                {product.summary_markdown}
+              </p>
+            )}
+            {hasDetailMarkdown && (
+              <Suspense fallback={<div className="h-16 rounded-xl animate-pulse bg-[var(--bg-subtle)]" />}>
+                <LazyRichContentRenderer content={product.detail_markdown} />
+              </Suspense>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 常见问题 */}
@@ -316,4 +342,4 @@ export function ProductDetailContent({ product }: ProductDetailContentProps) {
       )}
     </article>
   );
-}
+});

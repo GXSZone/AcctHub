@@ -150,6 +150,8 @@ export const adminProductEditorJa: AdminProductEditorDict = {
   peAddFaqBtn: 'FAQ を追加',
   peFaqQPh: '質問',
   peFaqAPh: '回答',
+  peRemoveFieldAria: 'カスタム入力項目を削除',
+  peRemoveFaqAria: 'FAQ 項目を削除',
 
   peAiDefaultProdTitle: '名称未設定 AI サブスク商品',
   peAiFailErr: 'AI 最適化リクエストに失敗しました',
@@ -176,4 +178,9 @@ export const adminProductEditorJa: AdminProductEditorDict = {
   peAiFieldFaq: 'よくある質問 FAQ（{count} 件）',
   peAiDiscardBtn: '破棄する',
   peAiApplyBtn: '選択項目をフォームに適用',
+  peTabMarketing: '販売形態（セール/合言葉/セット/共同購入）',
+  peRulesHeading: '購入制限ルール',
+  peMinQtyLabel: '最小購入数',
+  peMaxQtyLabel: '1回あたり上限（0で無制限）',
+  peRequireLoginLabel: 'ログイン会員限定（ゲスト購入不可）',
 };

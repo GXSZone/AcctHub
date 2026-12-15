@@ -212,4 +212,11 @@ export const adminUpstreamKo: AdminUpstreamDict = {
 
   copiedBtn: '복사됨',
   copyJsonBtn: 'JSON 복사',
+
+  adapterMockShort: '샌드박스',
+  adapterAcgShort: 'AcgFaka',
+  adapterDujiaokaShort: '두자오카 호환',
+  adapterAccthubShort: 'AcctHub B2B',
+  adapterGenericShort: '커스텀 HTTP',
+  loadMoreItemsBtn: '상품 더 불러오기 ({remaining}개 남음)',
 };

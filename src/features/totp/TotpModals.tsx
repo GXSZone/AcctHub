@@ -7,7 +7,7 @@ import type React from 'react';
 import { useEffect, useRef } from 'react';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useTotpI18n } from '../../i18n/namespaces/totp';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 
 interface TotpModalsProps {
   qrZoomOpen: boolean;
@@ -46,7 +46,7 @@ export function TotpModals({
   useEffect(() => {
     const dlg = zoomDialogRef.current;
     if (!dlg) return;
-    if (qrZoomOpen && !dlg.open) dlg.showModal();
+    if (qrZoomOpen && !dlg.open) openDialogModal(dlg);
     else if (!qrZoomOpen && dlg.open) void closeDialogSmoothly(dlg);
   }, [qrZoomOpen]);
 
@@ -59,7 +59,7 @@ export function TotpModals({
   useEffect(() => {
     const dlg = batchDialogRef.current;
     if (!dlg) return;
-    if (batchOpen && !dlg.open) dlg.showModal();
+    if (batchOpen && !dlg.open) openDialogModal(dlg);
     else if (!batchOpen && dlg.open) void closeDialogSmoothly(dlg);
   }, [batchOpen]);
 

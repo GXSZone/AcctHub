@@ -5,6 +5,7 @@
 import { discountDisplay } from '@shared/domain/money';
 import type { ProductTierPricingRule } from '@shared/domain/pricing';
 import { Gift, Layers } from 'lucide-react';
+import { memo } from 'react';
 import { fmt } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useDisplayCurrency } from '../../lib/currency';
@@ -28,7 +29,7 @@ interface ProductBulkPromoBoxProps {
   onTogglePromoBalance: (checked: boolean) => void;
 }
 
-export function ProductBulkPromoBox({
+export const ProductBulkPromoBox = memo(function ProductBulkPromoBox({
   tiers,
   maxBuyQty,
   quantity,
@@ -135,4 +136,4 @@ export function ProductBulkPromoBox({
       )}
     </div>
   );
-}
+});

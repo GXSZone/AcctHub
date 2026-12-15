@@ -152,8 +152,15 @@ export function useUpdateProfileMutation() {
 export function useUpdatePasswordMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ current_password, new_password }: { current_password: string; new_password: string }) =>
-      accountApi.updatePassword(current_password, new_password),
+    mutationFn: ({
+      current_password,
+      new_password,
+      totp_code,
+    }: {
+      current_password: string;
+      new_password: string;
+      totp_code?: string;
+    }) => accountApi.updatePassword(current_password, new_password, totp_code),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.accountSecurity() });
     },

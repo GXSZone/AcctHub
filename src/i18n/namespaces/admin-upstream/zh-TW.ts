@@ -209,4 +209,11 @@ export const adminUpstreamZhTW: AdminUpstreamDict = {
 
   copiedBtn: '已複製',
   copyJsonBtn: '複製 JSON',
+
+  adapterMockShort: '仿真沙盒',
+  adapterAcgShort: '異次元協議',
+  adapterDujiaokaShort: '獨角/彩虹協議',
+  adapterAccthubShort: 'AcctHub 互聯',
+  adapterGenericShort: '自訂 HTTP',
+  loadMoreItemsBtn: '繼續載入更多商品（剩餘 {remaining} 項）',
 };

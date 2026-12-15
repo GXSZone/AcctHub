@@ -20,7 +20,103 @@ function canTransitionDisplay(): boolean {
 }
 
 function supportsTopLayerExit(): boolean {
-  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay())
+  );
+}
+
+const dialogReturnFocusMap = new WeakMap<HTMLDialogElement, HTMLElement | null>();
+let lastFocusedOutsideDialog: HTMLElement | null = null;
+let dialogFocusTrackerInstalled = false;
+
+const FOCUSABLE_TRIGGER_SELECTOR =
+  'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
+
+function recordOutsideTrigger(node: EventTarget | null): void {
+  if (!(node instanceof Element)) return;
+  if (node.closest('dialog')) return;
+  const focusable = node.closest(FOCUSABLE_TRIGGER_SELECTOR);
+  if (focusable instanceof HTMLElement) {
+    lastFocusedOutsideDialog = focusable;
+  } else if (node instanceof HTMLElement && node.tabIndex >= 0) {
+    lastFocusedOutsideDialog = node;
+  }
+}
+
+function ensureDialogFocusTracker(): void {
+  if (
+    dialogFocusTrackerInstalled ||
+    typeof document === 'undefined' ||
+    typeof document.addEventListener !== 'function'
+  ) {
+    return;
+  }
+  dialogFocusTrackerInstalled = true;
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      const enclosingDialog = target.closest('dialog');
+      if (!enclosingDialog) {
+        lastFocusedOutsideDialog = target;
+      } else if (!dialogReturnFocusMap.has(enclosingDialog)) {
+        dialogReturnFocusMap.set(enclosingDialog, lastFocusedOutsideDialog);
+      }
+    },
+    true
+  );
+  // 兼容 Safari/macOS 点击按钮不先触发 focusin 的场景，确保首个弹窗关闭后仍可还原焦点
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      recordOutsideTrigger(e.target);
+    },
+    true
+  );
+}
+
+if (typeof document !== 'undefined') {
+  ensureDialogFocusTracker();
+}
+
+/** 显式记录弹窗打开前的触发焦点元素，供关闭时确定性还原焦点 */
+export function rememberDialogTrigger(dialog: HTMLDialogElement | null, trigger?: HTMLElement | null): void {
+  if (!dialog) return;
+  ensureDialogFocusTracker();
+  const active =
+    !trigger &&
+    typeof document !== 'undefined' &&
+    typeof HTMLElement !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body &&
+    document.activeElement !== document.documentElement
+      ? document.activeElement
+      : null;
+  const fallback = trigger ?? active ?? lastFocusedOutsideDialog;
+  if (fallback && !dialog.contains(fallback)) {
+    dialogReturnFocusMap.set(dialog, fallback);
+  }
+}
+
+/** 以原生 Top-Layer 模式打开弹窗并在打开前锁定触发焦点元素（安全兼容无 showModal 的轻量测试/SSR 桩） */
+export function openDialogModal(dialog: HTMLDialogElement | null, trigger?: HTMLElement | null): void {
+  if (!dialog) return;
+  rememberDialogTrigger(dialog, trigger);
+  if (!dialog.open && typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  }
+}
+
+function restoreDialogTriggerFocus(dialog: HTMLDialogElement): void {
+  const opener = dialogReturnFocusMap.get(dialog);
+  dialogReturnFocusMap.delete(dialog);
+  if (!opener?.isConnected || typeof opener.focus !== 'function') return;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active || active === document.body || active === document.documentElement || dialog.contains(active)) {
+    opener.focus();
+  }
 }
 
 export async function closeDialogSmoothly(dialog: HTMLDialogElement | null): Promise<void> {
@@ -38,14 +134,40 @@ export async function closeDialogSmoothly(dialog: HTMLDialogElement | null): Pro
     dialog.removeAttribute('data-closing');
   }
   dialog.close();
+  restoreDialogTriggerFocus(dialog);
 }
 
-export function attachDialogLightDismissFallback(dialog: HTMLDialogElement, onClose: () => void): () => void {
+export function attachDialogLightDismissFallback(
+  dialog: HTMLDialogElement,
+  onClose: () => void,
+  canDismiss?: () => boolean
+): () => void {
+  ensureDialogFocusTracker();
+  if (dialog.open && !dialogReturnFocusMap.has(dialog) && lastFocusedOutsideDialog) {
+    dialogReturnFocusMap.set(dialog, lastFocusedOutsideDialog);
+  }
+
+  let closing = false;
+  const triggerDismiss = () => {
+    if (closing) return;
+    if (canDismiss && !canDismiss()) return;
+    closing = true;
+    void closeDialogSmoothly(dialog)
+      .then(onClose)
+      .finally(() => {
+        closing = false;
+      });
+  };
+
   const handleCancel = (e: Event) => {
     e.preventDefault();
-    void closeDialogSmoothly(dialog).then(onClose);
+    triggerDismiss();
+  };
+  const handleCloseEvent = () => {
+    restoreDialogTriggerFocus(dialog);
   };
   dialog.addEventListener('cancel', handleCancel);
+  dialog.addEventListener('close', handleCloseEvent);
 
   let cleanupPointer: (() => void) | null = null;
   if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -59,7 +181,7 @@ export function attachDialogLightDismissFallback(dialog: HTMLDialogElement, onCl
     };
     const onUp = (e: PointerEvent) => {
       if (pressedOutside && isOutside(e)) {
-        void closeDialogSmoothly(dialog).then(onClose);
+        triggerDismiss();
       }
       pressedOutside = false;
     };
@@ -73,8 +195,69 @@ export function attachDialogLightDismissFallback(dialog: HTMLDialogElement, onCl
 
   return () => {
     dialog.removeEventListener('cancel', handleCancel);
+    dialog.removeEventListener('close', handleCloseEvent);
     cleanupPointer?.();
   };
+}
+
+/** WAI-ARIA 1.2 标签栏（role="tablist"）循环游标焦点与键盘方向键（ArrowLeft/Right/Home/End）切换处理器 */
+export function handleRovingTabKeyDown<T extends string>(
+  event: {
+    key: string;
+    currentTarget: HTMLElement;
+    preventDefault: () => void;
+  },
+  tabIds: readonly T[],
+  currentIndex: number,
+  onSelect: (id: T) => void
+): void {
+  if (tabIds.length === 0) return;
+  let nextIdx = -1;
+  if (event.key === 'ArrowRight') nextIdx = (currentIndex + 1) % tabIds.length;
+  else if (event.key === 'ArrowLeft') nextIdx = (currentIndex - 1 + tabIds.length) % tabIds.length;
+  else if (event.key === 'Home') nextIdx = 0;
+  else if (event.key === 'End') nextIdx = tabIds.length - 1;
+  else return;
+
+  event.preventDefault();
+  onSelect(tabIds[nextIdx]);
+  const tablist = event.currentTarget.closest('[role="tablist"]') ?? event.currentTarget.parentElement;
+  const tabButtons = tablist?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const nextBtn = tabButtons?.[nextIdx];
+  nextBtn?.focus();
+  nextBtn?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+}
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute('hidden') && el.getAttribute('aria-hidden') !== 'true'
+  );
+}
+
+/** 在自定义保活抽屉容器内约束 Tab / Shift+Tab 循环焦点，避免键盘焦点穿透至遮罩下方页面 */
+export function trapContainerTabFocus(container: HTMLElement | null, event: KeyboardEvent): void {
+  if (event.key !== 'Tab' || !container) return;
+  const focusables = getFocusableElements(container);
+  if (focusables.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey) {
+    if (!active || active === first || !container.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!active || active === last || !container.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 /**

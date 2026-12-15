@@ -17,27 +17,41 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { HeaderLinksEditor } from '../../components/HeaderLinksEditor';
-import { SupportConfigEditor } from '../../components/SupportConfigEditor';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import { useUpdateAdminSettingsMutation } from '../../queries/admin.queries';
-import { AdminNotifyCard, type NotifyConfigState } from '../admin-ops';
-import { Admin2FaPanel } from './Admin2FaPanel';
-import { AdminPaymentsTab } from './AdminPaymentsTab';
-import { AdminRiskControlTab } from './AdminRiskControlTab';
-import { AdminWebhooksPanel } from './AdminWebhooksPanel';
+import type { NotifyConfigState } from '../admin-ops/AdminNotifyCard';
 import type { AdminOverview } from './admin.types';
 
+const HeaderLinksEditor = lazy(() =>
+  import('../../components/HeaderLinksEditor').then((m) => ({ default: m.HeaderLinksEditor }))
+);
+const SupportConfigEditor = lazy(() =>
+  import('../../components/SupportConfigEditor').then((m) => ({ default: m.SupportConfigEditor }))
+);
+const AdminPaymentsTab = lazy(() =>
+  import('./AdminPaymentsTab').then((m) => ({ default: m.AdminPaymentsTab }))
+);
 const MailConfigPanel = lazy(() =>
   import('../mail/MailConfigPanel').then((m) => ({ default: m.MailConfigPanel }))
 );
 const OAuthConfigPanel = lazy(() =>
   import('../oauth/OAuthConfigPanel').then((m) => ({ default: m.OAuthConfigPanel }))
 );
+const AdminWebhooksPanel = lazy(() =>
+  import('./AdminWebhooksPanel').then((m) => ({ default: m.AdminWebhooksPanel }))
+);
+const AdminNotifyCard = lazy(() =>
+  import('../admin-ops/AdminNotifyCard').then((m) => ({ default: m.AdminNotifyCard }))
+);
+const AdminRiskControlTab = lazy(() =>
+  import('./AdminRiskControlTab').then((m) => ({ default: m.AdminRiskControlTab }))
+);
+const Admin2FaPanel = lazy(() => import('./Admin2FaPanel').then((m) => ({ default: m.Admin2FaPanel })));
 
 type SettingsSubTab =
   | 'brand'
@@ -151,7 +165,7 @@ export function AdminSettingsTab({
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = subTab === item.id;
           return (
@@ -160,7 +174,16 @@ export function AdminSettingsTab({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => setSubTab(item.id)}
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(
+                  e,
+                  tabs.map((t) => t.id),
+                  idx,
+                  setSubTab
+                )
+              }
               className="px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5"
               style={{
                 backgroundColor: active ? 'var(--accent)' : 'transparent',
@@ -318,61 +341,6 @@ export function AdminSettingsTab({
         </div>
       )}
 
-      {/* Tab 2：顶部导航自定义外链与悬浮客服 */}
-      {subTab === 'nav_support' && (
-        <div className="paper-card rounded-2xl p-6 space-y-5">
-          <HeaderLinksEditor
-            linksJson={settingsDraft.header_links_json || '[]'}
-            onChangeJson={(v) => setSettingsDraft((prev) => ({ ...prev, header_links_json: v }))}
-          />
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[
-              ['support_label', ac.setSupportLabel],
-              ['support_url', ac.setSupportUrl],
-              ['support_note', ac.setSupportNote],
-            ].map(([key, label]) => (
-              <div key={key}>
-                <div className="block text-xs font-semibold mb-1">{label}</div>
-                <input
-                  type="text"
-                  value={settingsDraft[key] || ''}
-                  onChange={(e) => setSettingsDraft((prev) => ({ ...prev, [key]: e.target.value }))}
-                  className="acct-input"
-                />
-              </div>
-            ))}
-          </div>
-
-          <SupportConfigEditor
-            mediaJson={settingsDraft.support_media_json || '[]'}
-            linksJson={settingsDraft.support_links_json || '[]'}
-            onChangeMediaJson={(v) => setSettingsDraft((prev) => ({ ...prev, support_media_json: v }))}
-            onChangeLinksJson={(v) => setSettingsDraft((prev) => ({ ...prev, support_links_json: v }))}
-          />
-
-          <button
-            type="button"
-            disabled={savingSettings}
-            onClick={() => void handleSaveSettings()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-          >
-            {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            {ac.setSaveBtn}
-          </button>
-        </div>
-      )}
-
-      {subTab === 'payments' && (
-        <AdminPaymentsTab
-          plugins={paymentPlugins}
-          fxSnapshot={fxSnapshot}
-          onStorefrontUpdated={onStorefrontUpdated}
-          showToast={showToast}
-        />
-      )}
-
       <Suspense
         fallback={
           <div
@@ -384,6 +352,60 @@ export function AdminSettingsTab({
           </div>
         }
       >
+        {subTab === 'nav_support' && (
+          <div className="paper-card rounded-2xl p-6 space-y-5">
+            <HeaderLinksEditor
+              linksJson={settingsDraft.header_links_json || '[]'}
+              onChangeJson={(v) => setSettingsDraft((prev) => ({ ...prev, header_links_json: v }))}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[
+                ['support_label', ac.setSupportLabel],
+                ['support_url', ac.setSupportUrl],
+                ['support_note', ac.setSupportNote],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <div className="block text-xs font-semibold mb-1">{label}</div>
+                  <input
+                    type="text"
+                    value={settingsDraft[key] || ''}
+                    onChange={(e) => setSettingsDraft((prev) => ({ ...prev, [key]: e.target.value }))}
+                    className="acct-input"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <SupportConfigEditor
+              mediaJson={settingsDraft.support_media_json || '[]'}
+              linksJson={settingsDraft.support_links_json || '[]'}
+              onChangeMediaJson={(v) => setSettingsDraft((prev) => ({ ...prev, support_media_json: v }))}
+              onChangeLinksJson={(v) => setSettingsDraft((prev) => ({ ...prev, support_links_json: v }))}
+            />
+
+            <button
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void handleSaveSettings()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
+            >
+              {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              {ac.setSaveBtn}
+            </button>
+          </div>
+        )}
+
+        {subTab === 'payments' && (
+          <AdminPaymentsTab
+            plugins={paymentPlugins}
+            fxSnapshot={fxSnapshot}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        )}
+
         {subTab === 'mail' && (
           <MailConfigPanel
             mode="admin"
@@ -393,15 +415,15 @@ export function AdminSettingsTab({
         )}
 
         {subTab === 'oauth' && <OAuthConfigPanel mode="admin" showToast={showToast} />}
+
+        {subTab === 'webhooks' && <AdminWebhooksPanel showToast={showToast} />}
+
+        {subTab === 'notify' && <AdminNotifyCard notifyConfig={notifyConfig} showToast={showToast} />}
+
+        {subTab === 'risk' && <AdminRiskControlTab showToast={showToast} />}
+
+        {subTab === 'admin_2fa' && <Admin2FaPanel showToast={showToast} />}
       </Suspense>
-
-      {subTab === 'webhooks' && <AdminWebhooksPanel showToast={showToast} />}
-
-      {subTab === 'notify' && <AdminNotifyCard notifyConfig={notifyConfig} showToast={showToast} />}
-
-      {subTab === 'risk' && <AdminRiskControlTab showToast={showToast} />}
-
-      {subTab === 'admin_2fa' && <Admin2FaPanel showToast={showToast} />}
     </div>
   );
 }

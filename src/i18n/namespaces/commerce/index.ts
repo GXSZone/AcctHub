@@ -1,4 +1,4 @@
-import { type SupportedLocale, useNamespace } from '../..';
+import { preloadNamespace, type SupportedLocale, useNamespace } from '../..';
 import { type CommerceDict, commerceZhCN } from './zh-CN';
 
 export type { CommerceDict };
@@ -10,7 +10,12 @@ const COMMERCE_LOADERS: Record<Exclude<SupportedLocale, 'zh-CN'>, () => Promise<
   ko: () => import('./ko').then((m) => m.commerceKo),
 };
 
-/** 营销商品形态（秒杀/口令/套餐/拼团/复购）5 语种 Hook */
+/** 按需异步读取当前语种营销扩展字典（供低频拼团拦截按需调用） */
+export function preloadCommerceI18n(locale: SupportedLocale): Promise<CommerceDict> {
+  return preloadNamespace(commerceZhCN, COMMERCE_LOADERS, locale);
+}
+
+/** 拼团、秒杀、盲盒、循环卡与捆绑套餐 5 语种懒加载 Hook */
 export function useCommerceI18n(): CommerceDict {
   return useNamespace(commerceZhCN, COMMERCE_LOADERS);
 }

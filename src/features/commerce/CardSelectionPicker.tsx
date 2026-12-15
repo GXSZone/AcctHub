@@ -1,8 +1,9 @@
 import { ListFilter } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { fmt } from '../../i18n';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import { useDisplayCurrency } from '../../lib/currency';
-import { useSelectableCardsQuery } from '../../queries/extensions.queries';
+import { useSelectableCardsQuery } from '../../queries/selectable-cards.queries';
 
 interface CardSelectionPickerProps {
   productId: number;
@@ -23,6 +24,15 @@ export function CardSelectionPicker({
   const { formatMoneyFixed } = useDisplayCurrency();
   const query = useSelectableCardsQuery(productId, specId, enabled);
   const cards = query.data?.cards ?? [];
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  useEffect(() => {
+    if (!enabled || !query.data || selectedCardId === null) return;
+    if (!query.data.cards.some((c) => c.id === selectedCardId)) {
+      onSelectRef.current(null, 0);
+    }
+  }, [enabled, query.data, selectedCardId]);
 
   if (!enabled || cards.length === 0) return null;
 
@@ -31,12 +41,13 @@ export function CardSelectionPicker({
       className="rounded-2xl border p-3.5 space-y-2.5"
       style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
     >
-      <div className="text-xs font-semibold flex items-center gap-1.5">
-        <ListFilter className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+      <label htmlFor="checkout-card-select" className="text-xs font-semibold flex items-center gap-1.5">
+        <ListFilter className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
         {pc.cardSelectTitle}
-      </div>
+      </label>
 
       <select
+        id="checkout-card-select"
         value={selectedCardId ?? ''}
         onChange={(e) => {
           const val = e.target.value;

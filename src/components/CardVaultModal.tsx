@@ -7,7 +7,7 @@ import { useAdminAgentsI18n } from '../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../i18n/namespaces/admin-catalog';
 import { useRiskControlI18n } from '../i18n/namespaces/risk-control';
 import { toast } from '../lib/toast';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 import { useAdminCardsQuery, useDeleteCardMutation, useImportCardsMutation } from '../queries/admin.queries';
 
 interface CardVaultModalProps {
@@ -53,7 +53,7 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
       setLines('');
       setImportFeedback('');
       setCopiedId(null);
-      dialog.showModal();
+      openDialogModal(dialog);
     } else if (!open && dialog.open) {
       void closeDialogSmoothly(dialog);
     }
@@ -176,6 +176,7 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold">{act.cvSpecLabel}</span>
               <select
+                aria-label={act.cvSpecLabel}
                 value={specId}
                 onChange={(e) => setSpecId(e.target.value)}
                 className="acct-input py-1.5 text-xs w-auto"
@@ -221,6 +222,7 @@ export function CardVaultModal({ open, product, onClose, onChanged }: CardVaultM
           </div>
 
           <textarea
+            aria-label={act.cvTextareaPlaceholder}
             rows={4}
             value={lines}
             onChange={(e) => setLines(e.target.value)}

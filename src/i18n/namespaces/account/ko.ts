@@ -297,4 +297,6 @@ export const accountKo: AccountDict = {
   tkDetailClosingBtn: '종료 중...',
   tkDetailCloseFailErr: '티켓 종료에 실패했습니다',
   tkDetailReplyFailErr: '답변 전송에 실패했습니다',
+  secTotpCodeLabel: '2단계 인증 6자리 코드 (2FA)',
+  secTotpCodePlaceholder: '인증 앱의 6자리 숫자 입력',
 };

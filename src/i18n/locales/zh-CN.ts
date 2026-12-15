@@ -36,4 +36,9 @@ export const zhCN: I18nMessages = {
   totpTitle: '离线 2FA 动态验证码工具',
   totpSubtitle: '基于 RFC 6238 浏览器原生 Web Crypto 本地计算，密钥绝不离开您的设备。',
   languageLabel: '切换语言',
+  skipToMain: '跳至主要内容',
+  footerTerms: '服务条款',
+  footerPrivacy: '隐私政策',
+  footerRefund: '退款与售后政策',
+  loadMoreProducts: '继续加载剩余商品（还有 {remaining} 款）',
 };

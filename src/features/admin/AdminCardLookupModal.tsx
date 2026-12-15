@@ -4,11 +4,12 @@
 
 import { Loader2, Search, X } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CardLookupMatch } from '../../api/admin-risk.api';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import { useAdminCardLookupMutation } from '../../queries/admin-ops.queries';
 
 export function AdminCardLookupModal({
@@ -23,17 +24,30 @@ export function AdminCardLookupModal({
   const rf = useRiskControlI18n();
   const aa = useAdminAgentsI18n();
   const m = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const lookupMutation = useAdminCardLookupMutation();
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<CardLookupMatch[] | null>(null);
   const loading = lookupMutation.isPending;
+
+  const handleClose = useCallback(() => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
       setMatches(null);
     }
-  }, [open]);
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open) {
+      openDialogModal(dlg);
+    } else if (dlg.open) {
+      dlg.close?.();
+    }
+    return attachDialogLightDismissFallback(dlg, onClose);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -49,16 +63,23 @@ export function AdminCardLookupModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="paper-card rounded-2xl w-full max-w-2xl max-h-[84vh] flex flex-col overflow-hidden text-xs">
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="admin-card-lookup-title"
+      className="acct-dialog acct-dialog-wide"
+    >
+      <div className="w-full max-h-[84vh] flex flex-col overflow-hidden text-xs">
         <div
           className="px-6 py-4 border-b flex items-center justify-between"
           style={{ borderColor: 'var(--border-color)' }}
         >
-          <h3 className="font-editorial text-lg font-semibold">{rf.cardLookupTitle}</h3>
+          <h3 id="admin-card-lookup-title" className="font-editorial text-lg font-semibold">
+            {rf.cardLookupTitle}
+          </h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label={m.closeBtnAria}
             className="p-1.5 rounded-lg cursor-pointer"
           >
@@ -71,6 +92,7 @@ export function AdminCardLookupModal({
               type="text"
               minLength={3}
               required
+              aria-label={rf.cardLookupTitle}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={rf.cardLookupPlaceholder}
@@ -132,6 +154,6 @@ export function AdminCardLookupModal({
             ))}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

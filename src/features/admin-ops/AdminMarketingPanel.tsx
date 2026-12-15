@@ -2,14 +2,16 @@
  * 总控后台营销工具面板（3 个聚焦 Tab：优惠券 / 余额充值卡密 CDK / 主站推广返佣设置）
  */
 
-import { Check, Copy, Gift, Plus, Tag, Ticket, Trash2 } from 'lucide-react';
+import { Check, Copy, Gift, Loader2, Plus, Tag, Ticket, Trash2 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
+import { PaginationBar } from '../../components/ui/PaginationBar';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import {
   useCreateAdminCouponMutation,
   useDeleteAdminCdkMutation,
@@ -18,7 +20,11 @@ import {
   useToggleAdminCouponMutation,
 } from '../../queries/admin-ops.queries';
 import type { CouponRecord, RechargeCdkRecord } from '../../types';
-import { AdminAffiliateSettingsCard } from './AdminAffiliateSettingsCard';
+
+const loadAffiliateSettingsCard = () =>
+  import('./AdminAffiliateSettingsCard').then((m) => ({ default: m.AdminAffiliateSettingsCard }));
+const LazyAdminAffiliateSettingsCard = lazy(loadAffiliateSettingsCard);
+const MKT_PAGE_SIZE = 25;
 
 type MarketingSubTab = 'coupons' | 'cdks' | 'affiliate';
 
@@ -46,6 +52,20 @@ export function AdminMarketingPanel({
   const generateCdksMutation = useGenerateAdminCdksMutation();
   const deleteCdkMutation = useDeleteAdminCdkMutation();
   const [subTab, setSubTab] = useState<MarketingSubTab>('coupons');
+  const [couponPage, setCouponPage] = useState(1);
+  const [cdkPage, setCdkPage] = useState(1);
+  const couponTotalPages = Math.max(1, Math.ceil(coupons.length / MKT_PAGE_SIZE));
+  const safeCouponPage = Math.min(Math.max(1, couponPage), couponTotalPages);
+  const pagedCoupons = useMemo(
+    () => coupons.slice((safeCouponPage - 1) * MKT_PAGE_SIZE, safeCouponPage * MKT_PAGE_SIZE),
+    [coupons, safeCouponPage]
+  );
+  const cdkTotalPages = Math.max(1, Math.ceil(cdks.length / MKT_PAGE_SIZE));
+  const safeCdkPage = Math.min(Math.max(1, cdkPage), cdkTotalPages);
+  const pagedCdks = useMemo(
+    () => cdks.slice((safeCdkPage - 1) * MKT_PAGE_SIZE, safeCdkPage * MKT_PAGE_SIZE),
+    [cdks, safeCdkPage]
+  );
 
   const [cpnCode, setCpnCode] = useState('');
   const [cpnName, setCpnName] = useState('');
@@ -91,16 +111,30 @@ export function AdminMarketingPanel({
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = subTab === item.id;
+          const prefetchAffiliate = () => {
+            if (item.id === 'affiliate') void loadAffiliateSettingsCard();
+          };
           return (
             <button
               key={item.id}
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              onMouseEnter={prefetchAffiliate}
+              onFocus={prefetchAffiliate}
               onClick={() => setSubTab(item.id)}
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(
+                  e,
+                  tabs.map((t) => t.id),
+                  idx,
+                  setSubTab
+                )
+              }
               className="px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5"
               style={{
                 backgroundColor: active ? 'var(--accent)' : 'transparent',
@@ -212,7 +246,7 @@ export function AdminMarketingPanel({
           </form>
 
           <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-            {coupons.map((c) => (
+            {pagedCoupons.map((c) => (
               <div
                 key={c.id}
                 className="p-3 rounded-xl border flex items-center justify-between gap-2 text-xs"
@@ -294,6 +328,12 @@ export function AdminMarketingPanel({
               </div>
             ))}
           </div>
+          <PaginationBar
+            page={safeCouponPage}
+            totalPages={couponTotalPages}
+            totalItems={coupons.length}
+            onPageChange={setCouponPage}
+          />
         </div>
       )}
 
@@ -415,7 +455,7 @@ export function AdminMarketingPanel({
           )}
 
           <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
-            {cdks.map((k) => (
+            {pagedCdks.map((k) => (
               <div
                 key={k.id}
                 className="px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs"
@@ -468,17 +508,31 @@ export function AdminMarketingPanel({
               </div>
             ))}
           </div>
+          <PaginationBar
+            page={safeCdkPage}
+            totalPages={cdkTotalPages}
+            totalItems={cdks.length}
+            onPageChange={setCdkPage}
+          />
         </div>
       )}
 
-      {/* Tab 3：主站推广返佣配置（原归属站点设置，现归位营销中心） */}
+      {/* Tab 3：主站推广返佣配置 */}
       {subTab === 'affiliate' && settingsDraft && setSettingsDraft && (
-        <AdminAffiliateSettingsCard
-          settingsDraft={settingsDraft}
-          setSettingsDraft={setSettingsDraft}
-          onStorefrontUpdated={onStorefrontUpdated}
-          showToast={showToast}
-        />
+        <Suspense
+          fallback={
+            <div className="paper-card rounded-2xl p-10 flex justify-center">
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          }
+        >
+          <LazyAdminAffiliateSettingsCard
+            settingsDraft={settingsDraft}
+            setSettingsDraft={setSettingsDraft}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        </Suspense>
       )}
     </div>
   );

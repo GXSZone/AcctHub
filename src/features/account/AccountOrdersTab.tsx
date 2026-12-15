@@ -3,10 +3,10 @@
  */
 
 import { ChevronDown, ChevronUp, Headphones, Loader2, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CredentialCard } from '../../components/CredentialCard';
-import { WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import { useCommerceI18n } from '../../i18n/namespaces/commerce';
@@ -24,6 +24,13 @@ export function AccountOrdersTab({ user, onStartOrderTicket }: AccountOrdersTabP
   const ordersQuery = useAccountOrdersQuery(true);
   const orders = ordersQuery.data?.pages.flatMap((page) => page.orders) ?? [];
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const prevUserIdRef = useRef(user.id);
+
+  useEffect(() => {
+    if (prevUserIdRef.current === user.id) return;
+    prevUserIdRef.current = user.id;
+    setExpandedMap({});
+  }, [user.id]);
 
   const toggleExpand = (orderNo: string) => {
     setExpandedMap((prev) => ({ ...prev, [orderNo]: !prev[orderNo] }));

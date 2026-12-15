@@ -255,6 +255,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
               <div className="font-semibold mb-1">{label}</div>
               <input
                 type="number"
+                aria-label={label}
                 min={0}
                 value={numericInputs[field] ?? String(draft[field])}
                 onChange={(e) => setNumericInputs((prev) => ({ ...prev, [field]: e.target.value }))}
@@ -285,6 +286,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
           <div className="font-semibold mb-1">{rf.riskAlertEmails}</div>
           <input
             type="text"
+            aria-label={rf.riskAlertEmails}
             value={draft.alert_emails}
             onChange={(e) => setDraft({ ...draft, alert_emails: e.target.value })}
             placeholder="admin@yourdomain.com, sec@yourdomain.com"
@@ -316,6 +318,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
         <div className="flex flex-wrap gap-2">
           <input
             type="text"
+            aria-label={rf.riskIpPlaceholder}
             value={ipInput}
             onChange={(e) => setIpInput(e.target.value)}
             placeholder={rf.riskIpPlaceholder}
@@ -323,6 +326,7 @@ export function AdminRiskControlTab({ showToast }: { showToast: (msg: string) =>
           />
           <input
             type="text"
+            aria-label={rf.riskIpReasonPlaceholder}
             value={ipReason}
             onChange={(e) => setIpReason(e.target.value)}
             placeholder={rf.riskIpReasonPlaceholder}

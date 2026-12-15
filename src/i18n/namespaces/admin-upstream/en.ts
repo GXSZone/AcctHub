@@ -212,4 +212,11 @@ export const adminUpstreamEn: AdminUpstreamDict = {
 
   copiedBtn: 'Copied',
   copyJsonBtn: 'Copy JSON',
+
+  adapterMockShort: 'Sandbox',
+  adapterAcgShort: 'AcgFaka',
+  adapterDujiaokaShort: 'Dujiaoka',
+  adapterAccthubShort: 'AcctHub B2B',
+  adapterGenericShort: 'Custom HTTP',
+  loadMoreItemsBtn: 'Load More Items ({remaining} remaining)',
 };

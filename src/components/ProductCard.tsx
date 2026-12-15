@@ -2,6 +2,7 @@ import { BUSINESS_LIMITS } from '@shared/constants/limits';
 import { resolveLocalizedField } from '@shared/domain/i18n';
 import { discountDisplay, formatYuanPrice } from '@shared/domain/money';
 import { ArrowUpRight, KeyRound, ShieldCheck, Users, Zap } from 'lucide-react';
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import { fmt, useI18n } from '../i18n';
 import { useCommerceI18n } from '../i18n/namespaces/commerce';
@@ -9,6 +10,7 @@ import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { useStorefrontI18n } from '../i18n/namespaces/storefront';
 import { classifyProductTagTone } from '../i18n/namespaces/storefront/tag-filters';
 import { useDisplayCurrency } from '../lib/currency';
+import { prefetchProductDetailRoute } from '../lib/routePrefetch';
 import type { AgentTierInfo, Product } from '../types';
 import { BrandBadge } from './BrandIcon';
 
@@ -50,7 +52,13 @@ function SeatDots({ total, used, tooltip }: { total: number; used: number; toolt
   );
 }
 
-export function ProductCard({ product, viewMode, showWholesale, agentTier, agentRate }: ProductCardProps) {
+export const ProductCard = memo(function ProductCard({
+  product,
+  viewMode,
+  showWholesale,
+  agentTier,
+  agentRate,
+}: ProductCardProps) {
   const { locale, messages: t } = useI18n();
   const sf = useStorefrontI18n();
   const cm = useCommerceI18n();
@@ -104,7 +112,9 @@ export function ProductCard({ product, viewMode, showWholesale, agentTier, agent
     return (
       <Link
         to={detailUrl}
-        className="group paper-card paper-card-hover rounded-2xl p-5 flex flex-col justify-between gap-4 no-underline"
+        onPointerEnter={prefetchProductDetailRoute}
+        onFocus={prefetchProductDetailRoute}
+        className="acct-catalog-card group paper-card paper-card-hover rounded-2xl p-5 flex flex-col justify-between gap-4 no-underline"
       >
         <div>
           <div className="flex items-start justify-between gap-3">
@@ -230,7 +240,9 @@ export function ProductCard({ product, viewMode, showWholesale, agentTier, agent
   return (
     <Link
       to={detailUrl}
-      className="group flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 border-b last:border-b-0 transition-colors no-underline hover:bg-[var(--bg-canvas)]"
+      onPointerEnter={prefetchProductDetailRoute}
+      onFocus={prefetchProductDetailRoute}
+      className="acct-catalog-row group flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 border-b last:border-b-0 transition-colors no-underline hover:bg-[var(--bg-canvas)]"
       style={{ borderColor: 'var(--border-color)' }}
     >
       {/* Left: Icon + Title + Subtitle + Tags */}
@@ -366,4 +378,4 @@ export function ProductCard({ product, viewMode, showWholesale, agentTier, agent
       </div>
     </Link>
   );
-}
+});

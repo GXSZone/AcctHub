@@ -362,6 +362,7 @@ export function AdminSaasGovernanceCard({
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer"
                           style={{ borderColor: 'var(--border-strong)' }}
                           title={ss.adminDomSyncBtn}
+                          aria-label={ss.adminDomSyncBtn}
                         >
                           <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
                         </button>

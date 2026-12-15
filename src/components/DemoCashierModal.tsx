@@ -1,11 +1,12 @@
 /**
- * 本地演示收银台扫码弹窗（确保演示通道也经过完整的二维码确认交互再扣款签发）
+ * 本地演示收银台扫码弹窗（基于原生 Top-Layer <dialog> 焦点陷阱与 Escape 键盘无障碍支持）
  */
 
 import { Loader2, QrCode, ShieldAlert, X } from 'lucide-react';
 import QRCode from 'qrcode';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 
 interface DemoCashierModalProps {
   open: boolean;
@@ -31,34 +32,61 @@ export function DemoCashierModal({
   onConfirmPay,
 }: DemoCashierModalProps) {
   const m = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
   const [channel, setChannel] = useState<'alipay' | 'wechat'>('alipay');
   const [qrDataUrl, setQrDataUrl] = useState('');
+
+  const requestClose = useCallback(() => {
+    if (submittingRef.current) return;
+    void closeDialogSmoothly(dialogRef.current).then(onCancel);
+  }, [onCancel]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open) {
+      openDialogModal(dlg);
+    } else if (dlg.open && typeof dlg.close === 'function') {
+      dlg.close();
+    }
+    return attachDialogLightDismissFallback(dlg, () => {
+      if (!submittingRef.current) onCancel();
+    });
+  }, [open, onCancel]);
 
   useEffect(() => {
     if (!open) {
       setQrDataUrl('');
       return;
     }
+    let cancelled = false;
     const uri = `accthub://sandbox-pay/${channel}?amount=${amount.toFixed(2)}&qty=${quantity}`;
     void QRCode.toDataURL(uri, { width: 210, margin: 1 })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, channel, amount, quantity]);
 
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(18, 17, 16, 0.62)' }}
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: submitting ? 'none' : 'any' } as Record<string, string>)}
+      aria-labelledby="demo-cashier-title"
       aria-label={m.cshDialogAria}
+      className="acct-dialog"
+      style={{ maxWidth: 'min(92vw, 28rem)' }}
     >
-      <div
-        className="paper-card rounded-2xl w-full max-w-md p-6 space-y-4 border"
-        style={{ borderColor: 'var(--border-strong)' }}
-      >
+      <div className="p-6 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <div
@@ -67,12 +95,14 @@ export function DemoCashierModal({
             >
               {m.demoCashierBadge}
             </div>
-            <h3 className="font-editorial text-xl font-semibold mt-0.5">{m.demoCashierTitle}</h3>
+            <h3 id="demo-cashier-title" className="font-editorial text-xl font-semibold mt-0.5">
+              {m.demoCashierTitle}
+            </h3>
           </div>
           <button
             type="button"
             disabled={submitting}
-            onClick={onCancel}
+            onClick={requestClose}
             className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
             style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
             aria-label={m.cshCloseAria}
@@ -99,8 +129,10 @@ export function DemoCashierModal({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={submitting}
+            aria-pressed={channel === 'alipay'}
             onClick={() => setChannel('alipay')}
-            className="py-2 rounded-xl border text-xs font-medium cursor-pointer"
+            className="py-2 rounded-xl border text-xs font-medium cursor-pointer disabled:opacity-50"
             style={{
               borderColor: channel === 'alipay' ? 'var(--accent)' : 'var(--border-color)',
               backgroundColor: channel === 'alipay' ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -111,8 +143,10 @@ export function DemoCashierModal({
           </button>
           <button
             type="button"
+            disabled={submitting}
+            aria-pressed={channel === 'wechat'}
             onClick={() => setChannel('wechat')}
-            className="py-2 rounded-xl border text-xs font-medium cursor-pointer"
+            className="py-2 rounded-xl border text-xs font-medium cursor-pointer disabled:opacity-50"
             style={{
               borderColor: channel === 'wechat' ? 'var(--accent)' : 'var(--border-color)',
               backgroundColor: channel === 'wechat' ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -128,7 +162,7 @@ export function DemoCashierModal({
             {qrDataUrl ? (
               <img src={qrDataUrl} alt={m.cshQrAlt} className="w-44 h-44" />
             ) : (
-              <div className="w-44 h-44 flex items-center justify-center">
+              <div className="w-44 h-44 flex items-center justify-center" aria-hidden="true">
                 <QrCode className="w-10 h-10 opacity-40" />
               </div>
             )}
@@ -142,7 +176,7 @@ export function DemoCashierModal({
           className="rounded-xl p-3 text-[11px] leading-relaxed flex items-start gap-2"
           style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)' }}
         >
-          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{m.demoCashierHint}</span>
         </div>
 
@@ -150,7 +184,7 @@ export function DemoCashierModal({
           <button
             type="button"
             disabled={submitting}
-            onClick={onCancel}
+            onClick={requestClose}
             className="px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer"
             style={{ borderColor: 'var(--border-color)', color: 'var(--ink-secondary)' }}
           >
@@ -163,11 +197,11 @@ export function DemoCashierModal({
             className="flex-1 py-2.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-55"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
-            {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
             {submitting ? m.demoCashierPayingBtn : m.demoCashierConfirmBtn}
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

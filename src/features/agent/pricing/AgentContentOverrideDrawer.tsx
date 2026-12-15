@@ -10,7 +10,11 @@ import { openConfirm } from '../../../components/ConfirmDialog';
 import { RichTextEditor } from '../../../components/editor/RichTextEditor';
 import { fmt } from '../../../i18n';
 import { useAgentPricingI18n } from '../../../i18n/namespaces/agent-pricing';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../../lib/uiHelpers';
+import {
+  attachDialogLightDismissFallback,
+  closeDialogSmoothly,
+  openDialogModal,
+} from '../../../lib/uiHelpers';
 import {
   useAgentResetProductOverrideMutation,
   useAgentUpdateProductOverrideMutation,
@@ -68,7 +72,7 @@ export function AgentContentOverrideDrawer({
       );
       setOverrideRisk(editingProd.override?.custom_risk_notice || editingProd.original_risk_notice || '');
       setPreviewSpecId(editingProd.specs[0]?.spec_id || '');
-      dlg.showModal();
+      openDialogModal(dlg);
     }
   }, [editingProd]);
 
@@ -213,7 +217,7 @@ export function AgentContentOverrideDrawer({
                   <a
                     href={livePageUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-medium no-underline whitespace-nowrap transition-colors hover:bg-[var(--bg-subtle)]"
                     style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-secondary)' }}
                     title={ap.ovLiveLinkTitle}

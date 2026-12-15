@@ -1,24 +1,13 @@
 import { formatWarrantyTypeShort } from '@shared/domain/warranty';
-import {
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Copy,
-  PlugZap,
-  ReceiptText,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldOff,
-} from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Clock, Copy, PlugZap, ReceiptText, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { fmt } from '../i18n';
 import { useAccountI18n } from '../i18n/namespaces/account';
 import type { AccountDict } from '../i18n/namespaces/account/zh-CN';
-import type { OrderWarrantyStatus, TicketOrderSnapshot } from '../types';
+import type { TicketOrderSnapshot } from '../types';
+import { WarrantyStatusBadge } from './WarrantyStatusBadge';
 
-export { formatWarrantyTypeShort };
+export { formatWarrantyTypeShort, WarrantyStatusBadge };
 
 function formatWarrantyTypeLabel(acc: AccountDict, type?: string | null, value?: number | null): string {
   if (type === 'none') return acc.warrantyNone;
@@ -26,39 +15,6 @@ function formatWarrantyTypeLabel(acc: AccountDict, type?: string | null, value?:
   if (type === 'first_login') return fmt(acc.warrantyFirstLogin, { n });
   if (type === 'days') return fmt(acc.warrantyDays, { n });
   return fmt(acc.warrantyFullPeriod, { n });
-}
-
-export function WarrantyStatusBadge({
-  warranty,
-  compact = false,
-}: {
-  warranty?: OrderWarrantyStatus | null;
-  compact?: boolean;
-}) {
-  if (!warranty) return null;
-
-  const palette =
-    warranty.status === 'in_warranty'
-      ? { bg: 'var(--success-soft)', color: 'var(--success)', Icon: ShieldCheck }
-      : warranty.status === 'first_login'
-        ? { bg: 'var(--accent-soft)', color: 'var(--accent)', Icon: ShieldCheck }
-        : warranty.status === 'expired'
-          ? { bg: 'var(--danger-soft)', color: 'var(--danger)', Icon: ShieldAlert }
-          : { bg: 'var(--bg-subtle)', color: 'var(--ink-muted)', Icon: ShieldOff };
-
-  const Icon = palette.Icon;
-  return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full font-medium whitespace-nowrap ${
-        compact ? 'px-2 py-0.5 text-[10.5px]' : 'px-2.5 py-0.5 text-[11px]'
-      }`}
-      style={{ backgroundColor: palette.bg, color: palette.color }}
-      title={warranty.warranty_summary}
-    >
-      <Icon className="w-3 h-3 shrink-0" />
-      {warranty.badge_label}
-    </span>
-  );
 }
 
 export function TicketOrderCard({

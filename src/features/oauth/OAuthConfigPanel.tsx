@@ -3,7 +3,7 @@
  * mode = 'admin' 操作主站配置；mode = 'agent' 仅操作当前分站自身独立配置，互不暴露。
  */
 
-import { OAUTH_PROVIDERS, type OAuthProvider } from '@shared/contracts/oauth.contract';
+import { OAUTH_PROVIDERS, type OAuthProvider } from '@shared/constants/enums';
 import { Copy, KeyRound, Loader2, Save, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useOAuthI18n } from '../../i18n/namespaces/oauth';

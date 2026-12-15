@@ -152,6 +152,8 @@ export const adminProductEditorEn: AdminProductEditorDict = {
   peAddFaqBtn: 'Add FAQ',
   peFaqQPh: 'Question',
   peFaqAPh: 'Answer',
+  peRemoveFieldAria: 'Remove custom input field',
+  peRemoveFaqAria: 'Remove FAQ item',
 
   peAiDefaultProdTitle: 'Untitled AI Subscription',
   peAiFailErr: 'AI optimization failed',
@@ -178,4 +180,9 @@ export const adminProductEditorEn: AdminProductEditorDict = {
   peAiFieldFaq: 'FAQs ({count} items)',
   peAiDiscardBtn: 'Discard',
   peAiApplyBtn: 'Apply Selected Fields',
+  peTabMarketing: 'Commerce Modes (Flash/Pass/Bundle/Group)',
+  peRulesHeading: 'Purchase Risk Limits',
+  peMinQtyLabel: 'Min Quantity',
+  peMaxQtyLabel: 'Max Quantity / Order (0 = unlimited)',
+  peRequireLoginLabel: 'Require Login (Disable Guest Checkout)',
 };

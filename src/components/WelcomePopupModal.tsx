@@ -1,7 +1,7 @@
 import { Check, Megaphone, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 import { RichContentRenderer } from './RichContentRenderer';
 
 interface WelcomePopupModalProps {
@@ -30,7 +30,7 @@ export function WelcomePopupModal({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
-      dialog.showModal();
+      openDialogModal(dialog);
     } else if (!open && dialog.open) {
       void closeDialogSmoothly(dialog);
     }

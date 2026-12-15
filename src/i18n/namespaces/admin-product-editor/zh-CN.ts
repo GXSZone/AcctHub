@@ -148,6 +148,8 @@ export const adminProductEditorZhCN = {
   peAddFaqBtn: '添加 FAQ',
   peFaqQPh: '问题',
   peFaqAPh: '解答',
+  peRemoveFieldAria: '删除自定义收集字段',
+  peRemoveFaqAria: '删除常见问题条目',
 
   peAiDefaultProdTitle: '未命名 AI 订阅商品',
   peAiFailErr: 'AI 优化调用失败',
@@ -174,6 +176,11 @@ export const adminProductEditorZhCN = {
   peAiFieldFaq: '常见问题 FAQ（{count} 组）',
   peAiDiscardBtn: '放弃本次建议',
   peAiApplyBtn: '应用所选优化到表单',
+  peTabMarketing: '营销形态（秒杀/口令/套餐/拼团）',
+  peRulesHeading: '购买风控限制',
+  peMinQtyLabel: '最低起购件数',
+  peMaxQtyLabel: '单笔限购件数（0 不限）',
+  peRequireLoginLabel: '仅限登录会员购买（禁止游客下单）',
 };
 
 export type AdminProductEditorDict = typeof adminProductEditorZhCN;

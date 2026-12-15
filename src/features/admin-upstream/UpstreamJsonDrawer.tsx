@@ -8,7 +8,7 @@ import type { UpstreamItemRecord } from '../../api/upstream.api';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { toast } from '../../lib/toast';
-import { attachDialogLightDismissFallback, closeDialogSmoothly } from '../../lib/uiHelpers';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 
 interface UpstreamJsonDrawerProps {
   inspectItem: UpstreamItemRecord | null;
@@ -32,7 +32,7 @@ export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerP
     const dlg = drawerRef.current;
     if (!dlg) return;
     if (inspectItem) {
-      if (!dlg.open) dlg.showModal();
+      openDialogModal(dlg);
     } else if (dlg.open) {
       dlg.close();
     }
@@ -46,6 +46,7 @@ export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerP
   return (
     <dialog
       ref={drawerRef}
+      aria-labelledby="upstream-json-drawer-title"
       {...({ closedby: 'any' } as Record<string, string>)}
       className="acct-dialog acct-drawer"
       style={{ maxWidth: 'min(94vw, 38rem)' }}
@@ -60,7 +61,9 @@ export function UpstreamJsonDrawer({ inspectItem, onClose }: UpstreamJsonDrawerP
               <div className="text-[11px] font-mono-num" style={{ color: 'var(--accent)' }}>
                 RAW UPSTREAM PAYLOAD
               </div>
-              <h3 className="font-semibold text-sm truncate max-w-md">{inspectItem.raw_title}</h3>
+              <h3 id="upstream-json-drawer-title" className="font-semibold text-sm truncate max-w-md">
+                {inspectItem.raw_title}
+              </h3>
             </div>
             <button
               type="button"

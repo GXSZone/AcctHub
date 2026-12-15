@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useUiKitI18n } from '../i18n/namespaces/ui-kit';
+import { handleRovingTabKeyDown } from '../lib/uiHelpers';
 
 export interface ScrollableTabItem<T extends string> {
   id: T;
@@ -55,8 +56,10 @@ export function ScrollableTabs<T extends string>({
     el.scrollBy({ left: dir * Math.max(220, Math.round(el.clientWidth * 0.55)), behavior: 'smooth' });
   };
 
+  const tabIds = tabs.map((t) => t.id);
+
   return (
-    <div className="relative group" role="tablist" aria-label={ariaLabel || ui.tabsAriaDefault}>
+    <div className="relative group">
       {canLeft && (
         <div
           className="absolute left-0 top-0 bottom-0 z-10 flex items-center pr-6 pointer-events-none"
@@ -82,6 +85,8 @@ export function ScrollableTabs<T extends string>({
 
       <div
         ref={scrollerRef}
+        role="tablist"
+        aria-label={ariaLabel || ui.tabsAriaDefault}
         onScroll={updateEdges}
         onWheel={(e) => {
           const el = scrollerRef.current;
@@ -94,7 +99,7 @@ export function ScrollableTabs<T extends string>({
         className="flex items-center gap-1.5 overflow-x-auto py-0.5 [&::-webkit-scrollbar]:hidden"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = activeId === item.id;
           return (
@@ -103,10 +108,12 @@ export function ScrollableTabs<T extends string>({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={(e) => {
                 onChange(item.id);
                 e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
               }}
+              onKeyDown={(e) => handleRovingTabKeyDown(e, tabIds, idx, onChange)}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium cursor-pointer border transition-colors"
               style={{
                 backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',

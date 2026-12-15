@@ -15,19 +15,17 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { UpstreamNormalizedPreview, UpstreamSourceRecord } from '../../api/upstream.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminUpstreamI18n } from '../../i18n/namespaces/admin-upstream';
-import { useAdminUpstreamDrawerI18n } from '../../i18n/namespaces/admin-upstream-drawer';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import {
   useCheckUpstreamBalanceMutation,
   useDeleteUpstreamSourceMutation,
   useTestUpstreamSourceMutation,
 } from '../../queries/upstream.queries';
-import { buildAdapterLabelMap } from './upstream-constants';
 
 interface UpstreamSourcesTabProps {
   sources: UpstreamSourceRecord[];
@@ -37,7 +35,7 @@ interface UpstreamSourcesTabProps {
   showToast: (msg: string) => void;
 }
 
-export function UpstreamSourcesTab({
+export const UpstreamSourcesTab = memo(function UpstreamSourcesTab({
   sources,
   syncingId,
   onEditSource,
@@ -45,12 +43,26 @@ export function UpstreamSourcesTab({
   showToast,
 }: UpstreamSourcesTabProps) {
   const au = useAdminUpstreamI18n();
-  const drawerDict = useAdminUpstreamDrawerI18n();
   const m = useCommonModalsI18n();
   const testSourceMutation = useTestUpstreamSourceMutation();
   const checkBalanceMutation = useCheckUpstreamBalanceMutation();
   const deleteSourceMutation = useDeleteUpstreamSourceMutation();
-  const adapterLabelMap = buildAdapterLabelMap(drawerDict);
+  const adapterShortMap = useMemo<Record<string, string>>(
+    () => ({
+      mock_sandbox: au.adapterMockShort,
+      acgfaka: au.adapterAcgShort,
+      dujiaoka_like: au.adapterDujiaokaShort,
+      accthub_v1: au.adapterAccthubShort,
+      generic_json: au.adapterGenericShort,
+    }),
+    [
+      au.adapterAccthubShort,
+      au.adapterAcgShort,
+      au.adapterDujiaokaShort,
+      au.adapterGenericShort,
+      au.adapterMockShort,
+    ]
+  );
   const [testingId, setTestingId] = useState<number | null>(null);
   const [checkingBalId, setCheckingBalId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -120,10 +132,7 @@ export function UpstreamSourcesTab({
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {sources.map((src) => {
-          const adapterMeta = adapterLabelMap[src.adapter_type] || {
-            label: src.adapter_type,
-            short: src.adapter_type,
-          };
+          const adapterShort = adapterShortMap[src.adapter_type] || src.adapter_type;
           const isLowBal =
             src.cached_balance !== null &&
             src.cached_balance !== undefined &&
@@ -164,7 +173,7 @@ export function UpstreamSourcesTab({
                     className="text-[11px] font-mono-num mt-1 truncate"
                     style={{ color: 'var(--ink-muted)' }}
                   >
-                    {adapterMeta.short} ({src.auth_mode || 'header_bearer'}) ·{' '}
+                    {adapterShort} ({src.auth_mode || 'header_bearer'}) ·{' '}
                     {src.base_url || 'sandbox://builtin'}
                   </div>
                 </div>
@@ -436,4 +445,4 @@ export function UpstreamSourcesTab({
       )}
     </div>
   );
-}
+});

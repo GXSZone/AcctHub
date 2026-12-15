@@ -269,6 +269,7 @@ export function SupportConfigEditor({
                   className="absolute top-3 right-3 w-6 h-6 rounded-full flex items-center justify-center cursor-pointer shadow"
                   style={{ backgroundColor: 'var(--danger)', color: '#FAF9F5' }}
                   title={ui.supportRemoveImgTooltip}
+                  aria-label={ui.supportRemoveImgTooltip}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -334,6 +335,7 @@ export function SupportConfigEditor({
                   className="p-1 rounded cursor-pointer shrink-0"
                   style={{ color: 'var(--danger)' }}
                   title={ui.supportDeleteLinkTooltip}
+                  aria-label={ui.supportDeleteLinkTooltip}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

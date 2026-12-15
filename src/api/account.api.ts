@@ -28,6 +28,7 @@ export interface AccountSecurityResponse {
   email: string;
   display_name: string;
   role: string;
+  totp_enabled?: boolean;
   login_logs: Array<{ id: number; ip: string; user_agent: string; created_at: string }>;
 }
 
@@ -114,10 +115,14 @@ export const accountApi = {
       method: 'PUT',
       body: JSON.stringify({ display_name }),
     }),
-  updatePassword: (current_password: string, new_password: string) =>
+  updatePassword: (current_password: string, new_password: string, totp_code?: string) =>
     apiRequest<{ ok: boolean }>('/api/account/password', {
       method: 'PUT',
-      body: JSON.stringify({ current_password, new_password }),
+      body: JSON.stringify({
+        current_password,
+        new_password,
+        ...(totp_code?.trim() ? { totp_code: totp_code.trim() } : {}),
+      }),
     }),
   totpVaultList: (signal?: AbortSignal) =>
     apiRequest<{ items: TotpVaultItem[] }>('/api/account/totp-vault', { signal }),

@@ -3,20 +3,27 @@
  */
 
 import { discountDisplay } from '@shared/domain/money';
-import { useEffect, useState } from 'react';
-import { AsyncCashierModal } from '../../components/AsyncCashierModal';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { toast } from '../../lib/toast';
 import { useAgentRechargeMutation, useCheckAgentSlugMutation } from '../../queries/agent.queries';
 import type { AgentInfo, AgentTierInfo, PaymentIntentInfo, PaymentMethod, UserProfile } from '../../types';
-import { AgentTierPayModal, type TierPayConfirmPayload } from './AgentTierPayModal';
+import type { TierPayConfirmPayload } from './AgentTierPayModal';
+
+const AgentTierPayModal = lazy(() =>
+  import('./AgentTierPayModal').then((m) => ({ default: m.AgentTierPayModal }))
+);
+const AsyncCashierModal = lazy(() =>
+  import('../../components/AsyncCashierModal').then((m) => ({ default: m.AsyncCashierModal }))
+);
 
 export function useAgentTierPay(opts: {
   user: UserProfile | null;
   isSuperAdmin: boolean;
   agent: AgentInfo | null;
   meLoading: boolean;
+  meFetching?: boolean;
   totalRecharged: number;
   balance: number;
   neutralBaseDomain?: string;
@@ -31,6 +38,7 @@ export function useAgentTierPay(opts: {
     isSuperAdmin,
     agent,
     meLoading,
+    meFetching = false,
     totalRecharged,
     balance,
     neutralBaseDomain,
@@ -44,6 +52,12 @@ export function useAgentTierPay(opts: {
   const rechargeMutation = useAgentRechargeMutation();
   const checkSlugMutation = useCheckAgentSlugMutation();
   const recharging = rechargeMutation.isPending;
+  const confirmBusyRef = useRef(false);
+  const sessionUserId = user?.id ?? null;
+  const latestUserIdRef = useRef<number | null>(sessionUserId);
+  latestUserIdRef.current = sessionUserId;
+  const prevUserIdRef = useRef<number | null>(sessionUserId);
+  const paySessionSeqRef = useRef(0);
   const [payModalTier, setPayModalTier] = useState<AgentTierInfo | null>(null);
   const [pendingAfterAuthTier, setPendingAfterAuthTier] = useState<AgentTierInfo | null>(null);
   const [activeIntent, setActiveIntent] = useState<{
@@ -52,13 +66,31 @@ export function useAgentTierPay(opts: {
     isUpgrade: boolean;
   } | null>(null);
 
-  // 未登录点击开通代理后，完成登录即自动拉起目标等级的支付收银弹窗
+  // 退出登录或切换账号时立即吊销在途升级支付世代并关闭旧会话收银弹窗
   useEffect(() => {
-    if (user && !isSuperAdmin && pendingAfterAuthTier && !meLoading) {
-      if (!agent) setPayModalTier(pendingAfterAuthTier);
+    if (prevUserIdRef.current === sessionUserId) return;
+    prevUserIdRef.current = sessionUserId;
+    paySessionSeqRef.current += 1;
+    setPayModalTier(null);
+    setActiveIntent(null);
+    if (sessionUserId === null) {
       setPendingAfterAuthTier(null);
     }
-  }, [agent, isSuperAdmin, meLoading, pendingAfterAuthTier, user]);
+  }, [sessionUserId]);
+
+  // 未登录点击开通或升级代理后，完成登录即自动校验角色与差额并拉起支付收银弹窗
+  useEffect(() => {
+    if (!user || !pendingAfterAuthTier) return;
+    if (isSuperAdmin) {
+      setPendingAfterAuthTier(null);
+      return;
+    }
+    if (meLoading || meFetching) return;
+    if (!agent || pendingAfterAuthTier.min_recharge > totalRecharged) {
+      setPayModalTier(pendingAfterAuthTier);
+    }
+    setPendingAfterAuthTier(null);
+  }, [agent, isSuperAdmin, meFetching, meLoading, pendingAfterAuthTier, totalRecharged, user]);
 
   const openTierPay = (tier: AgentTierInfo) => {
     if (!user) {
@@ -71,7 +103,10 @@ export function useAgentTierPay(opts: {
 
   const handleConfirmTierPay = async (payload: TierPayConfirmPayload) => {
     const tier = payModalTier;
-    if (!tier || !user || recharging) return;
+    if (!tier || !user || recharging || confirmBusyRef.current) return;
+    const reqSeq = paySessionSeqRef.current;
+    const reqUserId = user.id;
+    confirmBusyRef.current = true;
     toast.clearErrors();
     try {
       const res = await rechargeMutation.mutateAsync({
@@ -80,6 +115,7 @@ export function useAgentTierPay(opts: {
         desired_slug: payload.desiredSlug,
         desired_brand_name: payload.desiredBrandName,
       });
+      if (paySessionSeqRef.current !== reqSeq || latestUserIdRef.current !== reqUserId) return;
       if (res.requires_payment && res.payment_intent) {
         setPayModalTier(null);
         setActiveIntent({ intent: res.payment_intent, tier, isUpgrade: Boolean(agent) });
@@ -98,49 +134,58 @@ export function useAgentTierPay(opts: {
       );
       onRefreshUser();
     } catch (err) {
+      if (paySessionSeqRef.current !== reqSeq || latestUserIdRef.current !== reqUserId) return;
       toast.error(err instanceof Error ? err.message : ag.tierActionFailErr);
+    } finally {
+      confirmBusyRef.current = false;
     }
   };
 
-  const overlays = (
-    <>
-      <AgentTierPayModal
-        open={Boolean(payModalTier)}
-        tier={payModalTier}
-        isUpgrade={Boolean(agent)}
-        amountDue={
-          payModalTier ? Math.max(0, Number((payModalTier.min_recharge - totalRecharged).toFixed(2))) : 0
-        }
-        userBalance={balance}
-        neutralBaseDomain={neutralBaseDomain}
-        paymentMethods={paymentMethods}
-        submitting={recharging}
-        onCheckSlug={(slug) => checkSlugMutation.mutateAsync(slug)}
-        onClose={() => setPayModalTier(null)}
-        onConfirmPay={(payload) => void handleConfirmTierPay(payload)}
-      />
-      <AsyncCashierModal
-        intent={activeIntent?.intent ?? null}
-        onClose={() => setActiveIntent(null)}
-        onPaid={async () => {
-          const paid = activeIntent;
-          setActiveIntent(null);
-          if (paid) {
-            showToast(
-              paid.isUpgrade
-                ? fmt(ag.upgradeSuccessToast, {
-                    name: paid.tier.name,
-                    ...discountDisplay(paid.tier.discount_rate),
-                  })
-                : fmt(ag.openSuccessToast, { name: paid.tier.name })
-            );
-          }
-          await onRefetchMe();
-          onRefreshUser();
-        }}
-      />
-    </>
-  );
+  const overlays =
+    payModalTier !== null || activeIntent !== null ? (
+      <Suspense fallback={null}>
+        {payModalTier !== null && (
+          <AgentTierPayModal
+            open={Boolean(payModalTier)}
+            tier={payModalTier}
+            isUpgrade={Boolean(agent)}
+            amountDue={Math.max(0, Number((payModalTier.min_recharge - totalRecharged).toFixed(2)))}
+            userBalance={balance}
+            neutralBaseDomain={neutralBaseDomain}
+            paymentMethods={paymentMethods}
+            submitting={recharging}
+            onCheckSlug={(slug) => checkSlugMutation.mutateAsync(slug)}
+            onClose={() => setPayModalTier(null)}
+            onConfirmPay={(payload) => void handleConfirmTierPay(payload)}
+          />
+        )}
+        {activeIntent !== null && (
+          <AsyncCashierModal
+            intent={activeIntent.intent}
+            onClose={() => setActiveIntent(null)}
+            onPaid={async () => {
+              const paid = activeIntent;
+              const paidSeq = paySessionSeqRef.current;
+              const paidUserId = latestUserIdRef.current;
+              setActiveIntent(null);
+              if (paid) {
+                showToast(
+                  paid.isUpgrade
+                    ? fmt(ag.upgradeSuccessToast, {
+                        name: paid.tier.name,
+                        ...discountDisplay(paid.tier.discount_rate),
+                      })
+                    : fmt(ag.openSuccessToast, { name: paid.tier.name })
+                );
+              }
+              await onRefetchMe();
+              if (paySessionSeqRef.current !== paidSeq || latestUserIdRef.current !== paidUserId) return;
+              onRefreshUser();
+            }}
+          />
+        )}
+      </Suspense>
+    ) : null;
 
   return { recharging, openTierPay, overlays };
 }

@@ -2,7 +2,7 @@
  * AI 文案引擎模型接口配置表单（总控后台左栏）
  */
 
-import { AI_MODEL_PRESETS } from '@shared/index';
+import { AI_MODEL_PRESETS } from '@shared/constants/ai-presets';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, Play, Save, Sliders, Trash2 } from 'lucide-react';
 import type React from 'react';
 import type { AiConfigResponse, AiProviderType } from '../../api/ai.api';

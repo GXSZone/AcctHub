@@ -2,7 +2,7 @@
  * 主从双栏商品分组与子分类管理总控组件
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useAdminAgentsI18n } from '../../../i18n/namespaces/admin-agents';
 import { useAdminCatalogI18n } from '../../../i18n/namespaces/admin-catalog';
 import {
@@ -11,7 +11,15 @@ import {
 } from '../../../queries/admin.queries';
 import { CategoryGroupPane } from './CategoryGroupPane';
 import { CategoryListPane } from './CategoryListPane';
-import { type CategoryFormDraft, CategoryGroupModal, CategoryItemModal } from './CategoryModals';
+import type { CategoryFormDraft } from './CategoryModals';
+
+const loadCategoryModals = () => import('./CategoryModals');
+const LazyCategoryGroupModal = lazy(() =>
+  loadCategoryModals().then((m) => ({ default: m.CategoryGroupModal }))
+);
+const LazyCategoryItemModal = lazy(() =>
+  loadCategoryModals().then((m) => ({ default: m.CategoryItemModal }))
+);
 
 export interface AdminGroupItem {
   id: number;
@@ -234,27 +242,33 @@ export function AdminCategoryManager({
         />
       </div>
 
-      <CategoryGroupModal
-        mode={groupModalMode}
-        editingId={editingGroupId}
-        form={groupForm}
-        setForm={setGroupForm}
-        onClose={() => setGroupModalMode(null)}
-        onCreatedGroup={setSelectedGroupId}
-        onStorefrontUpdated={onStorefrontUpdated}
-        showToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {groupModalMode !== null && (
+          <LazyCategoryGroupModal
+            mode={groupModalMode}
+            editingId={editingGroupId}
+            form={groupForm}
+            setForm={setGroupForm}
+            onClose={() => setGroupModalMode(null)}
+            onCreatedGroup={setSelectedGroupId}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        )}
 
-      <CategoryItemModal
-        mode={catModalMode}
-        editingId={editingCatId}
-        form={catForm}
-        setForm={setCatForm}
-        sortedGroups={sortedGroups}
-        onClose={() => setCatModalMode(null)}
-        onStorefrontUpdated={onStorefrontUpdated}
-        showToast={showToast}
-      />
+        {catModalMode !== null && (
+          <LazyCategoryItemModal
+            mode={catModalMode}
+            editingId={editingCatId}
+            form={catForm}
+            setForm={setCatForm}
+            sortedGroups={sortedGroups}
+            onClose={() => setCatModalMode(null)}
+            onStorefrontUpdated={onStorefrontUpdated}
+            showToast={showToast}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -5,6 +5,7 @@
 import { X } from 'lucide-react';
 import type React from 'react';
 import { useAdminUpstreamDrawerI18n } from '../../i18n/namespaces/admin-upstream-drawer';
+import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import type { SourceEditorDraft } from './upstream-constants';
 
 interface FiltersTabProps {
@@ -29,6 +30,7 @@ export function UpstreamDrawerFiltersTab({
   onRemoveKeyword,
 }: FiltersTabProps) {
   const d = useAdminUpstreamDrawerI18n();
+  const m = useCommonModalsI18n();
 
   return (
     <div className="space-y-4">
@@ -64,7 +66,12 @@ export function UpstreamDrawerFiltersTab({
               style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)' }}
             >
               {w}
-              <button type="button" onClick={() => onRemoveKeyword('include', w)} className="cursor-pointer">
+              <button
+                type="button"
+                aria-label={`${m.closeBtnAria} ${w}`}
+                onClick={() => onRemoveKeyword('include', w)}
+                className="cursor-pointer"
+              >
                 <X className="w-3 h-3" />
               </button>
             </span>
@@ -104,7 +111,12 @@ export function UpstreamDrawerFiltersTab({
               style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
             >
               {w}
-              <button type="button" onClick={() => onRemoveKeyword('exclude', w)} className="cursor-pointer">
+              <button
+                type="button"
+                aria-label={`${m.closeBtnAria} ${w}`}
+                onClick={() => onRemoveKeyword('exclude', w)}
+                className="cursor-pointer"
+              >
                 <X className="w-3 h-3" />
               </button>
             </span>

@@ -51,4 +51,9 @@ export interface I18nMessages {
   totpTitle: string;
   totpSubtitle: string;
   languageLabel: string;
+  skipToMain: string;
+  footerTerms: string;
+  footerPrivacy: string;
+  footerRefund: string;
+  loadMoreProducts: string;
 }

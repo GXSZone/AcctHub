@@ -3,8 +3,32 @@
  * 自动注入当前语种请求头（X-Lang / Accept-Language）与当前源 JWT，并将后端错误码映射为 5 语种提示。
  */
 
-import { translateApiErrorMessage } from '@shared/constants/error-codes';
-import { getStoredLocale } from '../i18n';
+import { matchSupportedLocale } from '@shared/domain/i18n';
+import { getStoredLocale, resolveZhHttpStatusFallback, type SupportedLocale } from '../i18n';
+
+interface ApiErrorPayload {
+  error?: string;
+  error_zh?: string;
+  code?: string;
+}
+
+async function resolveLocalizedApiError(
+  payload: ApiErrorPayload,
+  locale: SupportedLocale,
+  status: number,
+  contentLanguage?: string | null
+): Promise<string> {
+  const msg = (payload.error || '').trim();
+  if (locale === 'zh-CN') {
+    const zhMsg = (payload.error_zh || msg).trim();
+    return zhMsg || resolveZhHttpStatusFallback(status);
+  }
+  if (msg && matchSupportedLocale(contentLanguage) === locale) {
+    return msg;
+  }
+  const { translateApiErrorMessage } = await import('@shared/constants/error-codes');
+  return translateApiErrorMessage(msg, payload.code, locale, status, payload.error_zh);
+}
 
 const AUTH_TOKEN_KEY = 'accthub_token';
 
@@ -101,10 +125,10 @@ export async function apiRequest<T>(
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
 
   const res = await fetch(path, { ...init, headers });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+  const data = (await res.json().catch(() => ({}))) as ApiErrorPayload;
   if (!res.ok) {
     throw new ApiRequestError(
-      translateApiErrorMessage(data.error, data.code, currentLocale, res.status),
+      await resolveLocalizedApiError(data, currentLocale, res.status, res.headers.get('Content-Language')),
       res.status,
       data.code
     );
@@ -117,13 +141,14 @@ export async function apiDownloadBlob(path: string, _opts?: { admin?: boolean })
   const headers = new Headers();
   const currentLocale = getStoredLocale();
   headers.set('X-Lang', currentLocale);
+  headers.set('Accept-Language', `${currentLocale},en;q=0.5`);
   const token = getAuthToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(path, { headers });
   if (!res.ok) {
-    const errData = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+    const errData = (await res.json().catch(() => ({}))) as ApiErrorPayload;
     throw new ApiRequestError(
-      translateApiErrorMessage(errData.error, errData.code, currentLocale, res.status),
+      await resolveLocalizedApiError(errData, currentLocale, res.status, res.headers.get('Content-Language')),
       res.status,
       errData.code
     );

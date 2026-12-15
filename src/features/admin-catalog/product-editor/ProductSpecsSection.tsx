@@ -2,13 +2,13 @@
  * 商品多规格套餐编辑分区（含单规格成本防亏校验与 SKU 上游路由）
  */
 
-import { roundUpCurrency as roundUp2 } from '@shared/index';
+import { roundUpCurrency as roundUp2 } from '@shared/domain/money';
 import { Plus, Trash2 } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
-import type { UpstreamBindingRecord, UpstreamSourceRecord } from '../../../api/upstream.api';
+import { memo, useMemo, useState } from 'react';
 import { fmt } from '../../../i18n';
 import { useAdminProductEditorI18n } from '../../../i18n/namespaces/admin-product-editor';
+import { useUpstreamBindingsQuery, useUpstreamSourcesQuery } from '../../../queries/upstream.queries';
 import { ProductSkuBindingsBox } from './ProductSkuBindingsBox';
 import { ProductTierPricingBox } from './ProductTierPricingBox';
 import type { EditableProduct } from './product-editor.types';
@@ -18,20 +18,27 @@ interface ProductSpecsSectionProps {
   setDraft: React.Dispatch<React.SetStateAction<EditableProduct | null>>;
   lowestTier: { name: string; discount_rate: number };
   isSuperAdmin: boolean;
-  skuBindings: UpstreamBindingRecord[];
-  upSources: UpstreamSourceRecord[];
 }
 
-export function ProductSpecsSection({
+export const ProductSpecsSection = memo(function ProductSpecsSection({
   draft,
   setDraft,
   lowestTier,
   isSuperAdmin,
-  skuBindings,
-  upSources,
 }: ProductSpecsSectionProps) {
   const ape = useAdminProductEditorI18n();
   const [priceInputs, setPriceInputs] = useState<Record<number, string>>({});
+  const activeProductId = isSuperAdmin && draft.id ? draft.id : undefined;
+  const bindingsQuery = useUpstreamBindingsQuery(activeProductId, Boolean(activeProductId));
+  const sourcesQuery = useUpstreamSourcesQuery(Boolean(activeProductId));
+  const skuBindings = useMemo(
+    () =>
+      activeProductId
+        ? (bindingsQuery.data?.bindings ?? []).filter((binding) => binding.product_id === activeProductId)
+        : [],
+    [bindingsQuery.data?.bindings, activeProductId]
+  );
+  const upSources = sourcesQuery.data?.sources ?? [];
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -220,4 +227,4 @@ export function ProductSpecsSection({
       )}
     </div>
   );
-}
+});

@@ -4,6 +4,7 @@
 
 import { Lock } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ApiRequestError } from '../../api/http';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import {
   useAccountSecurityQuery,
@@ -30,6 +31,9 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
   const [displayName, setDisplayName] = useState(user.display_name || '');
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
+  const needsAdminTotp = (user.role === 'admin' && Boolean(securityQuery.data?.totp_enabled)) || totpRequired;
   const secSaving = updateProfileMutation.isPending || updatePasswordMutation.isPending;
 
   useEffect(() => {
@@ -104,12 +108,18 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
               await updatePasswordMutation.mutateAsync({
                 current_password: curPwd,
                 new_password: newPwd,
+                ...(totpCode ? { totp_code: totpCode } : {}),
               });
               setCurPwd('');
               setNewPwd('');
+              setTotpCode('');
+              setTotpRequired(false);
               onToast(acc.secPwdToast);
               clearSession();
             } catch (err) {
+              if (err instanceof ApiRequestError && err.code === 'TOTP_REQUIRED') {
+                setTotpRequired(true);
+              }
               onError(err instanceof Error ? err.message : acc.secPwdFailErr);
             }
           }}
@@ -146,6 +156,26 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
               className="acct-input"
             />
           </div>
+          {needsAdminTotp && (
+            <div>
+              <label htmlFor="sec-totp-code" className="block text-xs font-semibold mb-1">
+                {acc.secTotpCodeLabel}
+              </label>
+              <input
+                id="sec-totp-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                pattern="\d{6}"
+                maxLength={6}
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder={acc.secTotpCodePlaceholder}
+                className="acct-input font-mono-num tracking-widest"
+              />
+            </div>
+          )}
           <button
             type="submit"
             disabled={secSaving}

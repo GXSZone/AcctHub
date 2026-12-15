@@ -2,16 +2,28 @@
  * 总控后台代理分站管理标签页（4 个聚焦 Tab：已签约分站 / 提现审核 / 等级体系 / 全局策略与费率）
  */
 
-import { Banknote, Layers, Shield, Store } from 'lucide-react';
+import { Banknote, Layers, Loader2, Shield, Store } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
-import { AdminAgentOpsExtras, type SaasConfigState } from '../../components/AdminAgentOpsExtras';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import type { SaasConfigState } from '../../components/AdminAgentOpsExtras';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import { useAdminSaasPolicyQuery } from '../../queries/admin-ops.queries';
 import type { AgentWithdrawalRecord } from '../../types';
 import { AdminAgentsListTable } from './AdminAgentsListTable';
-import { AdminSaasGovernanceCard } from './AdminSaasGovernanceCard';
-import { AdminTiersCard } from './AdminTiersCard';
+
+const preloadAgentOpsExtras = () => import('../../components/AdminAgentOpsExtras');
+const preloadTiersCard = () => import('./AdminTiersCard');
+const preloadSaasGovernance = () => import('./AdminSaasGovernanceCard');
+
+const AdminAgentOpsExtras = lazy(() =>
+  preloadAgentOpsExtras().then((m) => ({ default: m.AdminAgentOpsExtras }))
+);
+const AdminTiersCard = lazy(() => preloadTiersCard().then((m) => ({ default: m.AdminTiersCard })));
+const AdminSaasGovernanceCard = lazy(() =>
+  preloadSaasGovernance().then((m) => ({ default: m.AdminSaasGovernanceCard }))
+);
+
 import type { AdminAgentRow, AdminAgentTierRow, AdminProductRow } from './admin.types';
 
 export type AdminAgentsSubTab = 'list' | 'withdrawals' | 'tiers' | 'policy';
@@ -88,7 +100,7 @@ export function AdminAgentsTab({
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = subTab === item.id;
           return (
@@ -97,6 +109,23 @@ export function AdminAgentsTab({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(
+                  e,
+                  tabs.map((t) => t.id),
+                  idx,
+                  setSubTab
+                )
+              }
+              onMouseEnter={() => {
+                if (item.id === 'withdrawals') void preloadAgentOpsExtras();
+                else if (item.id === 'tiers') void preloadTiersCard();
+                else if (item.id === 'policy') {
+                  void preloadSaasGovernance();
+                  void preloadAgentOpsExtras();
+                }
+              }}
               onClick={() => setSubTab(item.id)}
               className="px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5"
               style={{
@@ -133,36 +162,47 @@ export function AdminAgentsTab({
         />
       )}
 
-      {subTab === 'withdrawals' && (
-        <AdminAgentOpsExtras
-          saasConfig={saasConfig}
-          withdrawals={withdrawals}
-          section="withdrawals"
-          showToast={showToast}
-        />
-      )}
-
-      {subTab === 'tiers' && (
-        <AdminTiersCard
-          agentTiers={agentTiers}
-          products={products}
-          globalOwnPayEnabled={ownPayGlobalOn}
-          globalPrivateEnabled={privateGlobalOn}
-          showToast={showToast}
-        />
-      )}
-
-      {subTab === 'policy' && (
-        <div className="space-y-6">
-          <AdminSaasGovernanceCard showToast={showToast} onPolicyLoaded={handlePolicyLoaded} />
+      <Suspense
+        fallback={
+          <div
+            className="paper-card rounded-2xl p-10 flex items-center justify-center gap-2 text-xs"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+          </div>
+        }
+      >
+        {subTab === 'withdrawals' && (
           <AdminAgentOpsExtras
             saasConfig={saasConfig}
             withdrawals={withdrawals}
-            section="saas"
+            section="withdrawals"
             showToast={showToast}
           />
-        </div>
-      )}
+        )}
+
+        {subTab === 'tiers' && (
+          <AdminTiersCard
+            agentTiers={agentTiers}
+            products={products}
+            globalOwnPayEnabled={ownPayGlobalOn}
+            globalPrivateEnabled={privateGlobalOn}
+            showToast={showToast}
+          />
+        )}
+
+        {subTab === 'policy' && (
+          <div className="space-y-6">
+            <AdminSaasGovernanceCard showToast={showToast} onPolicyLoaded={handlePolicyLoaded} />
+            <AdminAgentOpsExtras
+              saasConfig={saasConfig}
+              withdrawals={withdrawals}
+              section="saas"
+              showToast={showToast}
+            />
+          </div>
+        )}
+      </Suspense>
     </div>
   );
 }

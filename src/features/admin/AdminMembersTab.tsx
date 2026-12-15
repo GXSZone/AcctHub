@@ -5,7 +5,7 @@
 import type { AdminMemberItemDto } from '@shared/index';
 import { Ban, History, KeyRound, Loader2, RotateCcw, Search, Trash2, Users, Wallet } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
@@ -15,7 +15,18 @@ import {
   useDeleteMemberMutation,
   useUpdateMemberStatusMutation,
 } from '../../queries/admin.queries';
-import { AdminMemberAdjustModal, AdminMemberResetPwdModal, AdminMemberTxModal } from './AdminMemberModals';
+import { resolveClampedServerPage } from './admin-order-status';
+
+const loadMemberModals = () => import('./AdminMemberModals');
+const LazyAdminMemberAdjustModal = lazy(() =>
+  loadMemberModals().then((m) => ({ default: m.AdminMemberAdjustModal }))
+);
+const LazyAdminMemberTxModal = lazy(() =>
+  loadMemberModals().then((m) => ({ default: m.AdminMemberTxModal }))
+);
+const LazyAdminMemberResetPwdModal = lazy(() =>
+  loadMemberModals().then((m) => ({ default: m.AdminMemberResetPwdModal }))
+);
 
 interface AdminMembersTabProps {
   showToast: (msg: string) => void;
@@ -34,6 +45,17 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
   const [resetPwdTarget, setResetPwdTarget] = useState<AdminMemberItemDto | null>(null);
   const [txTargetId, setTxTargetId] = useState<number | null>(null);
   const [busyMemberId, setBusyMemberId] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const busyMemberRef = useRef(false);
+  const confirmingMemberRef = useRef(false);
 
   const updateStatusMutation = useUpdateMemberStatusMutation();
   const deleteMemberMutation = useDeleteMemberMutation();
@@ -51,6 +73,16 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
   const summary = data?.summary;
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / (data?.page_size ?? 20)));
 
+  useEffect(() => {
+    const clamped = resolveClampedServerPage({
+      page,
+      totalPages,
+      hasResolvedData: data !== undefined,
+      isLoading: membersQuery.isLoading,
+    });
+    if (clamped !== page) setPage(clamped);
+  }, [data, membersQuery.isLoading, page, totalPages]);
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1);
@@ -58,47 +90,67 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
   };
 
   const handleChangeStatus = async (m: AdminMemberItemDto, nextStatus: 'active' | 'blacklisted') => {
-    if (busyMemberId !== null) return;
+    if (busyMemberRef.current || confirmingMemberRef.current) return;
     const title = nextStatus === 'blacklisted' ? ao.memBlacklistTitle : ao.memRestoreTitle;
     const description = fmt(nextStatus === 'blacklisted' ? ao.memBlacklistDesc : ao.memRestoreDesc, {
       email: m.email,
     });
     const confirmLabel = nextStatus === 'blacklisted' ? ao.memBlacklistBtn : ao.memUnblacklistBtn;
-    const ok = await openConfirm({
-      title,
-      description,
-      confirmLabel,
-      tone: nextStatus === 'active' ? 'accent' : 'danger',
-    });
-    if (!ok) return;
+    confirmingMemberRef.current = true;
+    let ok = false;
+    try {
+      ok = await openConfirm({
+        title,
+        description,
+        confirmLabel,
+        tone: nextStatus === 'active' ? 'accent' : 'danger',
+      });
+    } finally {
+      confirmingMemberRef.current = false;
+    }
+    if (!ok || !mountedRef.current || busyMemberRef.current) return;
+    busyMemberRef.current = true;
     setBusyMemberId(m.id);
     try {
       await updateStatusMutation.mutateAsync({ userId: m.id, status: nextStatus });
-      showToast(ao.memStatusUpdatedToast);
+      if (mountedRef.current) showToastRef.current(ao.memStatusUpdatedToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : ao.finLoadError);
+      if (mountedRef.current) showToastRef.current(err instanceof Error ? err.message : ao.finLoadError);
     } finally {
-      setBusyMemberId(null);
+      busyMemberRef.current = false;
+      if (mountedRef.current) setBusyMemberId(null);
     }
   };
 
   const handleDeleteMember = async (m: AdminMemberItemDto) => {
-    if (busyMemberId !== null) return;
-    const ok = await openConfirm({
-      title: ao.memDeleteTitle,
-      description: fmt(ao.memDeleteDesc, { email: m.email }),
-      confirmLabel: ao.memDeleteBtn,
-      tone: 'danger',
-    });
-    if (!ok) return;
+    if (busyMemberRef.current || confirmingMemberRef.current) return;
+    confirmingMemberRef.current = true;
+    let ok = false;
+    try {
+      ok = await openConfirm({
+        title: ao.memDeleteTitle,
+        description: fmt(ao.memDeleteDesc, { email: m.email }),
+        confirmLabel: ao.memDeleteBtn,
+        tone: 'danger',
+      });
+    } finally {
+      confirmingMemberRef.current = false;
+    }
+    if (!ok || !mountedRef.current || busyMemberRef.current) return;
+    busyMemberRef.current = true;
     setBusyMemberId(m.id);
     try {
       await deleteMemberMutation.mutateAsync(m.id);
-      showToast(ao.memDeletedToast);
+      if (!mountedRef.current) return;
+      setAdjustTarget((prev) => (prev?.id === m.id ? null : prev));
+      setResetPwdTarget((prev) => (prev?.id === m.id ? null : prev));
+      setTxTargetId((prev) => (prev === m.id ? null : prev));
+      showToastRef.current(ao.memDeletedToast);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : ao.finLoadError);
+      if (mountedRef.current) showToastRef.current(err instanceof Error ? err.message : ao.finLoadError);
     } finally {
-      setBusyMemberId(null);
+      busyMemberRef.current = false;
+      if (mountedRef.current) setBusyMemberId(null);
     }
   };
 
@@ -144,6 +196,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                 <button
                   key={k}
                   type="button"
+                  aria-pressed={roleFilter === k}
                   onClick={() => {
                     setRoleFilter(k);
                     setPage(1);
@@ -162,6 +215,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
 
             <select
               value={statusFilter}
+              aria-label={ao.memStatusAll}
               onChange={(e) => {
                 setStatusFilter(e.target.value as 'all' | 'active' | 'blacklisted');
                 setPage(1);
@@ -185,16 +239,33 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={ao.memSearchPlaceholder}
+                aria-label={ao.memSearchPlaceholder}
                 className="acct-input pl-8 py-1.5 text-xs w-56"
               />
             </div>
             <button
               type="submit"
+              title={ao.memSearchPlaceholder}
+              aria-label={ao.memSearchPlaceholder}
               className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
               style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
             >
               <Search className="w-3.5 h-3.5" />
             </button>
+            {appliedSearch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setAppliedSearch('');
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 rounded-xl border text-xs cursor-pointer"
+                style={{ borderColor: 'var(--border-color)' }}
+              >
+                {rf.ordResetBtn}
+              </button>
+            )}
           </form>
         </div>
 
@@ -310,15 +381,17 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                       </td>
                       <td className="py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setAdjustTarget(m)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer"
-                            style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-                          >
-                            <Wallet className="w-3 h-3" />
-                            {ao.memAdjustBtn}
-                          </button>
+                          {m.role !== 'admin' && (
+                            <button
+                              type="button"
+                              onClick={() => setAdjustTarget(m)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-medium cursor-pointer"
+                              style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
+                            >
+                              <Wallet className="w-3 h-3" />
+                              {ao.memAdjustBtn}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setTxTargetId(m.id)}
@@ -419,25 +492,30 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
         )}
       </div>
 
-      {/* 人工余额调账弹窗 */}
-      <AdminMemberAdjustModal
-        target={adjustTarget}
-        onClose={() => setAdjustTarget(null)}
-        onDone={async () => {
-          await membersQuery.refetch();
-        }}
-        showToast={showToast}
-      />
+      <Suspense fallback={null}>
+        {adjustTarget !== null && (
+          <LazyAdminMemberAdjustModal
+            target={adjustTarget}
+            onClose={() => setAdjustTarget(null)}
+            onDone={async () => {
+              await membersQuery.refetch();
+            }}
+            showToast={showToast}
+          />
+        )}
 
-      {/* 会员流水抽屉弹窗 */}
-      <AdminMemberTxModal userId={txTargetId} onClose={() => setTxTargetId(null)} />
+        {txTargetId !== null && (
+          <LazyAdminMemberTxModal userId={txTargetId} onClose={() => setTxTargetId(null)} />
+        )}
 
-      {/* 管理员代重置密码弹窗 */}
-      <AdminMemberResetPwdModal
-        target={resetPwdTarget}
-        onClose={() => setResetPwdTarget(null)}
-        showToast={showToast}
-      />
+        {resetPwdTarget !== null && (
+          <LazyAdminMemberResetPwdModal
+            target={resetPwdTarget}
+            onClose={() => setResetPwdTarget(null)}
+            showToast={showToast}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

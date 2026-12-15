@@ -42,10 +42,12 @@ describe('AsyncCashierModal 状态渲染与通知矩阵', () => {
   it('[B51] 收银台分别呈现已付款待交付、交付失败和可领取凭证的订单', () => {
     const pending = { status: 'upstream_pending', delivered_payload: '' } as OrderRecord;
     expect(isOrderAwaitingDelivery(basePaidIntent, pending)).toBe(true);
-    expect(renderCashier(basePaidIntent, pending)).toContain(commonModalsZhCN.cshAwaitingDeliveryBanner);
-    expect(renderCashier(basePaidIntent, pending)).not.toContain(commonModalsZhCN.cshTitlePaid);
+    const awaitingHtml = renderCashier(basePaidIntent, pending);
+    expect(awaitingHtml).toContain(commonModalsZhCN.cshAwaitingDeliveryBanner);
+    expect(awaitingHtml).toContain(commonModalsZhCN.cshCheckBtn);
+    expect(awaitingHtml).not.toContain(commonModalsZhCN.cshTitlePaid);
 
-    // 支付单 fulfill_status === 'failed' 且订单尚未变更终态时，UI 展示交付失败且不触发 onPaid
+    // 支付单 fulfill_status === 'failed' 且订单尚未变更终态时，UI 展示交付失败并提供手动补偿核单入口，不触发 onPaid
     for (const order of [
       { status: 'pending_payment', delivered_payload: '' } as OrderRecord,
       { status: 'paid', delivered_payload: '' } as OrderRecord,
@@ -59,6 +61,7 @@ describe('AsyncCashierModal 状态渲染与通知矩阵', () => {
       const markup = renderCashier(failedIntent, order);
       expect(markup).toContain(commonModalsZhCN.cshTitleDeliveryFailed);
       expect(markup).toContain(commonModalsZhCN.cshDeliveryFailedBanner);
+      expect(markup).toContain(commonModalsZhCN.cshCheckBtn);
       expect(markup).not.toContain(commonModalsZhCN.cshTitlePaid);
     }
 
@@ -121,33 +124,43 @@ describe('AsyncCashierModal 状态渲染与通知矩阵', () => {
     expect(safePayHtml).toContain('href="https://pay.example.com/1"');
   });
 
-  it('覆盖 wallet_recharge 处理中与入账完成及 agent_upgrade 正常触发 onPaid', () => {
-    const walletProcessing: PaymentIntentInfo = {
-      ...basePaidIntent,
-      biz_type: 'wallet_recharge',
-      status: 'paid',
-      fulfill_status: 'processing',
-    };
-    expect(shouldNotifyCashierPaid(walletProcessing, { balance: 100 }, null)).toBe(false);
-    const processingMarkup = renderCashier(walletProcessing);
-    expect(processingMarkup).toContain(commonModalsZhCN.cshTitleAwaitingCredit);
-    expect(processingMarkup).toContain(commonModalsZhCN.cshAwaitingCreditBanner);
+  it('覆盖 wallet_recharge 与 agent_upgrade 入账中、入账失败拦截及入账完成触发 onPaid，以及拼团/人工单交接完成触发 onPaid', () => {
+    for (const bizType of ['wallet_recharge', 'agent_upgrade'] as const) {
+      const processing: PaymentIntentInfo = {
+        ...basePaidIntent,
+        biz_type: bizType,
+        status: 'paid',
+        fulfill_status: 'processing',
+      };
+      expect(shouldNotifyCashierPaid(processing, { balance: 100 }, null)).toBe(false);
+      const processingMarkup = renderCashier(processing);
+      expect(processingMarkup).toContain(commonModalsZhCN.cshTitleAwaitingCredit);
+      expect(processingMarkup).toContain(commonModalsZhCN.cshAwaitingCreditBanner);
 
-    const walletDone: PaymentIntentInfo = { ...walletProcessing, fulfill_status: 'done' };
-    expect(shouldNotifyCashierPaid(walletDone, { balance: 180 }, null)).toBe(true);
-    expect(shouldNotifyCashierPaid(walletDone, { balance: 180 }, walletDone.intent_no)).toBe(false);
-    const doneMarkup = renderCashier(walletDone);
-    expect(doneMarkup).toContain(commonModalsZhCN.cshTitlePaid);
-    expect(doneMarkup).toContain(commonModalsZhCN.cshPaidBanner);
+      const failed: PaymentIntentInfo = { ...processing, fulfill_status: 'failed' };
+      expect(isCashierDeliveryFailed(failed, null)).toBe(true);
+      expect(shouldNotifyCashierPaid(failed, { balance: 100 }, null)).toBe(false);
+      const failedMarkup = renderCashier(failed);
+      expect(failedMarkup).toContain(commonModalsZhCN.cshTitleDeliveryFailed);
 
-    const upgradePaid: PaymentIntentInfo = {
+      const done: PaymentIntentInfo = { ...processing, fulfill_status: 'done' };
+      expect(shouldNotifyCashierPaid(done, { balance: 180 }, null)).toBe(true);
+      expect(shouldNotifyCashierPaid(done, { balance: 180 }, done.intent_no)).toBe(false);
+      const doneMarkup = renderCashier(done);
+      expect(doneMarkup).toContain(commonModalsZhCN.cshTitlePaid);
+      expect(doneMarkup).toContain(commonModalsZhCN.cshPaidBanner);
+    }
+
+    const doneOrderIntent: PaymentIntentInfo = {
       ...basePaidIntent,
-      biz_type: 'agent_upgrade',
+      biz_type: 'order',
       status: 'paid',
       fulfill_status: 'done',
     };
-    expect(shouldNotifyCashierPaid(upgradePaid, { order: null }, null)).toBe(true);
-    expect(shouldNotifyCashierPaid(upgradePaid, { order: null }, upgradePaid.intent_no)).toBe(false);
-    expect(renderCashier(upgradePaid)).toContain(commonModalsZhCN.cshTitlePaid);
+    for (const handoffStatus of ['grouping', 'paid', 'awaiting_agent_funding'] as const) {
+      const handoffOrder = { status: handoffStatus, delivered_payload: '' } as OrderRecord;
+      expect(shouldNotifyCashierPaid(doneOrderIntent, { order: handoffOrder }, null)).toBe(true);
+    }
+    expect(shouldNotifyCashierPaid(doneOrderIntent, { locked: true, order: null }, null)).toBe(false);
   });
 });

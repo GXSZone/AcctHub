@@ -2,8 +2,8 @@ import { Check, Copy, Headphones, Loader2, Lock, ReceiptText, Search } from 'luc
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CredentialCard } from '../components/CredentialCard';
-import { WarrantyStatusBadge } from '../components/TicketOrderCard';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import { WarrantyStatusBadge } from '../components/WarrantyStatusBadge';
 import { useI18n } from '../i18n';
 import { useAccountI18n } from '../i18n/namespaces/account';
 import { toast } from '../lib/toast';
@@ -30,16 +30,41 @@ export function OrdersPage({
   const [resetSignal, setResetSignal] = useState(0);
   const [copiedOrder, setCopiedOrder] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const lookupSeqRef = useRef(0);
+  const lookupBusyRef = useRef(false);
+  const prevUserIdRef = useRef<number | undefined>(user?.id);
   const challengeEnabled = !user && bootstrap?.security?.turnstile_enabled;
   const history = useOrderHistoryInfiniteQuery(user?.id, !searched);
   const lookupMutation = useLookupOrdersMutation();
   const searching = lookupMutation.isPending;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      lookupSeqRef.current += 1;
+      lookupBusyRef.current = false;
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (prevUserIdRef.current === user?.id) return;
+    prevUserIdRef.current = user?.id;
+    lookupSeqRef.current += 1;
+    lookupBusyRef.current = false;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setSearched(false);
+    setResults([]);
+    setLocked(false);
+    setLookupFailed(false);
+    setQueryPass('');
+    setCopiedOrder(null);
+  }, [user?.id]);
 
   const orders = searched
     ? results
@@ -63,10 +88,14 @@ export function OrdersPage({
     setLocked(false);
     setResults([]);
     if (!q) {
+      lookupSeqRef.current += 1;
+      lookupBusyRef.current = false;
       setSearched(false);
       return;
     }
-    if (searching || (challengeEnabled && !challengeToken)) return;
+    if (lookupBusyRef.current || searching || (challengeEnabled && !challengeToken)) return;
+    const reqSeq = ++lookupSeqRef.current;
+    lookupBusyRef.current = true;
     setSearched(true);
     try {
       const response = await lookupMutation.mutateAsync({
@@ -74,31 +103,42 @@ export function OrdersPage({
         password: queryPass.trim(),
         turnstile_token: challengeToken || undefined,
       });
+      if (!mountedRef.current || lookupSeqRef.current !== reqSeq) return;
       setResults(response.orders.filter((order): order is OrderRecord => 'order_no' in order));
       setLocked(response.orders.some((order) => order.locked));
     } catch (error) {
+      if (!mountedRef.current || lookupSeqRef.current !== reqSeq) return;
       setLookupFailed(true);
       toast.error(error instanceof Error ? error.message : acc.ordersLookupFailed);
     } finally {
-      setChallengeToken('');
-      setResetSignal((signal) => signal + 1);
+      if (lookupSeqRef.current === reqSeq) {
+        lookupBusyRef.current = false;
+        if (mountedRef.current) {
+          setChallengeToken('');
+          setResetSignal((signal) => signal + 1);
+        }
+      }
     }
   };
 
   const copyText = async (orderNo: string, text: string) => {
+    const copySeq = lookupSeqRef.current;
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current || lookupSeqRef.current !== copySeq) return;
       setCopiedOrder(orderNo);
       toast.success(acc.copiedAllBtn);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedOrder(null), 1600);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedOrder(null);
+      }, 1600);
     } catch (err) {
       console.warn('Failed to copy order payload:', err);
     }
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       <div className="mb-6">
         <div
           className="text-[11px] font-mono-num uppercase tracking-[0.14em]"
@@ -121,11 +161,13 @@ export function OrdersPage({
             <Search
               className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               style={{ color: 'var(--ink-muted)' }}
+              aria-hidden="true"
             />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              aria-label={t.ordersSearchPlaceholder}
               placeholder={t.ordersSearchPlaceholder}
               className="acct-input pl-10"
             />
@@ -134,11 +176,13 @@ export function OrdersPage({
             <Lock
               className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               style={{ color: 'var(--ink-muted)' }}
+              aria-hidden="true"
             />
             <input
               type="password"
               value={queryPass}
               onChange={(e) => setQueryPass(e.target.value)}
+              aria-label={acc.ordersPassPlaceholder}
               placeholder={acc.ordersPassPlaceholder}
               className="acct-input pl-9 text-xs"
             />
@@ -149,7 +193,11 @@ export function OrdersPage({
             className="px-6 py-2.5 rounded-xl text-sm font-medium cursor-pointer inline-flex items-center justify-center gap-2 shrink-0"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ReceiptText className="w-4 h-4" />}
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ReceiptText className="w-4 h-4" aria-hidden="true" />
+            )}
             {acc.ordersSearchBtn}
           </button>
         </div>
@@ -293,7 +341,7 @@ export function OrdersPage({
           {history.isFetchingNextPage ? acc.ordersLoadingMore : acc.ordersLoadMore}
         </button>
       )}
-    </div>
+    </main>
   );
 }
 

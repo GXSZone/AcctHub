@@ -1,16 +1,17 @@
 /**
- * 运营总控后台会员管理弹窗组：人工余额调账弹窗 + 会员资金流水查验弹窗
+ * 运营总控后台会员管理弹窗组：人工余额调账弹窗 + 会员资金流水查验弹窗 + 强制重置密码弹窗（统一原生 Top-Layer <dialog>）
  */
 
 import type { AdminMemberItemDto } from '@shared/index';
 import { Loader2, X } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAdminOpsI18n } from '../../i18n/namespaces/admin-ops';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import { useAdjustMemberBalanceMutation, useAdminMemberTransactionsQuery } from '../../queries/admin.queries';
 import { useAdminResetMemberPasswordMutation } from '../../queries/admin-ops.queries';
 
@@ -24,11 +25,27 @@ interface AdjustBalanceModalProps {
 export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: AdjustBalanceModalProps) {
   const ao = useAdminOpsI18n();
   const cm = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const adjustMutation = useAdjustMemberBalanceMutation();
   const [mode, setMode] = useState<'add' | 'sub'>('add');
   const [amount, setAmount] = useState('50');
   const [reason, setReason] = useState('');
   const submitting = adjustMutation.isPending;
+
+  const handleClose = useCallback(() => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  }, [onClose]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (target) {
+      openDialogModal(dlg);
+    } else if (dlg.open) {
+      dlg.close?.();
+    }
+    return attachDialogLightDismissFallback(dlg, onClose);
+  }, [target, onClose]);
 
   if (!target) return null;
 
@@ -44,7 +61,7 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
         reason: reason.trim(),
       });
       setReason('');
-      onClose();
+      handleClose();
       await onDone();
       showToast(fmt(ao.memAdjustOkToast, { refNo: res.ref_no, balance: res.balance.toFixed(2) }));
     } catch (err) {
@@ -53,13 +70,21 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <form onSubmit={handleSubmit} className="paper-card rounded-2xl w-full max-w-md p-6 space-y-4 text-xs">
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="admin-member-adjust-title"
+      className="acct-dialog"
+      style={{ maxWidth: 'min(92vw, 28rem)' }}
+    >
+      <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
         <div className="flex items-center justify-between">
-          <h3 className="font-editorial text-lg font-semibold">{ao.memAdjustTitle}</h3>
+          <h3 id="admin-member-adjust-title" className="font-editorial text-lg font-semibold">
+            {ao.memAdjustTitle}
+          </h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
             aria-label={cm.closeBtnAria}
@@ -85,16 +110,17 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
               ['add', ao.memAdjustTypeAdd],
               ['sub', ao.memAdjustTypeSub],
             ] as const
-          ).map(([m, label]) => (
+          ).map(([mKey, label]) => (
             <button
-              key={m}
+              key={mKey}
               type="button"
-              onClick={() => setMode(m)}
+              aria-pressed={mode === mKey}
+              onClick={() => setMode(mKey)}
               className="py-2 rounded-xl border font-semibold cursor-pointer"
               style={{
-                borderColor: mode === m ? 'var(--accent)' : 'var(--border-color)',
-                backgroundColor: mode === m ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                color: mode === m ? 'var(--accent)' : 'var(--ink-secondary)',
+                borderColor: mode === mKey ? 'var(--accent)' : 'var(--border-color)',
+                backgroundColor: mode === mKey ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                color: mode === mKey ? 'var(--accent)' : 'var(--ink-secondary)',
               }}
             >
               {label}
@@ -103,8 +129,11 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
         </div>
 
         <div>
-          <div className="font-semibold mb-1">{ao.memAdjustAmtLabel}</div>
+          <label htmlFor="admin-adjust-amt" className="block font-semibold mb-1">
+            {ao.memAdjustAmtLabel}
+          </label>
           <input
+            id="admin-adjust-amt"
             type="number"
             min={0.01}
             max={100000}
@@ -117,8 +146,11 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
         </div>
 
         <div>
-          <div className="font-semibold mb-1">{ao.memAdjustReasonLabel}</div>
+          <label htmlFor="admin-adjust-reason" className="block font-semibold mb-1">
+            {ao.memAdjustReasonLabel}
+          </label>
           <input
+            id="admin-adjust-reason"
             type="text"
             required
             minLength={2}
@@ -140,23 +172,46 @@ export function AdminMemberAdjustModal({ target, onClose, onDone, showToast }: A
           {ao.memAdjustConfirmBtn}
         </button>
       </form>
-    </div>
+    </dialog>
   );
 }
 
 export function AdminMemberTxModal({ userId, onClose }: { userId: number | null; onClose: () => void }) {
   const ao = useAdminOpsI18n();
   const cm = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const txQuery = useAdminMemberTransactionsQuery(userId);
+
+  const handleClose = useCallback(() => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  }, [onClose]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (userId !== null) {
+      openDialogModal(dlg);
+    } else if (dlg.open) {
+      dlg.close?.();
+    }
+    return attachDialogLightDismissFallback(dlg, onClose);
+  }, [userId, onClose]);
 
   if (userId === null) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="paper-card rounded-2xl w-full max-w-2xl p-6 space-y-4 text-xs max-h-[80vh] flex flex-col">
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="admin-member-tx-title"
+      className="acct-dialog acct-dialog-wide"
+    >
+      <div className="p-6 space-y-4 text-xs max-h-[80vh] flex flex-col">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-editorial text-lg font-semibold">{ao.memTxModalTitle}</h3>
+            <h3 id="admin-member-tx-title" className="font-editorial text-lg font-semibold">
+              {ao.memTxModalTitle}
+            </h3>
             {txQuery.data?.user && (
               <div className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                 {txQuery.data.user.email} · ¥{txQuery.data.user.balance.toFixed(2)}
@@ -165,7 +220,7 @@ export function AdminMemberTxModal({ userId, onClose }: { userId: number | null;
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1 rounded-lg cursor-pointer"
             style={{ color: 'var(--ink-muted)' }}
             aria-label={cm.closeBtnAria}
@@ -211,7 +266,7 @@ export function AdminMemberTxModal({ userId, onClose }: { userId: number | null;
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -227,9 +282,26 @@ export function AdminMemberResetPwdModal({
   const rf = useRiskControlI18n();
   const aa = useAdminAgentsI18n();
   const m = useCommonModalsI18n();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const resetPwdMutation = useAdminResetMemberPasswordMutation();
   const [pwd, setPwd] = useState('');
   const submitting = resetPwdMutation.isPending;
+
+  const handleClose = useCallback(() => {
+    void closeDialogSmoothly(dialogRef.current).then(onClose);
+  }, [onClose]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (target) {
+      openDialogModal(dlg);
+    } else if (dlg.open) {
+      dlg.close?.();
+    }
+    return attachDialogLightDismissFallback(dlg, onClose);
+  }, [target, onClose]);
+
   if (!target) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -238,7 +310,7 @@ export function AdminMemberResetPwdModal({
     try {
       await resetPwdMutation.mutateAsync({ userId: target.id, newPassword: pwd });
       setPwd('');
-      onClose();
+      handleClose();
       showToast(rf.memResetPwdToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : aa.domActionFailErr);
@@ -246,13 +318,21 @@ export function AdminMemberResetPwdModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <form onSubmit={handleSubmit} className="paper-card rounded-2xl w-full max-w-md p-6 space-y-4 text-xs">
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby="admin-member-reset-pwd-title"
+      className="acct-dialog"
+      style={{ maxWidth: 'min(92vw, 28rem)' }}
+    >
+      <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
         <div className="flex items-center justify-between">
-          <h3 className="font-editorial text-lg font-semibold">{rf.memResetPwdTitle}</h3>
+          <h3 id="admin-member-reset-pwd-title" className="font-editorial text-lg font-semibold">
+            {rf.memResetPwdTitle}
+          </h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label={m.closeBtnAria}
             className="p-1 rounded-lg cursor-pointer"
           >
@@ -265,6 +345,7 @@ export function AdminMemberResetPwdModal({
           required
           minLength={8}
           maxLength={128}
+          aria-label={rf.memResetPwdTitle}
           value={pwd}
           onChange={(e) => setPwd(e.target.value)}
           placeholder={rf.memResetPwdPh}
@@ -280,6 +361,6 @@ export function AdminMemberResetPwdModal({
           {rf.memResetPwdConfirm}
         </button>
       </form>
-    </div>
+    </dialog>
   );
 }

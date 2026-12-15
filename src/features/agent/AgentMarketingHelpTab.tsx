@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useSaasI18n } from '../../i18n/namespaces/saas';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import {
   useAgentCouponsQuery,
   useCreateAgentCouponMutation,
@@ -99,7 +100,7 @@ export function AgentMarketingHelpTab({
         className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-color)' }}
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const Icon = item.icon;
           const active = subTab === item.id;
           return (
@@ -108,7 +109,16 @@ export function AgentMarketingHelpTab({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => setSubTab(item.id)}
+              onKeyDown={(e) =>
+                handleRovingTabKeyDown(
+                  e,
+                  tabs.map((t) => t.id),
+                  idx,
+                  setSubTab
+                )
+              }
               className="px-3.5 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer inline-flex items-center gap-1.5"
               style={{
                 backgroundColor: active ? 'var(--accent)' : 'transparent',

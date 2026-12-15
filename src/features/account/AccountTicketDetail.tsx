@@ -3,9 +3,14 @@
  */
 
 import { Loader2, Send } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
-import { TicketOrderCard, WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
+
+const LazyTicketOrderCard = lazy(() =>
+  import('../../components/TicketOrderCard').then((m) => ({ default: m.TicketOrderCard }))
+);
+
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import { toast } from '../../lib/toast';
 import { useCloseTicketMutation, useReplyTicketMutation } from '../../queries/account.queries';
@@ -112,7 +117,13 @@ export function AccountTicketDetail({
       </div>
 
       {ticket.order_info && (
-        <TicketOrderCard order={ticket.order_info} showDeliveredPayload title={acc.tkDetailOrderCardTitle} />
+        <Suspense fallback={null}>
+          <LazyTicketOrderCard
+            order={ticket.order_info}
+            showDeliveredPayload
+            title={acc.tkDetailOrderCardTitle}
+          />
+        </Suspense>
       )}
 
       <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
@@ -164,6 +175,7 @@ export function AccountTicketDetail({
         >
           <input
             type="text"
+            aria-label={acc.tkDetailReplyPlaceholder}
             value={replyText}
             onChange={(e) => setReplyText(e.target.value)}
             placeholder={acc.tkDetailReplyPlaceholder}

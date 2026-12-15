@@ -13,6 +13,10 @@
         if (meta) {
           meta.setAttribute('content', saved === 'light' || saved === 'dark' ? saved : 'light dark');
         }
+        const savedLang = localStorage.getItem('accthub_lang');
+        if (savedLang && ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'].includes(savedLang)) {
+          document.documentElement.lang = savedLang;
+        }
       } catch (err) {
         console.warn('Theme preload skipped:', err);
       }

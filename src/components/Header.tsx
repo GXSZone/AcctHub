@@ -1,8 +1,5 @@
-import {
-  DISPLAY_CURRENCIES,
-  type DisplayCurrency,
-  type FxDisplayRatesDto,
-} from '@shared/contracts/extensions.contract';
+import { DISPLAY_CURRENCIES, type DisplayCurrency } from '@shared/constants/enums';
+import type { FxDisplayRatesDto } from '@shared/contracts/extensions.contract';
 import { parseHeaderNavEntries } from '@shared/domain/header-links';
 import {
   Bell,
@@ -19,20 +16,24 @@ import {
   Sun,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { fmt, LOCALE_OPTIONS, type SupportedLocale, useI18n } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { CURRENCY_META, syncFxDisplayRates, useDisplayCurrency } from '../lib/currency';
+import { prefetchAuthModalChunk, prefetchRouteByPath, prefetchSmartSearchChunk } from '../lib/routePrefetch';
 import { toggleColorScheme } from '../lib/theme';
 import { toast } from '../lib/toast';
 import { isSafeNavigateUrl } from '../lib/uiHelpers';
 import { useIssueSsoMutation } from '../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../types';
 import { BrandMark } from './BrandIcon';
-import { HeaderAccountMenu } from './HeaderAccountMenu';
 import { HeaderExternalLinks } from './HeaderExternalLinks';
+
+const HeaderAccountMenu = lazy(() =>
+  import('./HeaderAccountMenu').then((m) => ({ default: m.HeaderAccountMenu }))
+);
 
 interface HeaderProps {
   bootstrap: BootstrapPayload | null;
@@ -178,6 +179,9 @@ export function Header({
               <Link
                 key={item.to}
                 to={item.to}
+                onPointerEnter={() => prefetchRouteByPath(item.to)}
+                onFocus={() => prefetchRouteByPath(item.to)}
+                aria-current={active ? 'page' : undefined}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors no-underline"
                 style={{
                   backgroundColor: active ? 'var(--bg-subtle)' : 'transparent',
@@ -246,6 +250,8 @@ export function Header({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onPointerEnter={prefetchSmartSearchChunk}
+            onFocus={prefetchSmartSearchChunk}
             onClick={onOpenSearch}
             className="h-9 px-3 rounded-full border inline-flex items-center gap-1.5 text-xs cursor-pointer transition-colors whitespace-nowrap shrink-0"
             style={utilBtnStyle}
@@ -324,16 +330,28 @@ export function Header({
           </button>
 
           {user ? (
-            <HeaderAccountMenu
-              user={user}
-              isAdmin={isAdmin}
-              showBackendEntry={showBackendEntry}
-              onOpenBackend={() => void openBackendEntry()}
-              onLogout={onLogout}
-            />
+            <Suspense
+              fallback={
+                <div
+                  className="h-9 w-20 rounded-full border animate-pulse"
+                  style={utilBtnStyle}
+                  aria-hidden="true"
+                />
+              }
+            >
+              <HeaderAccountMenu
+                user={user}
+                isAdmin={isAdmin}
+                showBackendEntry={showBackendEntry}
+                onOpenBackend={() => void openBackendEntry()}
+                onLogout={onLogout}
+              />
+            </Suspense>
           ) : (
             <button
               type="button"
+              onPointerEnter={prefetchAuthModalChunk}
+              onFocus={prefetchAuthModalChunk}
               onClick={onOpenAuth}
               className="h-9 px-4 rounded-full text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
               style={{
@@ -348,7 +366,8 @@ export function Header({
       </div>
 
       {/* Mobile / Tablet compact horizontal nav bar */}
-      <div
+      <nav
+        aria-label={m.hdrPrimaryNavAria}
         className="flex lg:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-t text-xs"
         style={{ borderColor: 'var(--border-color)' }}
       >
@@ -356,6 +375,7 @@ export function Header({
           <Link
             key={item.to}
             to={item.to}
+            aria-current={item.match(location.pathname) ? 'page' : undefined}
             className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium no-underline"
             style={{
               backgroundColor: item.match(location.pathname) ? 'var(--bg-subtle)' : 'transparent',
@@ -426,7 +446,7 @@ export function Header({
                 </a>
               ))
         )}
-      </div>
+      </nav>
     </header>
   );
 }

@@ -130,6 +130,8 @@ export function TotpGeneratorCard({
           </button>
           <button
             type="button"
+            aria-expanded={showParams}
+            aria-controls="totp-params-panel"
             onClick={() => setShowParams((v) => !v)}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors"
             style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
@@ -142,6 +144,7 @@ export function TotpGeneratorCard({
 
       {showParams && (
         <div
+          id="totp-params-panel"
           className="p-3 rounded-xl border grid grid-cols-2 gap-3 text-xs"
           style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
         >
@@ -204,6 +207,8 @@ export function TotpGeneratorCard({
               }
             }}
             placeholder={sf.totpSecretPlaceholder}
+            aria-label={sf.totpSecretPlaceholder}
+            aria-invalid={Boolean(error)}
             className="acct-input h-12 rounded-xl text-sm font-mono-num tracking-wide pr-16"
             style={{ borderColor: hasValidCode ? 'var(--border-strong)' : undefined }}
           />
@@ -216,6 +221,7 @@ export function TotpGeneratorCard({
                   className="p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-black/5"
                   style={{ color: 'var(--ink-muted)' }}
                   title={tp.clearTooltip}
+                  aria-label={tp.clearTooltip}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -246,6 +252,7 @@ export function TotpGeneratorCard({
                 className="p-1.5 rounded-lg cursor-pointer transition-colors hover:bg-black/5"
                 style={{ color: 'var(--ink-secondary)' }}
                 title={tp.pasteClipboardTooltip}
+                aria-label={tp.pasteClipboardTooltip}
               >
                 <ClipboardPaste className="w-4 h-4" />
               </button>

@@ -22,14 +22,26 @@ import { toast } from '../../lib/toast';
 import { isSafeNavigateUrl } from '../../lib/uiHelpers';
 import { useIssueSsoMutation } from '../../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../../types';
-import { AccountAffiliateTab } from './AccountAffiliateTab';
-import { AccountBillingTab } from './AccountBillingTab';
 import { AccountHomeTab } from './AccountHomeTab';
-import { AccountOrdersTab } from './AccountOrdersTab';
-import { AccountRechargeTab } from './AccountRechargeTab';
-import { AccountSecurityTab } from './AccountSecurityTab';
-import { AccountTicketsTab } from './AccountTicketsTab';
 
+const AccountAffiliateTab = lazy(() =>
+  import('./AccountAffiliateTab').then((m) => ({ default: m.AccountAffiliateTab }))
+);
+const AccountBillingTab = lazy(() =>
+  import('./AccountBillingTab').then((m) => ({ default: m.AccountBillingTab }))
+);
+const AccountOrdersTab = lazy(() =>
+  import('./AccountOrdersTab').then((m) => ({ default: m.AccountOrdersTab }))
+);
+const AccountRechargeTab = lazy(() =>
+  import('./AccountRechargeTab').then((m) => ({ default: m.AccountRechargeTab }))
+);
+const AccountSecurityTab = lazy(() =>
+  import('./AccountSecurityTab').then((m) => ({ default: m.AccountSecurityTab }))
+);
+const AccountTicketsTab = lazy(() =>
+  import('./AccountTicketsTab').then((m) => ({ default: m.AccountTicketsTab }))
+);
 const LazyAgentPortalPage = lazy(() =>
   import('../agent/AgentPortalPage').then((m) => ({ default: m.AgentPortalPage }))
 );
@@ -287,31 +299,7 @@ export function AccountCenterPage({
               onStartOrderTicket={startOrderTicket}
             />
           )}
-          {activeSection === 'orders' && (
-            <AccountOrdersTab user={user} onStartOrderTicket={startOrderTicket} />
-          )}
-          {activeSection === 'recharge' && (
-            <AccountRechargeTab
-              user={user}
-              bootstrap={bootstrap}
-              onRefreshUser={onRefreshUser}
-              onToast={showToast}
-              onError={showError}
-            />
-          )}
-          {activeSection === 'billing' && <AccountBillingTab />}
-          {activeSection === 'tickets' && (
-            <AccountTicketsTab
-              presetTicket={presetTicket}
-              onClearPreset={() => setPresetTicket(null)}
-              onToast={showToast}
-              onError={showError}
-            />
-          )}
-          {activeSection === 'affiliate' && !isSuperAdmin && (
-            <AccountAffiliateTab user={user} bootstrap={bootstrap} onToast={showToast} />
-          )}
-          {activeSection === 'store' && !isSuperAdmin && (
+          {activeSection !== 'home' && (
             <Suspense
               fallback={
                 <div className="py-16 flex justify-center">
@@ -319,23 +307,49 @@ export function AccountCenterPage({
                 </div>
               }
             >
-              <LazyAgentPortalPage
-                embedded
-                user={user}
-                bootstrap={bootstrap}
-                onOpenAuth={onOpenAuth}
-                onRefreshUser={onRefreshUser}
-                onStorefrontUpdated={onStorefrontUpdated}
-              />
+              {activeSection === 'orders' && (
+                <AccountOrdersTab user={user} onStartOrderTicket={startOrderTicket} />
+              )}
+              {activeSection === 'recharge' && (
+                <AccountRechargeTab
+                  user={user}
+                  bootstrap={bootstrap}
+                  onRefreshUser={onRefreshUser}
+                  onToast={showToast}
+                  onError={showError}
+                />
+              )}
+              {activeSection === 'billing' && <AccountBillingTab />}
+              {activeSection === 'tickets' && (
+                <AccountTicketsTab
+                  presetTicket={presetTicket}
+                  onClearPreset={() => setPresetTicket(null)}
+                  onToast={showToast}
+                  onError={showError}
+                />
+              )}
+              {activeSection === 'affiliate' && !isSuperAdmin && (
+                <AccountAffiliateTab user={user} bootstrap={bootstrap} onToast={showToast} />
+              )}
+              {activeSection === 'store' && !isSuperAdmin && (
+                <LazyAgentPortalPage
+                  embedded
+                  user={user}
+                  bootstrap={bootstrap}
+                  onOpenAuth={onOpenAuth}
+                  onRefreshUser={onRefreshUser}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                />
+              )}
+              {activeSection === 'security' && (
+                <AccountSecurityTab
+                  user={user}
+                  onRefreshUser={onRefreshUser}
+                  onToast={showToast}
+                  onError={showError}
+                />
+              )}
             </Suspense>
-          )}
-          {activeSection === 'security' && (
-            <AccountSecurityTab
-              user={user}
-              onRefreshUser={onRefreshUser}
-              onToast={showToast}
-              onError={showError}
-            />
           )}
         </main>
       </div>

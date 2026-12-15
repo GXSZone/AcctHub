@@ -37,4 +37,9 @@ export const en: I18nMessages = {
   totpTitle: 'Offline 2FA Authenticator',
   totpSubtitle: 'RFC 6238 TOTP computed locally via browser Web Crypto—secrets never leave your device.',
   languageLabel: 'Language',
+  skipToMain: 'Skip to main content',
+  footerTerms: 'Terms of Service',
+  footerPrivacy: 'Privacy Policy',
+  footerRefund: 'Refund Policy',
+  loadMoreProducts: 'Load more products ({remaining} remaining)',
 };

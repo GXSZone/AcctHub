@@ -113,8 +113,6 @@ export function ToastHost() {
     }
   }, [items]);
 
-  if (items.length === 0) return null;
-
   return (
     <div
       ref={hostRef}
@@ -128,6 +126,7 @@ export function ToastHost() {
         overflow: 'visible',
       }}
       aria-live="polite"
+      aria-atomic="false"
     >
       {items.map((item) => {
         const { bg, border, fg, Icon } = toneStyle(item.tone);
@@ -143,7 +142,7 @@ export function ToastHost() {
               boxShadow: '0 10px 30px -10px rgba(18, 17, 16, 0.22)',
             }}
           >
-            <Icon className="w-4 h-4 shrink-0 mt-0.5" style={{ color: fg }} />
+            <Icon className="w-4 h-4 shrink-0 mt-0.5" style={{ color: fg }} aria-hidden="true" />
             <div className="flex-1 min-w-0 font-medium break-words">
               <div>{item.message}</div>
               {item.action && (
@@ -157,7 +156,7 @@ export function ToastHost() {
               style={{ color: 'var(--ink-muted)' }}
               aria-label={m.toastCloseAria}
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         );

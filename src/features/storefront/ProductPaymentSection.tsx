@@ -2,20 +2,13 @@
  * 商品结账台下半区：支付通道选择、优惠券核销、透明费用明细与缺货登记/提交按钮
  */
 
-import {
-  BellRing,
-  Check,
-  Coins,
-  CreditCard,
-  Loader2,
-  LogIn,
-  QrCode,
-  Sparkles,
-  Tag,
-  Wallet,
-  Zap,
-} from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Check, Coins, CreditCard, Loader2, LogIn, QrCode, Sparkles, Tag, Wallet, Zap } from 'lucide-react';
+import { lazy, memo, Suspense } from 'react';
+
+const LazyProductRestockBox = lazy(() =>
+  import('./ProductRestockBox').then((m) => ({ default: m.ProductRestockBox }))
+);
+
 import { fmt } from '../../i18n';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
@@ -56,13 +49,14 @@ interface ProductPaymentSectionProps {
   onRestockSubscribe: () => void;
 }
 
-export function ProductPaymentSection({
+export const ProductPaymentSection = memo(function ProductPaymentSection({
   availablePayments,
   paymentMethod,
   user,
   agentTier,
   couponInput,
   appliedCoupon,
+  couponError,
   validatingCoupon,
   retailUnitPrice,
   quantity,
@@ -91,15 +85,13 @@ export function ProductPaymentSection({
   const sf = useStorefrontI18n();
   const rf = useRiskControlI18n();
   const { formatMoneyFixed } = useDisplayCurrency();
-  const restockInputRef = useRef<HTMLInputElement>(null);
-  const [restockEmailErr, setRestockEmailErr] = useState('');
   const finalPayAmount = payableWithFee ?? totalAmount;
   return (
     <>
-      <div>
+      <fieldset className="border-0 p-0 m-0 min-w-0" aria-label={sf.paymentMethodTitle}>
         <div className="text-xs font-semibold mb-2.5">{sf.paymentMethodTitle}</div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {availablePayments.map((pm) => {
+          {availablePayments.map((pm, idx) => {
             const isBalance = pm.id === 'balance';
             const active = paymentMethod === pm.id;
             const channelName = pm.name.replace(/（.*?）/g, '').trim();
@@ -110,6 +102,24 @@ export function ProductPaymentSection({
                 onClick={() => {
                   if (isBalance && !user) onOpenAuth();
                   else onSelectPayment(pm.id);
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    !['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(e.key) ||
+                    availablePayments.length <= 1
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  const delta = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+                  const nextIdx = (idx + delta + availablePayments.length) % availablePayments.length;
+                  const nextPm = availablePayments[nextIdx];
+                  if (nextPm.id !== 'balance' || user) {
+                    onSelectPayment(nextPm.id);
+                  }
+                  const buttons =
+                    e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button');
+                  buttons?.[nextIdx]?.focus();
                 }}
                 aria-pressed={active}
                 className="group px-3.5 py-3 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-2.5"
@@ -165,7 +175,7 @@ export function ProductPaymentSection({
             );
           })}
         </div>
-      </div>
+      </fieldset>
 
       <div>
         <label htmlFor="order-coupon" className="block text-xs font-semibold mb-1">
@@ -176,7 +186,17 @@ export function ProductPaymentSection({
             id="order-coupon"
             type="text"
             value={couponInput}
+            aria-invalid={couponError ? 'true' : undefined}
+            aria-describedby={couponError ? 'order-coupon-err' : undefined}
             onChange={(e) => onCouponInputChange(e.target.value.toUpperCase())}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (couponInput.trim() && !validatingCoupon) {
+                  onApplyCoupon();
+                }
+              }
+            }}
             placeholder={sf.couponPlaceholder}
             className="acct-input font-mono-num text-xs flex-1"
           />
@@ -191,12 +211,22 @@ export function ProductPaymentSection({
               color: 'var(--accent)',
             }}
           >
-            <Tag className="w-3.5 h-3.5" />
+            <Tag className="w-3.5 h-3.5" aria-hidden="true" />
             {sf.couponApplyBtn}
           </button>
         </div>
+        {couponError && (
+          <div
+            id="order-coupon-err"
+            role="alert"
+            className="text-[11px] mt-1 font-medium"
+            style={{ color: 'var(--danger)' }}
+          >
+            {couponError}
+          </div>
+        )}
         {appliedCoupon && (
-          <div className="text-[11px] mt-1 font-medium" style={{ color: 'var(--success)' }}>
+          <div role="status" className="text-[11px] mt-1 font-medium" style={{ color: 'var(--success)' }}>
             「{appliedCoupon.name}」 -{formatMoneyFixed(appliedCoupon.discount_amount)}
           </div>
         )}
@@ -266,58 +296,15 @@ export function ProductPaymentSection({
       )}
 
       {activeSpecStock <= 0 ? (
-        <div
-          className="p-4 rounded-xl border space-y-2.5 text-xs"
-          style={{ borderColor: 'var(--warning)', backgroundColor: 'var(--warning-soft)' }}
-        >
-          <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--warning)' }}>
-            <BellRing className="w-4 h-4 shrink-0" />
-            {sf.restockTitle}
-          </div>
-          {restockDoneMsg ? (
-            <div style={{ color: 'var(--success)' }}>{restockDoneMsg}</div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="flex gap-2">
-                <input
-                  ref={restockInputRef}
-                  type="email"
-                  value={restockEmail}
-                  onChange={(e) => {
-                    onRestockEmailChange(e.target.value);
-                    if (restockEmailErr) setRestockEmailErr('');
-                  }}
-                  placeholder={sf.restockPlaceholder}
-                  aria-label={sf.restockTitle}
-                  className="acct-input h-9 text-xs flex-1"
-                />
-                <button
-                  type="button"
-                  disabled={restockLoading || !restockEmail.trim()}
-                  onClick={() => {
-                    const trimmed = restockEmail.trim();
-                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-                      setRestockEmailErr(sf.restockEmailInvalid);
-                      restockInputRef.current?.focus();
-                      return;
-                    }
-                    setRestockEmailErr('');
-                    onRestockSubscribe();
-                  }}
-                  className="h-9 px-3.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-                >
-                  {restockLoading ? sf.restockLoading : sf.restockBtn}
-                </button>
-              </div>
-              {restockEmailErr && (
-                <div role="alert" className="text-[11px] font-medium" style={{ color: 'var(--danger)' }}>
-                  {restockEmailErr}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        <Suspense fallback={<div className="h-24 rounded-xl animate-pulse bg-[var(--bg-subtle)]" />}>
+          <LazyProductRestockBox
+            restockEmail={restockEmail}
+            restockDoneMsg={restockDoneMsg}
+            restockLoading={restockLoading}
+            onRestockEmailChange={onRestockEmailChange}
+            onRestockSubscribe={onRestockSubscribe}
+          />
+        </Suspense>
       ) : guestRequiresLogin ? (
         <div className="space-y-2.5">
           <div
@@ -359,7 +346,7 @@ export function ProductPaymentSection({
       )}
     </>
   );
-}
+});
 
 function PaymentMethodIcon({ id }: { id: string }) {
   if (id === 'balance') return <Wallet className="w-3.5 h-3.5" />;

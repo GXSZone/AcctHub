@@ -2,22 +2,39 @@
  * 总控后台订单流水、补发邮件和退款处理。
  */
 
-import { Eye, Search } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { fmt } from '../../i18n';
+import { Loader2, Search } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PaginationBar } from '../../components/ui/PaginationBar';
+import { fmt, useI18n } from '../../i18n';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useCommerceI18n } from '../../i18n/namespaces/commerce';
 import { orderMailStatusText, useMailI18n } from '../../i18n/namespaces/mail';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useSaasI18n } from '../../i18n/namespaces/saas';
 import {
   useAdminOrderRefundQuery,
   useAdminOrdersQuery,
   useManualFulfillOrderMutation,
   useResendAdminOrderEmailMutation,
 } from '../../queries/admin-ops.queries';
-import { AdminCashflowTables } from './AdminCashflowTables';
-import { AdminOrderDetailDrawer } from './AdminOrderDetailDrawer';
-import { AdminRefundPanel, AdminRefundPolicyButton } from './AdminRefundPanel';
+import { AdminOrdersTable } from './AdminOrdersTable';
 import type { AdminOrderRow } from './admin.types';
+import { resolveClampedServerPage, shouldClearCompletedManualTarget } from './admin-order-status';
+
+const LazyAdminCashflowTables = lazy(() =>
+  import('./AdminCashflowTables').then((m) => ({ default: m.AdminCashflowTables }))
+);
+const LazyAdminOrderDetailDrawer = lazy(() =>
+  import('./AdminOrderDetailDrawer').then((m) => ({ default: m.AdminOrderDetailDrawer }))
+);
+const LazyAdminRefundPolicyButton = lazy(() =>
+  import('./AdminRefundPanel').then((m) => ({ default: m.AdminRefundPolicyButton }))
+);
+const LazyAdminRefundPanel = lazy(() =>
+  import('./AdminRefundPanel').then((m) => ({ default: m.AdminRefundPanel }))
+);
+
+const ADMIN_ORDERS_WINDOW_STEP = 50;
 
 interface AdminOrdersTabProps {
   initialStatusFilter?: string;
@@ -40,9 +57,14 @@ export function AdminOrdersTab({
   onStorefrontUpdated,
   showToast,
 }: AdminOrdersTabProps) {
+  const { messages: t } = useI18n();
   const ac = useAdminCoreI18n();
+  const cm = useCommerceI18n();
   const mt = useMailI18n();
   const rf = useRiskControlI18n();
+  const ss = useSaasI18n();
+  const [visibleLimit, setVisibleLimit] = useState(ADMIN_ORDERS_WINDOW_STEP);
+  const [searchPage, setSearchPage] = useState(1);
   const [subTab, setSubTab] = useState<'products' | 'upgrades' | 'recharges'>('products');
   const [searchInput, setSearchInput] = useState('');
   const [appliedQ, setAppliedQ] = useState('');
@@ -50,9 +72,13 @@ export function AdminOrdersTab({
   const [payFilter, setPayFilter] = useState('all');
   const [detailOrderNo, setDetailOrderNo] = useState<string | null>(null);
   const [manualOrderNo, setManualOrderNo] = useState<string | null>(null);
+  const manualOrderNoRef = useRef<string | null>(manualOrderNo);
+  manualOrderNoRef.current = manualOrderNo;
   const [manualCards, setManualCards] = useState('');
   const [refundOrderNo, setRefundOrderNo] = useState<string | null>(null);
   const [resendingOrderNo, setResendingOrderNo] = useState<string | null>(null);
+  const resendingBusyRef = useRef(false);
+  const manualFulfillBusyRef = useRef(false);
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
 
@@ -61,9 +87,19 @@ export function AdminOrdersTab({
   const resendEmailMutation = useResendAdminOrderEmailMutation();
   const submittingDelivery = manualFulfillMutation.isPending;
 
+  const resetTransientOrderPanels = useCallback(() => {
+    setRefundOrderNo(null);
+    if (!manualFulfillBusyRef.current) {
+      setManualOrderNo(null);
+      setManualCards('');
+    }
+  }, []);
+
   useEffect(() => {
     setStatusFilter(initialStatusFilter || 'all');
-  }, [initialStatusFilter]);
+    setSearchPage(1);
+    resetTransientOrderPanels();
+  }, [initialStatusFilter, resetTransientOrderPanels]);
 
   useEffect(() => {
     if (!refundQuery.error) return;
@@ -77,16 +113,48 @@ export function AdminOrdersTab({
       q: appliedQ || undefined,
       status: statusFilter,
       payment_method: payFilter,
-      page: 1,
-      page_size: 50,
+      page: searchPage,
+      page_size: ADMIN_ORDERS_WINDOW_STEP,
     },
     subTab === 'products' && isFiltering
   );
 
   const displayedOrders: AdminOrderRow[] = isFiltering ? (searchQuery.data?.items ?? []) : orders;
+  const searchTotal = searchQuery.data?.total ?? 0;
+  const searchTotalPages = Math.max(1, Math.ceil(searchTotal / ADMIN_ORDERS_WINDOW_STEP));
+  useEffect(() => {
+    if (!isFiltering || subTab !== 'products') return;
+    const clamped = resolveClampedServerPage({
+      page: searchPage,
+      totalPages: searchTotalPages,
+      hasResolvedData: searchQuery.data !== undefined,
+      isLoading: searchQuery.isLoading,
+    });
+    if (clamped !== searchPage) setSearchPage(clamped);
+  }, [isFiltering, searchPage, searchQuery.data, searchQuery.isLoading, searchTotalPages, subTab]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset progressive window on filter switches
+  useEffect(() => {
+    setVisibleLimit(ADMIN_ORDERS_WINDOW_STEP);
+  }, [appliedQ, statusFilter, payFilter, subTab]);
+  const hasMoreOrders = !isFiltering && displayedOrders.length > visibleLimit;
+  const windowedOrders = useMemo(
+    () => (hasMoreOrders ? displayedOrders.slice(0, visibleLimit) : displayedOrders),
+    [displayedOrders, hasMoreOrders, visibleLimit]
+  );
   return (
     <div className="paper-card rounded-2xl p-6 overflow-x-auto space-y-4">
-      <AdminRefundPolicyButton title={ac.ordTitle} subtitle={ac.ordSubtitle} />
+      <Suspense
+        fallback={
+          <div className="pb-3.5 border-b" style={{ borderColor: 'var(--border-color)' }}>
+            <h2 className="font-serif-editorial text-lg font-semibold">{ac.ordTitle}</h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--ink-secondary)' }}>
+              {ac.ordSubtitle}
+            </p>
+          </div>
+        }
+      >
+        <LazyAdminRefundPolicyButton title={ac.ordTitle} subtitle={ac.ordSubtitle} />
+      </Suspense>
       <div className="flex items-center gap-1.5 flex-wrap">
         {(
           [
@@ -98,7 +166,12 @@ export function AdminOrdersTab({
           <button
             key={k}
             type="button"
-            onClick={() => setSubTab(k)}
+            onClick={() => {
+              setSubTab(k);
+              if (k !== 'products') {
+                resetTransientOrderPanels();
+              }
+            }}
             className="px-3.5 py-1.5 rounded-full text-xs font-medium border cursor-pointer"
             style={{
               backgroundColor: subTab === k ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -111,39 +184,63 @@ export function AdminOrdersTab({
         ))}
       </div>
       {subTab !== 'products' ? (
-        <AdminCashflowTables mode={subTab} />
+        <Suspense
+          fallback={
+            <div className="py-10 flex justify-center">
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          }
+        >
+          <LazyAdminCashflowTables mode={subTab} />
+        </Suspense>
       ) : (
         <>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               setAppliedQ(searchInput.trim());
+              setSearchPage(1);
+              resetTransientOrderPanels();
             }}
             className="flex flex-wrap items-center gap-2 text-xs"
           >
             <input
               type="text"
+              aria-label={rf.ordSearchPlaceholder}
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={rf.ordSearchPlaceholder}
               className="acct-input h-9 flex-1 min-w-[200px] text-xs"
             />
             <select
+              aria-label={rf.ordFilterAllStatus}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setSearchPage(1);
+                resetTransientOrderPanels();
+              }}
               className="acct-input h-9 w-auto text-xs"
             >
               <option value="all">{rf.ordFilterAllStatus}</option>
-              <option value="risk_review">{rf.ordFilterRiskReview}</option>
+              <option value="risk_review">{rf.ordStatusRiskReview}</option>
               <option value="delivered">{rf.ordFilterDelivered}</option>
               <option value="pending_payment">{rf.ordFilterPendingPay}</option>
               <option value="paid">{rf.ordFilterPaid}</option>
+              <option value="upstream_pending">{ac.ordStatusDispatching}</option>
+              <option value="awaiting_agent_funding">{ss.payAwaitingFundingBadge}</option>
+              <option value="grouping">{cm.statusGrouping}</option>
               <option value="fulfillment_failed">{rf.ordFilterFailed}</option>
               <option value="refunded">{rf.ordFilterRefunded}</option>
             </select>
             <select
+              aria-label={rf.ordFilterAllPay}
               value={payFilter}
-              onChange={(e) => setPayFilter(e.target.value)}
+              onChange={(e) => {
+                setPayFilter(e.target.value);
+                setSearchPage(1);
+                resetTransientOrderPanels();
+              }}
               className="acct-input h-9 w-auto text-xs"
             >
               <option value="all">{rf.ordFilterAllPay}</option>
@@ -152,6 +249,8 @@ export function AdminOrdersTab({
               <option value="alipay_f2f">alipay_f2f</option>
               <option value="stripe">stripe</option>
               <option value="usdt_trc20">usdt_trc20</option>
+              <option value="usdt_erc20">usdt_erc20</option>
+              <option value="usdt_bep20">usdt_bep20</option>
             </select>
             <button
               type="submit"
@@ -169,6 +268,8 @@ export function AdminOrdersTab({
                   setAppliedQ('');
                   setStatusFilter('all');
                   setPayFilter('all');
+                  setSearchPage(1);
+                  resetTransientOrderPanels();
                 }}
                 className="h-9 px-3 rounded-xl border cursor-pointer"
                 style={{ borderColor: 'var(--border-color)' }}
@@ -182,17 +283,26 @@ export function AdminOrdersTab({
               className="my-4 grid gap-2"
               onSubmit={async (event) => {
                 event.preventDefault();
-                if (submittingDelivery) return;
+                if (submittingDelivery || manualFulfillBusyRef.current) return;
+                const targetOrderNo = manualOrderNo;
+                manualFulfillBusyRef.current = true;
                 try {
                   const result = await manualFulfillMutation.mutateAsync({
-                    orderNo: manualOrderNo,
+                    orderNo: targetOrderNo,
                     payload: { cards_text: manualCards },
                   });
-                  setManualOrderNo(null);
-                  setManualCards('');
+                  if (shouldClearCompletedManualTarget(manualOrderNoRef.current, targetOrderNo)) {
+                    manualOrderNoRef.current = null;
+                    setManualOrderNo(null);
+                    setManualCards('');
+                  }
+                  onStorefrontUpdated?.();
+                  await onReload?.();
                   showToast(`${mt.manualDeliveryCompleted} · ${orderMailStatusText(mt, result.mail_status)}`);
                 } catch (error) {
                   showToast(error instanceof Error ? error.message : ac.ordStatusException);
+                } finally {
+                  manualFulfillBusyRef.current = false;
                 }
               }}
             >
@@ -218,7 +328,9 @@ export function AdminOrdersTab({
                 <button
                   type="button"
                   className="acct-btn"
+                  disabled={submittingDelivery}
                   onClick={() => {
+                    if (manualFulfillBusyRef.current) return;
                     setManualOrderNo(null);
                     setManualCards('');
                   }}
@@ -229,248 +341,104 @@ export function AdminOrdersTab({
             </form>
           )}
           {refundOrderNo && refundQuery.data && (
-            <AdminRefundPanel
-              key={refundOrderNo}
-              orderNo={refundOrderNo}
-              view={refundQuery.data}
-              onClose={() => setRefundOrderNo(null)}
-              onComplete={async () => {
-                onStorefrontUpdated?.();
-              }}
-            />
+            <Suspense fallback={null}>
+              <LazyAdminRefundPanel
+                key={refundOrderNo}
+                orderNo={refundOrderNo}
+                view={refundQuery.data}
+                onClose={() => setRefundOrderNo(null)}
+                onComplete={async () => {
+                  setRefundOrderNo(null);
+                  onStorefrontUpdated?.();
+                  await onReload?.();
+                }}
+              />
+            </Suspense>
           )}
-          {displayedOrders.length === 0 ? (
+          {isFiltering && searchQuery.isLoading ? (
+            <div className="py-10 flex justify-center">
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
+            </div>
+          ) : displayedOrders.length === 0 ? (
             <p className="text-xs py-8 text-center" style={{ color: 'var(--ink-muted)' }}>
               {ac.ordEmpty}
             </p>
           ) : (
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr
-                  className="border-b"
-                  style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}
-                >
-                  <th className="py-2 pr-4">{ac.ordColNo}</th>
-                  <th className="py-2 pr-4">{ac.ordColProd}</th>
-                  <th className="py-2 pr-4">{ac.ordColEmail}</th>
-                  <th className="py-2 pr-4">{ac.ordColSourceStatus}</th>
-                  <th className="py-2 pr-4">{ac.ordColPaidProfit}</th>
-                  <th className="py-2 text-right">{ac.ordColActions}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedOrders.map((o) => {
-                  const netProfit =
-                    Number(o.total_amount) -
-                    Number(o.commission_amount || 0) -
-                    Number(o.upstream_cost_total || 0);
-                  return (
-                    <tr
-                      key={o.order_no}
-                      className="border-b last:border-b-0"
-                      style={{ borderColor: 'var(--border-color)' }}
-                    >
-                      <td className="py-2.5 pr-4 font-mono-num">{o.public_order_no || o.order_no}</td>
-                      <td className="py-2.5 pr-4">
-                        {(() => {
-                          const pid = o.product_id;
-                          return pid && onEditProductById ? (
-                            <button
-                              type="button"
-                              onClick={() => onEditProductById(pid)}
-                              className="font-medium text-left hover:underline cursor-pointer"
-                              style={{ color: 'var(--accent)' }}
-                            >
-                              {o.product_title}
-                            </button>
-                          ) : (
-                            <div className="font-medium">{o.product_title}</div>
-                          );
-                        })()}
-                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          {o.spec_name} × {o.quantity}
-                        </div>
-                      </td>
-                      <td className="py-2.5 pr-4">{o.contact_email}</td>
-                      <td className="py-2.5 pr-4">
-                        <div className="font-mono-num text-[11px]">
-                          {o.tenant_slug ? `@${o.tenant_slug} (${o.channel})` : ac.ordDirectCustomer}
-                        </div>
-                        <div className="flex items-center gap-1 flex-wrap mt-0.5">
-                          <span
-                            className="inline-block text-[10px] px-2 py-0.5 rounded-full font-medium"
-                            style={{
-                              backgroundColor:
-                                o.status === 'refunded' ||
-                                o.status === 'fulfillment_failed' ||
-                                o.status === 'risk_review'
-                                  ? 'var(--danger-soft)'
-                                  : o.status === 'upstream_pending'
-                                    ? 'var(--warning-soft)'
-                                    : 'var(--success-soft)',
-                              color:
-                                o.status === 'refunded' ||
-                                o.status === 'fulfillment_failed' ||
-                                o.status === 'risk_review'
-                                  ? 'var(--danger)'
-                                  : o.status === 'upstream_pending'
-                                    ? 'var(--warning)'
-                                    : 'var(--success)',
-                            }}
-                          >
-                            {o.status === 'risk_review'
-                              ? rf.ordStatusRiskReview
-                              : o.status === 'refunded'
-                                ? ac.ovStatusRefunded
-                                : o.status === 'delivered'
-                                  ? ac.ordStatusDelivered
-                                  : o.status === 'upstream_pending'
-                                    ? ac.ordStatusDispatching
-                                    : o.status === 'fulfillment_failed'
-                                      ? ac.ordStatusException
-                                      : ac.ordStatusProcessing}
-                          </span>
-                          {o.fulfillment_source === 'upstream' && (
-                            <span
-                              className="inline-block text-[10px] px-1.5 py-0.5 rounded font-mono-num"
-                              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                              title={
-                                o.upstream_order_no
-                                  ? fmt(ac.ordUpOrderTitle, { orderNo: o.upstream_order_no })
-                                  : ac.ordUpRealtimeTitle
-                              }
-                            >
-                              {fmt(ac.ordUpSourceBadge, {
-                                name: o.upstream_source_name || ac.ordUpDirectName,
-                              })}
-                            </span>
-                          )}
-                        </div>
-                        {o.upstream_order_no && (
-                          <div
-                            className="text-[10px] font-mono-num mt-0.5 truncate max-w-[170px]"
-                            style={{ color: 'var(--ink-muted)' }}
-                            title={o.upstream_order_no}
-                          >
-                            {fmt(ac.ordUpOrderNo, { orderNo: o.upstream_order_no })}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 pr-4 font-mono-num">
-                        <div className="font-semibold">¥{Number(o.total_amount).toFixed(2)}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          {fmt(ac.ordCommission, { amount: Number(o.commission_amount || 0).toFixed(2) })}
-                          {o.fulfillment_source === 'upstream' &&
-                            Number(o.upstream_cost_total || 0) > 0 &&
-                            fmt(ac.ordCost, { amount: Number(o.upstream_cost_total).toFixed(2) })}
-                        </div>
-                        {o.fulfillment_source === 'upstream' && (
-                          <div
-                            className="text-[10.5px] font-semibold"
-                            style={{ color: netProfit >= 0 ? 'var(--success)' : 'var(--danger)' }}
-                          >
-                            {fmt(ac.ordNetProfit, { amount: netProfit.toFixed(2) })}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setDetailOrderNo(o.order_no)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer"
-                          style={{
-                            borderColor: 'var(--accent)',
-                            color: 'var(--accent)',
-                            backgroundColor: 'var(--accent-soft)',
-                          }}
-                        >
-                          <Eye className="w-3 h-3" />
-                          {rf.ordDetailBtn}
-                        </button>
-                        {o.status === 'delivered' && o.public_order_no && (
-                          <span className="text-[11px]">
-                            {mt.orderMailLabel} · {orderMailStatusText(mt, o.mail_status)}
-                          </span>
-                        )}
-                        {o.status === 'paid' && isSuperAdmin && (
-                          <button
-                            type="button"
-                            className="acct-btn"
-                            onClick={() => {
-                              setManualCards('');
-                              setManualOrderNo(o.order_no);
-                            }}
-                          >
-                            {mt.manualDeliveryLabel}
-                          </button>
-                        )}
-                        {(o.status === 'upstream_pending' || o.status === 'fulfillment_failed') &&
-                          isSuperAdmin && (
-                            <button
-                              type="button"
-                              onClick={onJumpToUpstreams}
-                              className="px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
-                              style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-                            >
-                              {ac.ordHandleExcBtn}
-                            </button>
-                          )}
-                        {o.status !== 'refunded' ? (
-                          <>
-                            {o.status === 'delivered' && o.public_order_no && (
-                              <button
-                                type="button"
-                                disabled={resendingOrderNo === o.order_no}
-                                onClick={async () => {
-                                  if (resendingOrderNo !== null) return;
-                                  setResendingOrderNo(o.order_no);
-                                  try {
-                                    const res = await resendEmailMutation.mutateAsync(o.order_no);
-                                    showToast(orderMailStatusText(mt, res.mail_status));
-                                    await onReload?.();
-                                  } catch (err) {
-                                    showToast(err instanceof Error ? err.message : ac.ordResendFailErr);
-                                  } finally {
-                                    setResendingOrderNo(null);
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
-                                style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-                              >
-                                {ac.ordResendBtn}
-                              </button>
-                            )}
-                            {['paid', 'delivered', 'fulfillment_failed'].includes(o.status) && (
-                              <button
-                                type="button"
-                                disabled={refundQuery.isFetching && refundOrderNo === o.order_no}
-                                onClick={() => setRefundOrderNo(o.order_no)}
-                                className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
-                                style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                              >
-                                {ac.ordRefundBtn}
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                            {ac.ordSettledTag}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <AdminOrdersTable
+              orders={windowedOrders}
+              isSuperAdmin={isSuperAdmin}
+              submittingDelivery={submittingDelivery}
+              resendingOrderNo={resendingOrderNo}
+              refundLoadingOrderNo={refundQuery.isFetching ? refundOrderNo : null}
+              dicts={{ ac, cm, mt, rf, ss }}
+              onEditProductById={onEditProductById}
+              onOpenDetail={setDetailOrderNo}
+              onOpenManualDelivery={(orderNo) => {
+                if (manualFulfillBusyRef.current) return;
+                setManualCards('');
+                setManualOrderNo(orderNo);
+              }}
+              onJumpToUpstreams={onJumpToUpstreams}
+              onResendEmail={(orderNo) => {
+                void (async () => {
+                  if (resendingBusyRef.current) return;
+                  resendingBusyRef.current = true;
+                  setResendingOrderNo(orderNo);
+                  try {
+                    const res = await resendEmailMutation.mutateAsync(orderNo);
+                    showToast(orderMailStatusText(mt, res.mail_status));
+                    await onReload?.();
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : ac.ordResendFailErr);
+                  } finally {
+                    resendingBusyRef.current = false;
+                    setResendingOrderNo(null);
+                  }
+                })();
+              }}
+              onOpenRefund={setRefundOrderNo}
+            />
+          )}
+          {isFiltering && searchTotalPages > 1 && (
+            <PaginationBar
+              page={searchPage}
+              totalPages={searchTotalPages}
+              totalItems={searchTotal}
+              onPageChange={(nextPage) => {
+                setSearchPage(nextPage);
+                resetTransientOrderPanels();
+              }}
+            />
+          )}
+          {hasMoreOrders && (
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleLimit((prev) => Math.min(displayedOrders.length, prev + ADMIN_ORDERS_WINDOW_STEP))
+                }
+                className="px-4 py-1.5 rounded-full border text-xs font-medium cursor-pointer"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-secondary)' }}
+              >
+                {fmt(t.loadMoreProducts, { remaining: displayedOrders.length - visibleLimit })}
+              </button>
+            </div>
           )}
         </>
       )}
-      <AdminOrderDetailDrawer
-        orderNo={detailOrderNo}
-        onClose={() => setDetailOrderNo(null)}
-        showToast={showToast}
-      />
+      {detailOrderNo && (
+        <Suspense fallback={null}>
+          <LazyAdminOrderDetailDrawer
+            orderNo={detailOrderNo}
+            onClose={() => setDetailOrderNo(null)}
+            onChanged={async () => {
+              onStorefrontUpdated?.();
+              await onReload?.();
+            }}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

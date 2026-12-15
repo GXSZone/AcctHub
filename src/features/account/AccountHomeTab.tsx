@@ -4,7 +4,7 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { ArrowUpRight, Loader2, Store, Wallet } from 'lucide-react';
-import { WarrantyStatusBadge } from '../../components/TicketOrderCard';
+import { WarrantyStatusBadge } from '../../components/WarrantyStatusBadge';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
 import { useAccountSummaryQuery } from '../../queries/account.queries';

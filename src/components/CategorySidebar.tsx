@@ -1,6 +1,6 @@
 import { resolveLocalizedField } from '@shared/domain/i18n';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useI18n } from '../i18n';
 import { useStorefrontI18n } from '../i18n/namespaces/storefront';
 import type { CategoryGroup } from '../types';
@@ -13,7 +13,12 @@ interface CategorySidebarProps {
   onSelectCategory: (slug: string) => void;
 }
 
-export function CategorySidebar({ groups, counts, activeCategory, onSelectCategory }: CategorySidebarProps) {
+export const CategorySidebar = memo(function CategorySidebar({
+  groups,
+  counts,
+  activeCategory,
+  onSelectCategory,
+}: CategorySidebarProps) {
   const { locale, messages: t } = useI18n();
   const sf = useStorefrontI18n();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
@@ -187,4 +192,4 @@ export function CategorySidebar({ groups, counts, activeCategory, onSelectCatego
       </div>
     </aside>
   );
-}
+});

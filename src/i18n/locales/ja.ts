@@ -36,4 +36,9 @@ export const ja: I18nMessages = {
   totpTitle: 'オフライン 2FA ワンタイムコード生成',
   totpSubtitle: 'RFC 6238準拠のブラウザ内 Web Crypto 計算。シークレットキーは外部送信されません。',
   languageLabel: '言語切替',
+  skipToMain: 'メインコンテンツへスキップ',
+  footerTerms: '利用規約',
+  footerPrivacy: 'プライバシーポリシー',
+  footerRefund: '返金・保証ポリシー',
+  loadMoreProducts: 'さらに読み込む（残り {remaining} 件）',
 };

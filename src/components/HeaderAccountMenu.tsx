@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { prefetchAccountRoute } from '../lib/routePrefetch';
 import type { UserProfile } from '../types';
 
 interface HeaderAccountMenuProps {
@@ -32,16 +33,54 @@ export function HeaderAccountMenu({
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    if (!menuOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+      const items = Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
+      );
+      if (items.length === 0) return;
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'Home') {
+        items[0].focus();
+      } else if (e.key === 'End') {
+        items[items.length - 1].focus();
+      } else if (e.key === 'ArrowDown') {
+        items[(idx + 1) % items.length].focus();
+      } else {
+        items[(idx - 1 + items.length) % items.length].focus();
+      }
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      if (e.relatedTarget && !menuRef.current?.contains(e.relatedTarget as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const menuEl = menuRef.current;
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+    document.addEventListener('keydown', onKeyDown);
+    menuEl?.addEventListener('focusout', onFocusOut);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+      menuEl?.removeEventListener('focusout', onFocusOut);
+    };
+  }, [menuOpen]);
 
   const accountMenuItems: Array<{ label: string; to?: string; onClick?: () => void; icon: typeof Wallet }> = [
     { label: m.hdrEnterAccount, to: '/account/home', icon: Wallet },
@@ -60,8 +99,25 @@ export function HeaderAccountMenu({
   return (
     <div className="relative shrink-0" ref={menuRef}>
       <button
+        ref={triggerRef}
         type="button"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-controls="acct-header-account-menu"
+        onPointerEnter={prefetchAccountRoute}
+        onFocus={prefetchAccountRoute}
         onClick={() => setMenuOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (!menuOpen && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setMenuOpen(true);
+              requestAnimationFrame(() => {
+                menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+              });
+            }
+          }
+        }}
         className="h-9 flex items-center gap-2 pl-1.5 pr-3 rounded-full border cursor-pointer transition-colors whitespace-nowrap"
         style={{
           borderColor: 'var(--border-color)',
@@ -85,6 +141,9 @@ export function HeaderAccountMenu({
 
       {menuOpen && (
         <div
+          id="acct-header-account-menu"
+          role="menu"
+          aria-label={user.display_name}
           className="absolute right-0 mt-2 w-56 rounded-2xl p-2 paper-card z-50"
           style={{ borderColor: 'var(--border-strong)' }}
         >
@@ -109,6 +168,7 @@ export function HeaderAccountMenu({
               <button
                 key={item.label}
                 type="button"
+                role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
                   if (item.onClick) item.onClick();
@@ -116,21 +176,22 @@ export function HeaderAccountMenu({
                 }}
                 className={`${MENU_ACTION_CLS} mt-1 first:mt-0`}
               >
-                <ItemIcon className="w-3.5 h-3.5" />
+                <ItemIcon className="w-3.5 h-3.5" aria-hidden="true" />
                 {item.label}
               </button>
             );
           })}
-          <div className="my-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
+          <hr className="my-1 border-0 border-t" style={{ borderColor: 'var(--border-color)' }} />
           <button
             type="button"
+            role="menuitem"
             onClick={() => {
               setMenuOpen(false);
               onLogout();
             }}
             className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left transition-colors text-[var(--danger)] hover:bg-[var(--danger-soft)]"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
             {t.logout}
           </button>
         </div>

@@ -4,7 +4,7 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { AlertTriangle, Check, Loader2, Save, ShieldCheck, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
@@ -14,12 +14,12 @@ import {
   useUpdateAdminAgentTierMutation,
 } from '../../queries/admin.queries';
 import { AdminTierCapabilitiesInline, type TierCapabilityDraft } from './AdminTierCapabilitiesBar';
-import {
-  AdminTierCreateForm,
-  createDiscountLossEvaluator,
-  type DiscountLossRow,
-  type NewTierDraft,
-} from './AdminTierCreateForm';
+import { createDiscountLossEvaluator, type DiscountLossRow, type NewTierDraft } from './tier-loss';
+
+const LazyAdminTierCreateForm = lazy(() =>
+  import('./AdminTierCreateForm').then((m) => ({ default: m.AdminTierCreateForm }))
+);
+
 import type { AdminAgentTierRow, AdminProductRow } from './admin.types';
 
 interface AdminTiersCardProps {
@@ -518,7 +518,9 @@ export function AdminTiersCard({
         </div>
       )}
 
-      <AdminTierCreateForm newTier={newTier} setNewTier={setNewTier} showToast={showToast} />
+      <Suspense fallback={null}>
+        <LazyAdminTierCreateForm newTier={newTier} setNewTier={setNewTier} showToast={showToast} />
+      </Suspense>
     </div>
   );
 }

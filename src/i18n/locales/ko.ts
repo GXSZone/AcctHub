@@ -36,4 +36,9 @@ export const ko: I18nMessages = {
   totpTitle: '오프라인 2FA 인증 코드 생성기',
   totpSubtitle: 'RFC 6238 브라우저 Web Crypto 로컬 연산으로 비밀키가 외부로 전송되지 않습니다.',
   languageLabel: '언어 선택',
+  skipToMain: '본문으로 건너뛰기',
+  footerTerms: '이용약관',
+  footerPrivacy: '개인정보 처리방침',
+  footerRefund: '환불 및 보증 정책',
+  loadMoreProducts: '상품 더 보기 ({remaining}개 남음)',
 };

@@ -53,6 +53,7 @@ export function AdminAuditTab({ showToast }: { showToast: (msg: string) => void 
             />
             <input
               type="text"
+              aria-label={ac.audSearchPlaceholder}
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
               placeholder={ac.audSearchPlaceholder}
@@ -60,6 +61,7 @@ export function AdminAuditTab({ showToast }: { showToast: (msg: string) => void 
             />
           </div>
           <select
+            aria-label={ac.audTypeAll}
             value={targetFilter}
             onChange={(e) => setTargetFilter(e.target.value)}
             className="acct-input w-36 text-xs"
@@ -75,6 +77,7 @@ export function AdminAuditTab({ showToast }: { showToast: (msg: string) => void 
             <option value="cdks">{ac.audTypeCdks}</option>
           </select>
           <select
+            aria-label={ac.audDays30}
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
             className="acct-input w-28 text-xs"

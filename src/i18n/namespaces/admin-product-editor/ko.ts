@@ -150,6 +150,8 @@ export const adminProductEditorKo: AdminProductEditorDict = {
   peAddFaqBtn: 'FAQ 추가',
   peFaqQPh: '질문',
   peFaqAPh: '답변',
+  peRemoveFieldAria: '사용자 정의 수집 필드 삭제',
+  peRemoveFaqAria: 'FAQ 항목 삭제',
 
   peAiDefaultProdTitle: '제목 없는 AI 구독 상품',
   peAiFailErr: 'AI 최적화 호출에 실패했습니다',
@@ -176,4 +178,9 @@ export const adminProductEditorKo: AdminProductEditorDict = {
   peAiFieldFaq: 'FAQ ({count}개)',
   peAiDiscardBtn: '제안 취소',
   peAiApplyBtn: '선택한 제안 폼에 적용',
+  peTabMarketing: '판매 형태(특가/암호/번들/공동구매)',
+  peRulesHeading: '구매 제한 규칙',
+  peMinQtyLabel: '최소 구매 수량',
+  peMaxQtyLabel: '1회 최대 수량 (0=무제한)',
+  peRequireLoginLabel: '로그인 회원 전용 (비회원 주문 불가)',
 };

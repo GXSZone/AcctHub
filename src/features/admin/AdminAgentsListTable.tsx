@@ -4,7 +4,7 @@
 
 import { discountDisplay } from '@shared/domain/money';
 import { Check, ExternalLink, Loader2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { SaasConfigState } from '../../components/AdminAgentOpsExtras';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
@@ -21,7 +21,9 @@ interface AdminAgentsListTableProps {
   showToast: (msg: string) => void;
 }
 
-export function AdminAgentsListTable({
+const AGENTS_PAGE_SIZE = 50;
+
+export const AdminAgentsListTable = memo(function AdminAgentsListTable({
   agents,
   agentTiers,
   saasConfig,
@@ -36,6 +38,8 @@ export function AdminAgentsListTable({
     Record<number, { commission: number; markup: number; tier_id: number }>
   >({});
   const [savingAgentId, setSavingAgentId] = useState<number | null>(null);
+  const [visibleCount, setVisibleCount] = useState(AGENTS_PAGE_SIZE);
+  const visibleAgents = useMemo(() => agents.slice(0, visibleCount), [agents, visibleCount]);
   const [savedAgentIds, setSavedAgentIds] = useState<Record<number, boolean>>({});
   const savedTimersRef = useRef<Record<number, number>>({});
 
@@ -103,7 +107,7 @@ export function AdminAgentsListTable({
             </tr>
           </thead>
           <tbody>
-            {agents.map((a) => {
+            {visibleAgents.map((a) => {
               const persistedTierId = a.tier_id || agentTiers[0]?.id || 1;
               const rate = agentRates[a.id] || {
                 commission: 0,
@@ -156,7 +160,7 @@ export function AdminAgentsListTable({
                               : `${window.location.protocol}//${a.slug}.localhost${window.location.port ? `:${window.location.port}` : ''}`
                         }
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-0.5 font-mono-num text-[11px] underline shrink-0"
                         style={{ color: 'var(--accent)' }}
                       >
@@ -400,6 +404,18 @@ export function AdminAgentsListTable({
           </tbody>
         </table>
       </div>
+      {agents.length > visibleCount && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + AGENTS_PAGE_SIZE)}
+            className="px-4 py-1.5 rounded-xl border text-xs font-medium cursor-pointer font-mono-num"
+            style={{ borderColor: 'var(--border-color)', color: 'var(--ink-secondary)' }}
+          >
+            +{Math.min(AGENTS_PAGE_SIZE, agents.length - visibleCount)} ({visibleCount}/{agents.length})
+          </button>
+        </div>
+      )}
     </div>
   );
-}
+});

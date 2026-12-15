@@ -19,7 +19,7 @@ export function HelpCenterPage() {
     activeCat === ALL_CATEGORY_KEY ? articles : articles.filter((a) => a.category === activeCat);
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
       <div className="mb-6">
         <div
           className="text-[11px] font-mono-num uppercase tracking-[0.14em]"
@@ -38,6 +38,7 @@ export function HelpCenterPage() {
           <button
             key={cat}
             type="button"
+            aria-pressed={activeCat === cat}
             onClick={() => setActiveCat(cat)}
             className="px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer border"
             style={{
@@ -93,6 +94,6 @@ export function HelpCenterPage() {
           ))}
         </div>
       )}
-    </div>
+    </main>
   );
 }

@@ -3,9 +3,8 @@
  */
 
 import { Cloud, HardDrive } from 'lucide-react';
-import QRCode from 'qrcode';
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { fmt } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
@@ -27,8 +26,12 @@ import {
 } from '../../queries/account.queries';
 import type { TotpVaultItem, UserProfile } from '../../types';
 import { TotpGeneratorCard } from './TotpGeneratorCard';
-import { TotpModals } from './TotpModals';
-import { TotpVaultPanel } from './TotpVaultPanel';
+
+const LazyTotpModals = lazy(() => import('./TotpModals').then((m) => ({ default: m.TotpModals })));
+const LazyTotpVaultPanel = lazy(() =>
+  import('./TotpVaultPanel').then((m) => ({ default: m.TotpVaultPanel }))
+);
+
 import {
   loadLocalTotpVault,
   parseBatchTotpLines,
@@ -165,11 +168,14 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
       return;
     }
     let cancelled = false;
-    QRCode.toDataURL(otpAuthUri, {
-      width: 280,
-      margin: 2,
-      color: { dark: '#141413', light: '#FFFFFF' },
-    })
+    void import('qrcode')
+      .then((m) =>
+        m.default.toDataURL(otpAuthUri, {
+          width: 280,
+          margin: 2,
+          color: { dark: '#141413', light: '#FFFFFF' },
+        })
+      )
       .then((url) => {
         if (!cancelled) setQrDataUrl(url);
       })
@@ -286,11 +292,19 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
         setVaultCodes((prev) => (Object.keys(prev).length > 0 ? {} : prev));
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void tick();
+    };
     void tick();
-    const timer = window.setInterval(() => void tick(), 1000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void tick();
+    }, 1000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       active = false;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [cleanedSecret, secretInput, period, digits, vaultItems, tp.invalidSecretErr, tp.minLengthSecretErr]);
 
@@ -328,7 +342,11 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
       }
     } catch (err) {
       toast.error(
-        err instanceof RangeError ? fmt(tp.localVaultFullErr, { limit: TOTP_VAULT_LIMIT }) : tp.saveFailedErr
+        err instanceof RangeError
+          ? fmt(tp.localVaultFullErr, { limit: TOTP_VAULT_LIMIT })
+          : err instanceof Error && err.message
+            ? err.message
+            : tp.saveFailedErr
       );
     } finally {
       setSavingVault(false);
@@ -383,7 +401,11 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
       setBatchOpen(false);
     } catch (err) {
       setBatchError(
-        err instanceof RangeError ? fmt(tp.localVaultFullErr, { limit: TOTP_VAULT_LIMIT }) : tp.saveFailedErr
+        err instanceof RangeError
+          ? fmt(tp.localVaultFullErr, { limit: TOTP_VAULT_LIMIT })
+          : err instanceof Error && err.message
+            ? err.message
+            : tp.saveFailedErr
       );
     } finally {
       setBatchImporting(false);
@@ -401,7 +423,7 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
   const hasValidCode = cleanedSecret.length >= 8 && code !== '------' && !error;
 
   return (
-    <div className="max-w-[1160px] mx-auto px-4 sm:px-6 py-8 space-y-6">
+    <main className="max-w-[1160px] mx-auto px-4 sm:px-6 py-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="font-editorial text-3xl font-semibold tracking-tight">{sf.totpTitle}</h1>
@@ -467,47 +489,57 @@ export function TwoFactorPage({ user }: { user?: UserProfile | null }) {
           onDownloadQr={handleDownloadQr}
         />
 
-        <TotpVaultPanel
-          user={user}
-          vaultItems={vaultItems}
-          vaultLoading={vaultLoading}
-          vaultCodes={vaultCodes}
-          hasValidCode={hasValidCode}
-          savingVault={savingVault}
-          onSelectVaultItem={(item) => {
-            setSecretInput(item.secret);
-            setIssuer(item.issuer);
-            setAccountName(item.account_name);
-            setDigits(item.digits === 8 ? 8 : 6);
-            setPeriod(item.period === 60 ? 60 : 30);
-          }}
-          onSaveCurrent={() => void handleSaveCurrent()}
-          onFocusSecretPrompt={() => {
-            secretInputRef.current?.focus();
-            showToast(tp.focusPromptToast);
-          }}
-          onOpenBatchImport={() => {
-            setBatchError('');
-            setBatchOpen(true);
-          }}
-          onDeleteItem={(id) => void handleDeleteVault(id)}
-        />
+        <Suspense
+          fallback={
+            <div className="lg:col-span-5 paper-card rounded-2xl p-6 h-64 animate-pulse bg-[var(--bg-subtle)]" />
+          }
+        >
+          <LazyTotpVaultPanel
+            user={user}
+            vaultItems={vaultItems}
+            vaultLoading={vaultLoading}
+            vaultCodes={vaultCodes}
+            hasValidCode={hasValidCode}
+            savingVault={savingVault}
+            onSelectVaultItem={(item) => {
+              setSecretInput(item.secret);
+              setIssuer(item.issuer);
+              setAccountName(item.account_name);
+              setDigits(item.digits === 8 ? 8 : 6);
+              setPeriod(item.period === 60 ? 60 : 30);
+            }}
+            onSaveCurrent={() => void handleSaveCurrent()}
+            onFocusSecretPrompt={() => {
+              secretInputRef.current?.focus();
+              showToast(tp.focusPromptToast);
+            }}
+            onOpenBatchImport={() => {
+              setBatchError('');
+              setBatchOpen(true);
+            }}
+            onDeleteItem={(id) => void handleDeleteVault(id)}
+          />
+        </Suspense>
       </div>
 
-      <TotpModals
-        qrZoomOpen={qrZoomOpen}
-        qrDataUrl={qrDataUrl}
-        issuer={issuer}
-        accountName={accountName}
-        onCloseQrZoom={() => setQrZoomOpen(false)}
-        batchOpen={batchOpen}
-        batchText={batchText}
-        batchImporting={batchImporting}
-        batchError={batchError}
-        onBatchTextChange={setBatchText}
-        onBatchSubmit={(e) => void handleBatchImport(e)}
-        onCloseBatch={() => setBatchOpen(false)}
-      />
-    </div>
+      {(qrZoomOpen || batchOpen) && (
+        <Suspense fallback={null}>
+          <LazyTotpModals
+            qrZoomOpen={qrZoomOpen}
+            qrDataUrl={qrDataUrl}
+            issuer={issuer}
+            accountName={accountName}
+            onCloseQrZoom={() => setQrZoomOpen(false)}
+            batchOpen={batchOpen}
+            batchText={batchText}
+            batchImporting={batchImporting}
+            batchError={batchError}
+            onBatchTextChange={setBatchText}
+            onBatchSubmit={(e) => void handleBatchImport(e)}
+            onCloseBatch={() => setBatchOpen(false)}
+          />
+        </Suspense>
+      )}
+    </main>
   );
 }

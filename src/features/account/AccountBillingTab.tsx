@@ -5,7 +5,10 @@
 import { CreditCard, Loader2, Wallet } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useAccountI18n } from '../../i18n/namespaces/account';
+import { handleRovingTabKeyDown } from '../../lib/uiHelpers';
 import { useAccountOrdersQuery, useAccountTransactionsQuery } from '../../queries/account.queries';
+
+const BILLING_TAB_IDS = ['wallet', 'direct'] as const;
 
 type BillingSubTab = 'wallet' | 'direct';
 
@@ -64,6 +67,7 @@ export function AccountBillingTab() {
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="tablist"
+            aria-label={acc.billingTitle}
             className="inline-flex items-center gap-1 p-1 rounded-xl border"
             style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
           >
@@ -71,7 +75,9 @@ export function AccountBillingTab() {
               type="button"
               role="tab"
               aria-selected={subTab === 'wallet'}
+              tabIndex={subTab === 'wallet' ? 0 : -1}
               onClick={() => setSubTab('wallet')}
+              onKeyDown={(e) => handleRovingTabKeyDown(e, BILLING_TAB_IDS, 0, setSubTab)}
               className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 transition-colors"
               style={{
                 backgroundColor: subTab === 'wallet' ? 'var(--accent)' : 'transparent',
@@ -85,7 +91,9 @@ export function AccountBillingTab() {
               type="button"
               role="tab"
               aria-selected={subTab === 'direct'}
+              tabIndex={subTab === 'direct' ? 0 : -1}
               onClick={() => setSubTab('direct')}
+              onKeyDown={(e) => handleRovingTabKeyDown(e, BILLING_TAB_IDS, 1, setSubTab)}
               className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 transition-colors"
               style={{
                 backgroundColor: subTab === 'direct' ? 'var(--accent)' : 'transparent',
@@ -100,6 +108,7 @@ export function AccountBillingTab() {
           {subTab === 'wallet' && (
             <select
               value={txFilter}
+              aria-label={acc.billingFilterAll}
               onChange={(e) => setTxFilter(e.target.value)}
               className="acct-input h-9 w-36 py-0 text-xs"
             >
