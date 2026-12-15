@@ -45,6 +45,9 @@ export type AsyncPaymentProvider = (typeof ASYNC_PAYMENT_PROVIDERS)[number];
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
+export const DISPLAY_CURRENCIES = ['CNY', 'USD', 'HKD', 'JPY', 'KRW'] as const;
+export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
+
 export const ORDER_CHANNELS = ['web', 'reseller_api'] as const;
 export type OrderChannel = (typeof ORDER_CHANNELS)[number];
 
@@ -180,3 +183,9 @@ export const TENANT_DOMAIN_STATUSES = [
   'revoked',
 ] as const;
 export type TenantDomainStatus = (typeof TENANT_DOMAIN_STATUSES)[number];
+
+export const BUSINESS_WEBHOOK_EVENTS = ['order.created', 'order.delivered', 'order.refunded'] as const;
+export type BusinessWebhookEvent = (typeof BUSINESS_WEBHOOK_EVENTS)[number];
+
+export const OAUTH_PROVIDERS = ['google', 'github', 'qq', 'wechat_open', 'wechat_mp'] as const;
+export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];

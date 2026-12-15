@@ -10,19 +10,27 @@ function toHex(bytes: Uint8Array): string {
     .join('');
 }
 
-function fromHex(hex: string): Uint8Array {
+function fromHex(hex: string): Uint8Array | null {
   const clean = hex.trim();
-  const out = new Uint8Array(Math.floor(clean.length / 2));
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(clean)) {
+    return null;
+  }
+  const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
 }
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64Bytes(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] ?? 0);
   return btoa(bin);
+}
+
+/** UTF-8 安全 Base64 编码（避免非 Latin-1 字符导致 btoa 抛出 InvalidCharacterError） */
+export function toBase64Utf8(text: string): string {
+  return toBase64Bytes(encoder.encode(text));
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -32,34 +40,73 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
+export function toBase64UrlBytes(bytes: Uint8Array): string {
+  return toBase64Bytes(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function fromBase64UrlSafe(str: string): Uint8Array | null {
+  if (!str || !/^[A-Za-z0-9_-]+$/.test(str) || str.length % 4 === 1) return null;
+  try {
+    const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    return fromBase64(padded);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 隐藏长度侧信道的常量时间字符串比较：
+ * 不因长度不等提前短路返回，统一遍历至较长字节长度，防止逐位探测 ADMIN_SECRET 或口令长度。
+ */
 export function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    const av = i < aBytes.length ? (aBytes[i] ?? 0) : 0;
+    const bv = i < bBytes.length ? (bBytes[i] ?? 0) : 0;
+    diff |= av ^ bv;
   }
   return diff === 0;
 }
 
-export function generateRandomCode(prefix: string, length = 12): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(length));
+/** 基于拒绝采样的无模偏差 CSPRNG 均匀整数生成 [0, span) */
+export function randomUniformInt(span: number): number {
+  const safeSpan = Math.max(1, Math.floor(span));
+  if (safeSpan <= 1) return 0;
+  const maxUnbiased = Math.floor(0x1_0000_0000 / safeSpan) * safeSpan;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    const val = buf[0] ?? 0;
+    if (val < maxUnbiased) return val % safeSpan;
+  }
+}
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/** 生成无模偏差的高熵随机码（可选按 groupSize 自动插入连字符） */
+export function generateRandomCode(prefix: string, length = 12, options?: { groupSize?: number }): string {
+  const safeLen = Math.max(1, Math.floor(length));
+  const groupSize = options?.groupSize && options.groupSize > 0 ? Math.floor(options.groupSize) : 0;
   let body = '';
-  for (let i = 0; i < length; i++) {
-    body += chars[(bytes[i] ?? 0) % chars.length];
+  for (let i = 0; i < safeLen; i++) {
+    body += CODE_ALPHABET[randomUniformInt(CODE_ALPHABET.length)];
+    if (groupSize > 0 && i > 0 && (i + 1) % groupSize === 0 && i < safeLen - 1) {
+      body += '-';
+    }
   }
   return `${prefix}${body}`;
 }
 
-/** 基于 CSPRNG 生成标准时间戳 + N 位高熵数字后缀的业务单号（默认 6 位随机） */
+/** 基于拒绝采样 CSPRNG 生成标准时间戳 + N 位无模偏差高熵数字后缀的业务单号 */
 export function generateBizNo(prefix: string, randomDigits = 6): string {
   const safeDigits = Math.min(9, Math.max(2, Math.floor(randomDigits)));
   const min = 10 ** (safeDigits - 1);
   const span = 9 * min;
-  const rand = new Uint32Array(1);
-  crypto.getRandomValues(rand);
   const ts = Date.now().toString().slice(-8);
-  const suffix = String(min + ((rand[0] ?? 0) % span));
+  const suffix = String(min + randomUniformInt(span));
   return `${prefix}${ts}${suffix}`;
 }
 
@@ -87,19 +134,47 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.includes('.') && !storedHash.startsWith('pbkdf2$')) {
+    const [saltB64, hashB64] = storedHash.split('.');
+    if (!saltB64 || !hashB64) return false;
+    const saltBytes = fromBase64UrlSafe(saltB64);
+    if (!saltBytes || saltBytes.length === 0) return false;
+    try {
+      const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
+        'deriveBits',
+      ]);
+      const derived = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: saltBytes.buffer as ArrayBuffer, iterations: 60_000, hash: 'SHA-256' },
+        keyMaterial,
+        256
+      );
+      return timingSafeEqual(
+        `${toBase64UrlBytes(saltBytes)}.${toBase64UrlBytes(new Uint8Array(derived))}`,
+        storedHash
+      );
+    } catch {
+      return false;
+    }
+  }
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
   const salt = fromHex(parts[1] ?? '');
-  const expectedHex = parts[2] ?? '';
-  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
-    'deriveBits',
-  ]);
-  const derived = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: salt.buffer as ArrayBuffer, iterations: 100_000, hash: 'SHA-256' },
-    keyMaterial,
-    256
-  );
-  return timingSafeEqual(toHex(new Uint8Array(derived)), expectedHex);
+  const expectedHex = (parts[2] ?? '').trim().toLowerCase();
+  if (!salt || salt.length === 0 || !expectedHex) return false;
+  try {
+    const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
+      'deriveBits',
+    ]);
+    const derived = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: salt.buffer as ArrayBuffer, iterations: 100_000, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    return timingSafeEqual(toHex(new Uint8Array(derived)), expectedHex);
+  } catch {
+    return false;
+  }
 }
 
 // =========================================================================
@@ -126,7 +201,7 @@ function dataKeys(env: Env): { active: string; keys: Record<string, string> } {
     for (const [id, encoded] of Object.entries(keys)) {
       if (typeof encoded !== 'string' || !KEY_ID.test(id)) throw new Error();
       const key = fromBase64(encoded);
-      if (key.length !== 32 || toBase64(key) !== encoded) throw new Error();
+      if (key.length !== 32 || toBase64Bytes(key) !== encoded) throw new Error();
       if (!isDevOrTestEnv(env) && (encoded === DEV_DATA_KEY || encoded === DEV_FINGERPRINT_KEY)) {
         throw new Error();
       }
@@ -155,7 +230,7 @@ export async function keyedDataDigest(env: Env, scope: string, value: string): P
   try {
     const encoded = env.DATA_FINGERPRINT_KEY ?? (isDevOrTestEnv(env) ? DEV_FINGERPRINT_KEY : '');
     raw = fromBase64(encoded);
-    if (raw.length !== 32 || toBase64(raw) !== encoded) throw new Error();
+    if (raw.length !== 32 || toBase64Bytes(raw) !== encoded) throw new Error();
     if (!isDevOrTestEnv(env) && (encoded === DEV_DATA_KEY || encoded === DEV_FINGERPRINT_KEY)) {
       throw new Error();
     }
@@ -191,7 +266,7 @@ export async function encryptSecret(env: Env, plaintext: string, scope = 'vault'
     key,
     encoder.encode(plaintext)
   );
-  return `v3.${active}.${toBase64(iv)}.${toBase64(new Uint8Array(enc))}`;
+  return `v3.${active}.${toBase64Bytes(iv)}.${toBase64Bytes(new Uint8Array(enc))}`;
 }
 
 export async function decryptSecret(env: Env, ciphertext: string, scope = 'vault'): Promise<string> {
@@ -216,7 +291,12 @@ export async function decryptSecret(env: Env, ciphertext: string, scope = 'vault
     }
     const iv = fromBase64(parts[0]);
     const data = fromBase64(parts[1]);
-    if (iv.length !== 12 || data.length < 16 || toBase64(iv) !== parts[0] || toBase64(data) !== parts[1]) {
+    if (
+      iv.length !== 12 ||
+      data.length < 16 ||
+      toBase64Bytes(iv) !== parts[0] ||
+      toBase64Bytes(data) !== parts[1]
+    ) {
       throw invalidCiphertext();
     }
     const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);

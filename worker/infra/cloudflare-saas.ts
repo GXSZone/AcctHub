@@ -2,6 +2,7 @@ import { inArray } from 'drizzle-orm';
 import { siteSettings } from '../db/schema/index';
 import type { Env } from '../env';
 import { createDb } from './db';
+import { Errors } from './errors';
 import { isRedirectStatus } from './http';
 import { readSiteCredential } from './site-credential';
 
@@ -41,29 +42,97 @@ export async function getCloudflareSaasConfig(env: Env): Promise<CloudflareSaasC
   return {
     zoneId: (map.cf_saas_zone_id || '').trim(),
     apiToken: await readSiteCredential(env, 'cf_saas_api_token', map.cf_saas_api_token || ''),
-    cnameTarget: (map.saas_cname_target || '').trim().toLowerCase(),
-    neutralBaseDomain: (map.neutral_base_domain || '').trim().toLowerCase(),
+    cnameTarget: normalizeHostname(map.saas_cname_target || ''),
+    neutralBaseDomain: normalizeHostname(map.neutral_base_domain || ''),
   };
 }
 
-/** 规范化用户输入的自定义域名 */
+const RESERVED_CUSTOM_DOMAIN_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.invalid',
+  '.arpa',
+  '.onion',
+  '.workers.dev',
+  '.pages.dev',
+] as const;
+
+const RESERVED_CUSTOM_DOMAIN_EXACT = new Set(['localhost', 'workers.dev', 'pages.dev']);
+
+/** 规范化用户输入的自定义域名（剥离协议、用户凭据、路径/查询/锚点、端口与 FQDN 尾部点号） */
 export function normalizeHostname(input: string): string {
-  return input
+  const stripped = input
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
-    .replace(/\.+$/, '');
+    .replace(/^[^/?#@]+@/, '')
+    .replace(/[/?#].*$/, '');
+  if (stripped.startsWith('[')) {
+    const endBracket = stripped.indexOf(']');
+    return endBracket > 0 ? stripped.slice(0, endBracket + 1) : stripped;
+  }
+  return stripped.replace(/:\d+$/, '').replace(/\.+$/, '');
 }
 
-/** 校验自定义域名格式（拒绝 IP、localhost 与 .local） */
+/** 规范化 http(s) Origin（剥离 FQDN 尾部点号并统一小写主机名，保留非默认端口） */
+export function canonicalizeHttpOrigin(rawOrigin: string): string {
+  const parsed = new URL(rawOrigin);
+  const cleanHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const portSuffix = parsed.port ? `:${parsed.port}` : '';
+  return `${parsed.protocol}//${cleanHost}${portSuffix}`;
+}
+
+/** 校验自定义域名格式（拒绝 IP、localhost、保留内部域及 Cloudflare 共享 *.workers.dev / *.pages.dev 后缀，支持 Punycode IDN） */
 export function isValidCustomDomain(hostname: string): boolean {
   if (!hostname || hostname.length < 4 || hostname.length > 253) return false;
-  if (hostname === 'localhost' || hostname.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+  if (
+    hostname.includes(':') ||
+    hostname.includes('[') ||
+    RESERVED_CUSTOM_DOMAIN_EXACT.has(hostname) ||
+    RESERVED_CUSTOM_DOMAIN_SUFFIXES.some((suffix) => hostname.endsWith(suffix)) ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(hostname)
+  ) {
     return false;
   }
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(hostname);
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,24}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/.test(
+    hostname
+  );
+}
+
+/** 校验并将域名授权到期时间标准化为 UTC SQL 格式（YYYY-MM-DD HH:MM:SS），消除 ISO 'T' 在 SQLite 字符串比较中的排序偏差 */
+export function normalizeDomainExpiryUtcSql(raw?: string | null): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (
+    !/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)
+  ) {
+    throw Errors.validation('域名授权到期时间格式无效，请使用标准 ISO 或 YYYY-MM-DD HH:MM:SS 时间');
+  }
+  const isoCandidate = trimmed.includes('T')
+    ? trimmed
+    : trimmed.length === 10
+      ? `${trimmed}T23:59:59Z`
+      : `${trimmed.replace(' ', 'T')}Z`;
+  const ts = Date.parse(isoCandidate);
+  if (!Number.isFinite(ts)) {
+    throw Errors.validation('域名授权到期时间格式无效，请检查年月日时分秒是否合法');
+  }
+  return new Date(ts).toISOString().replace('T', ' ').slice(0, 19);
+}
+
+/** 判定域名授权是否已到期（非空但格式损坏的时间戳按 Fail-Closed 视为已失效） */
+export function isDomainExpiryPassed(expiresAt?: string | null, nowMs = Date.now()): boolean {
+  const trimmed = (expiresAt || '').trim();
+  if (!trimmed) return false;
+  const normalized = trimmed.includes('T')
+    ? trimmed
+    : trimmed.length === 10
+      ? `${trimmed}T23:59:59Z`
+      : `${trimmed.replace(' ', 'T')}Z`;
+  const ts = Date.parse(normalized);
+  if (!Number.isFinite(ts)) return true;
+  return ts <= nowMs;
 }
 
 /** 向 Cloudflare for SaaS 注册或同步代理分站自定义主机名与 SSL 状态 */

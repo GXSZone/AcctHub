@@ -81,6 +81,13 @@
             "product_id"
           ],
           "isUnique": true
+        },
+        "idx_agent_prod_overrides_product": {
+          "name": "idx_agent_prod_overrides_product",
+          "columns": [
+            "product_id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -145,6 +152,13 @@
             "spec_id"
           ],
           "isUnique": true
+        },
+        "idx_agent_prod_prices_product": {
+          "name": "idx_agent_prod_prices_product",
+          "columns": [
+            "product_id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -297,6 +311,15 @@
             "code"
           ],
           "isUnique": true
+        },
+        "idx_agent_tiers_owner_rank": {
+          "name": "idx_agent_tiers_owner_rank",
+          "columns": [
+            "owner_agent_id",
+            "level_rank",
+            "discount_rate"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -420,6 +443,22 @@
           "columns": [
             "agent_id",
             "status"
+          ],
+          "isUnique": false
+        },
+        "idx_withdrawals_agent_id": {
+          "name": "idx_withdrawals_agent_id",
+          "columns": [
+            "agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_withdrawals_status_id": {
+          "name": "idx_withdrawals_status_id",
+          "columns": [
+            "status",
+            "id"
           ],
           "isUnique": false
         }
@@ -835,6 +874,21 @@
             "api_key_hash"
           ],
           "isUnique": false
+        },
+        "idx_agents_slug_lower": {
+          "name": "idx_agents_slug_lower",
+          "columns": [
+            "lower(\"slug\")"
+          ],
+          "isUnique": false
+        },
+        "idx_agents_depth_id": {
+          "name": "idx_agents_depth_id",
+          "columns": [
+            "depth",
+            "\"id\" desc"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -927,6 +981,24 @@
           "name": "idx_commission_order",
           "columns": [
             "order_no"
+          ],
+          "isUnique": false
+        },
+        "idx_commission_reward_source_id": {
+          "name": "idx_commission_reward_source_id",
+          "columns": [
+            "reward_type",
+            "source_agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_commission_reward_created_amount": {
+          "name": "idx_commission_reward_created_amount",
+          "columns": [
+            "reward_type",
+            "created_at",
+            "amount"
           ],
           "isUnique": false
         }
@@ -1063,6 +1135,51 @@
             "sort_order"
           ],
           "isUnique": false
+        },
+        "idx_categories_owner_sort": {
+          "name": "idx_categories_owner_sort",
+          "columns": [
+            "owner_agent_id",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_categories_owner_group_sort": {
+          "name": "idx_categories_owner_group_sort",
+          "columns": [
+            "owner_agent_id",
+            "group_id",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_categories_active_sort": {
+          "name": "idx_categories_active_sort",
+          "columns": [
+            "is_active",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_categories_active_owner_sort": {
+          "name": "idx_categories_active_owner_sort",
+          "columns": [
+            "is_active",
+            "\"owner_agent_id\" desc",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_categories_slug": {
+          "name": "idx_categories_slug",
+          "columns": [
+            "slug"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -1142,6 +1259,15 @@
             "slug"
           ],
           "isUnique": true
+        },
+        "idx_category_groups_active_sort": {
+          "name": "idx_category_groups_active_sort",
+          "columns": [
+            "is_active",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -1268,6 +1394,23 @@
           ],
           "isUnique": false
         },
+        "idx_cards_status_prod_spec_loop": {
+          "name": "idx_cards_status_prod_spec_loop",
+          "columns": [
+            "status",
+            "product_id",
+            "spec_id",
+            "is_loop"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_order_no": {
+          "name": "idx_cards_order_no",
+          "columns": [
+            "order_no"
+          ],
+          "isUnique": false
+        },
         "idx_cards_selectable": {
           "name": "idx_cards_selectable",
           "columns": [
@@ -1290,6 +1433,61 @@
           "name": "idx_product_cards_upstream_purchase",
           "columns": [
             "upstream_purchase_id"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_prod_id": {
+          "name": "idx_cards_prod_id",
+          "columns": [
+            "product_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_prod_status_id": {
+          "name": "idx_cards_prod_status_id",
+          "columns": [
+            "product_id",
+            "status",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_owner_id": {
+          "name": "idx_cards_owner_id",
+          "columns": [
+            "owner_agent_id",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_owner_prod_id": {
+          "name": "idx_cards_owner_prod_id",
+          "columns": [
+            "owner_agent_id",
+            "product_id",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_owner_prod_status_id": {
+          "name": "idx_cards_owner_prod_status_id",
+          "columns": [
+            "owner_agent_id",
+            "product_id",
+            "status",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_cards_owner_status_prod_spec_loop": {
+          "name": "idx_cards_owner_status_prod_spec_loop",
+          "columns": [
+            "owner_agent_id",
+            "status",
+            "product_id",
+            "spec_id",
+            "is_loop"
           ],
           "isUnique": false
         }
@@ -1777,7 +1975,47 @@
           "columns": [
             "owner_agent_id",
             "is_active",
-            "sort_order"
+            "is_hidden",
+            "sort_order",
+            "\"sales_count\" desc",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_products_owner_cat_sort": {
+          "name": "idx_products_owner_cat_sort",
+          "columns": [
+            "owner_agent_id",
+            "is_active",
+            "is_hidden",
+            "category_id",
+            "sort_order",
+            "\"sales_count\" desc",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_products_owner_feat_sort": {
+          "name": "idx_products_owner_feat_sort",
+          "columns": [
+            "owner_agent_id",
+            "is_active",
+            "is_hidden",
+            "is_featured",
+            "sort_order",
+            "\"sales_count\" desc",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_products_owner_sales": {
+          "name": "idx_products_owner_sales",
+          "columns": [
+            "owner_agent_id",
+            "is_active",
+            "is_hidden",
+            "\"sales_count\" desc",
+            "id"
           ],
           "isUnique": false
         },
@@ -1795,6 +2033,31 @@
           "columns": [
             "is_featured",
             "is_active"
+          ],
+          "isUnique": false
+        },
+        "idx_products_owner_sort_id": {
+          "name": "idx_products_owner_sort_id",
+          "columns": [
+            "owner_agent_id",
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_products_owner_source_id": {
+          "name": "idx_products_owner_source_id",
+          "columns": [
+            "owner_agent_id",
+            "product_source",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_products_upstream_source": {
+          "name": "idx_products_upstream_source",
+          "columns": [
+            "upstream_source_id"
           ],
           "isUnique": false
         }
@@ -1997,6 +2260,14 @@
             "status"
           ],
           "isUnique": false
+        },
+        "idx_group_buy_members_user_id": {
+          "name": "idx_group_buy_members_user_id",
+          "columns": [
+            "user_id",
+            "id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -2128,6 +2399,17 @@
             "product_id",
             "status",
             "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_group_buy_sessions_open_sort": {
+          "name": "idx_group_buy_sessions_open_sort",
+          "columns": [
+            "site_agent_id",
+            "product_id",
+            "status",
+            "expires_at",
+            "\"current_size\" desc"
           ],
           "isUnique": false
         },
@@ -2275,6 +2557,31 @@
             "id"
           ],
           "isUnique": false
+        },
+        "idx_admin_audit_target": {
+          "name": "idx_admin_audit_target",
+          "columns": [
+            "target_type",
+            "target_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_admin_audit_target_type_id": {
+          "name": "idx_admin_audit_target_type_id",
+          "columns": [
+            "target_type",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_admin_audit_created_id": {
+          "name": "idx_admin_audit_created_id",
+          "columns": [
+            "created_at",
+            "id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -2385,7 +2692,18 @@
           "columns": [
             "owner_agent_id",
             "audience",
-            "is_active"
+            "is_active",
+            "\"is_pinned\" desc",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_announcements_owner_pinned_id": {
+          "name": "idx_announcements_owner_pinned_id",
+          "columns": [
+            "owner_agent_id",
+            "\"is_pinned\" desc",
+            "\"id\" desc"
           ],
           "isUnique": false
         }
@@ -2586,7 +2904,17 @@
           "columns": [
             "owner_agent_id",
             "is_active",
-            "sort_order"
+            "sort_order",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_help_articles_owner_sort": {
+          "name": "idx_help_articles_owner_sort",
+          "columns": [
+            "owner_agent_id",
+            "sort_order",
+            "id"
           ],
           "isUnique": false
         }
@@ -2736,6 +3064,17 @@
           "columns": [
             "order_id",
             "scene"
+          ],
+          "isUnique": false
+        },
+        "idx_mail_outbox_order_scene_id": {
+          "name": "idx_mail_outbox_order_scene_id",
+          "columns": [
+            "order_id",
+            "scene",
+            "\"id\" desc",
+            "owner_agent_id",
+            "status"
           ],
           "isUnique": false
         }
@@ -3010,6 +3349,15 @@
             "user_id"
           ],
           "isUnique": false
+        },
+        "idx_login_logs_user_ip_time": {
+          "name": "idx_login_logs_user_ip_time",
+          "columns": [
+            "user_id",
+            "ip",
+            "created_at"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -3054,6 +3402,13 @@
           "name": "idx_user_sessions_user_expiry",
           "columns": [
             "user_id",
+            "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_user_sessions_expires": {
+          "name": "idx_user_sessions_expires",
+          "columns": [
             "expires_at"
           ],
           "isUnique": false
@@ -3228,6 +3583,53 @@
           ],
           "isUnique": true,
           "where": "\"users\".\"referral_code\" IS NOT NULL"
+        },
+        "idx_users_site_id": {
+          "name": "idx_users_site_id",
+          "columns": [
+            "site_agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_users_status_email_lower": {
+          "name": "idx_users_status_email_lower",
+          "columns": [
+            "status",
+            "lower(\"email\")"
+          ],
+          "isUnique": false
+        },
+        "idx_users_role_status_id": {
+          "name": "idx_users_role_status_id",
+          "columns": [
+            "role",
+            "status",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_users_status_id": {
+          "name": "idx_users_status_id",
+          "columns": [
+            "status",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_users_referral_code_upper": {
+          "name": "idx_users_referral_code_upper",
+          "columns": [
+            "upper(\"referral_code\")"
+          ],
+          "isUnique": false
+        },
+        "idx_users_referred_by": {
+          "name": "idx_users_referred_by",
+          "columns": [
+            "referred_by_user_id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -3324,6 +3726,22 @@
           "name": "idx_affiliate_referrer",
           "columns": [
             "referrer_user_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_affiliate_buyer": {
+          "name": "idx_affiliate_buyer",
+          "columns": [
+            "buyer_user_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_affiliate_status_id": {
+          "name": "idx_affiliate_status_id",
+          "columns": [
+            "status",
             "id"
           ],
           "isUnique": false
@@ -3513,6 +3931,14 @@
             "expires_at"
           ],
           "isUnique": false
+        },
+        "idx_oauth_states_bind_user": {
+          "name": "idx_oauth_states_bind_user",
+          "columns": [
+            "bind_user_id"
+          ],
+          "isUnique": false,
+          "where": "\"oauth_auth_states\".\"bind_user_id\" IS NOT NULL"
         }
       },
       "foreignKeys": {},
@@ -3589,6 +4015,13 @@
           "name": "idx_oauth_tickets_expires",
           "columns": [
             "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_oauth_tickets_user": {
+          "name": "idx_oauth_tickets_user",
+          "columns": [
+            "user_id"
           ],
           "isUnique": false
         }
@@ -3813,6 +4246,24 @@
             "code"
           ],
           "isUnique": true
+        },
+        "idx_coupons_owner_id": {
+          "name": "idx_coupons_owner_id",
+          "columns": [
+            "owner_agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_coupons_owner_code_upper": {
+          "name": "idx_coupons_owner_code_upper",
+          "columns": [
+            "owner_agent_id",
+            "upper(\"code\")",
+            "is_active",
+            "id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -4248,6 +4699,22 @@
           ],
           "isUnique": false
         },
+        "idx_orders_user_id": {
+          "name": "idx_orders_user_id",
+          "columns": [
+            "user_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_status_created": {
+          "name": "idx_orders_status_created",
+          "columns": [
+            "status",
+            "created_at"
+          ],
+          "isUnique": false
+        },
         "idx_orders_buyer_ip": {
           "name": "idx_orders_buyer_ip",
           "columns": [
@@ -4263,12 +4730,107 @@
           ],
           "isUnique": false
         },
+        "idx_orders_payment_intent": {
+          "name": "idx_orders_payment_intent",
+          "columns": [
+            "payment_intent_no"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_status_expiry": {
+          "name": "idx_orders_status_expiry",
+          "columns": [
+            "status",
+            "payment_expires_at"
+          ],
+          "isUnique": false
+        },
         "idx_orders_renewal_scan": {
           "name": "idx_orders_renewal_scan",
           "columns": [
             "status",
             "renewal_reminded_at",
             "delivered_at"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_payment_method_id": {
+          "name": "idx_orders_payment_method_id",
+          "columns": [
+            "payment_method",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_status_pay_id": {
+          "name": "idx_orders_status_pay_id",
+          "columns": [
+            "status",
+            "payment_method",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_agent_status_id": {
+          "name": "idx_orders_agent_status_id",
+          "columns": [
+            "agent_id",
+            "status",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_owner_id": {
+          "name": "idx_orders_owner_id",
+          "columns": [
+            "product_owner_agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_owner_created_status": {
+          "name": "idx_orders_owner_created_status",
+          "columns": [
+            "product_owner_agent_id",
+            "created_at",
+            "status"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_web_idempotency": {
+          "name": "idx_orders_web_idempotency",
+          "columns": [
+            "channel",
+            "idempotency_key",
+            "agent_id",
+            "\"checkout_payload_hash\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_upstream_spend_time": {
+          "name": "idx_orders_upstream_spend_time",
+          "columns": [
+            "created_at",
+            "upstream_cost_total"
+          ],
+          "isUnique": false,
+          "where": "\"orders\".\"upstream_cost_total\" > 0"
+        },
+        "idx_orders_fulfill_status_agg": {
+          "name": "idx_orders_fulfill_status_agg",
+          "columns": [
+            "fulfillment_source",
+            "status",
+            "total_amount",
+            "commission_amount",
+            "upstream_cost_total"
+          ],
+          "isUnique": false
+        },
+        "idx_orders_product_id": {
+          "name": "idx_orders_product_id",
+          "columns": [
+            "product_id"
           ],
           "isUnique": false
         },
@@ -4521,6 +5083,63 @@
           ],
           "isUnique": false
         },
+        "idx_payment_intents_status_expiry": {
+          "name": "idx_payment_intents_status_expiry",
+          "columns": [
+            "status",
+            "expires_at"
+          ],
+          "isUnique": false
+        },
+        "idx_payment_intents_user_id": {
+          "name": "idx_payment_intents_user_id",
+          "columns": [
+            "user_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_payment_intents_biz_owner_id": {
+          "name": "idx_payment_intents_biz_owner_id",
+          "columns": [
+            "biz_type",
+            "payment_owner_agent_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_payment_intents_status_owner_biz_amt": {
+          "name": "idx_payment_intents_status_owner_biz_amt",
+          "columns": [
+            "status",
+            "payment_owner_agent_id",
+            "biz_type",
+            "amount_cny",
+            "paid_at",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "idx_payment_intents_recoverable": {
+          "name": "idx_payment_intents_recoverable",
+          "columns": [
+            "status",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"payment_intents\".\"status\" = 'paid' AND \"payment_intents\".\"fulfill_status\" <> 'done'"
+        },
+        "idx_payment_intents_selected_card": {
+          "name": "idx_payment_intents_selected_card",
+          "columns": [
+            "biz_type",
+            "(CAST((\"payload_json\" ->> '$.fulfillment.selectedCardId') AS INTEGER))",
+            "status",
+            "expires_at"
+          ],
+          "isUnique": false,
+          "where": "\"payment_intents\".\"biz_type\" = 'order' AND CAST((\"payment_intents\".\"payload_json\" ->> '$.fulfillment.selectedCardId') AS INTEGER) > 0"
+        },
         "uq_payment_intents_provider_trade": {
           "name": "uq_payment_intents_provider_trade",
           "columns": [
@@ -4626,7 +5245,15 @@
         "idx_cdks_status": {
           "name": "idx_cdks_status",
           "columns": [
-            "status"
+            "status",
+            "used_at"
+          ],
+          "isUnique": false
+        },
+        "idx_cdks_code_upper": {
+          "name": "idx_cdks_code_upper",
+          "columns": [
+            "upper(\"code\")"
           ],
           "isUnique": false
         }
@@ -4690,6 +5317,14 @@
           "name": "idx_recharge_user",
           "columns": [
             "user_id"
+          ],
+          "isUnique": false
+        },
+        "idx_recharge_created_amount": {
+          "name": "idx_recharge_created_amount",
+          "columns": [
+            "created_at",
+            "amount"
           ],
           "isUnique": false
         }
@@ -4769,6 +5404,30 @@
           "columns": [
             "user_id",
             "id"
+          ],
+          "isUnique": false
+        },
+        "idx_wallet_tx_user_type_id": {
+          "name": "idx_wallet_tx_user_type_id",
+          "columns": [
+            "user_id",
+            "type",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_wallet_tx_type_ref": {
+          "name": "idx_wallet_tx_type_ref",
+          "columns": [
+            "type",
+            "ref_no"
+          ],
+          "isUnique": false
+        },
+        "idx_wallet_tx_ref": {
+          "name": "idx_wallet_tx_ref",
+          "columns": [
+            "ref_no"
           ],
           "isUnique": false
         }
@@ -4937,6 +5596,18 @@
           ],
           "isUnique": true,
           "where": "\"order_refunds\".\"route\" IN ('original_payment', 'wallet_compensation')"
+        },
+        "idx_order_refunds_poll": {
+          "name": "idx_order_refunds_poll",
+          "columns": [
+            "mode",
+            "route",
+            "provider",
+            "status",
+            "updated_at",
+            "order_no"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -4990,7 +5661,17 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_refund_recoveries_agent_open": {
+          "name": "idx_refund_recoveries_agent_open",
+          "columns": [
+            "beneficiary_agent_id",
+            "order_no"
+          ],
+          "isUnique": false,
+          "where": "\"refund_commission_recoveries\".\"receivable_amount\" >= 0.01"
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "refund_commission_recoveries_order_no_beneficiary_agent_id_pk": {
@@ -5161,6 +5842,14 @@
             "site_agent_id",
             "email",
             "id"
+          ],
+          "isUnique": false
+        },
+        "idx_pwd_reset_user_unused": {
+          "name": "idx_pwd_reset_user_unused",
+          "columns": [
+            "user_id",
+            "used_at"
           ],
           "isUnique": false
         }
@@ -5377,10 +6066,55 @@
           ],
           "isUnique": false
         },
+        "idx_tickets_site_updated": {
+          "name": "idx_tickets_site_updated",
+          "columns": [
+            "site_agent_id",
+            "updated_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_tickets_status_updated": {
+          "name": "idx_tickets_status_updated",
+          "columns": [
+            "status",
+            "updated_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_tickets_user_site_updated": {
+          "name": "idx_tickets_user_site_updated",
+          "columns": [
+            "user_id",
+            "site_agent_id",
+            "updated_at",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_tickets_user_status": {
+          "name": "idx_tickets_user_status",
+          "columns": [
+            "user_id",
+            "status"
+          ],
+          "isUnique": false
+        },
         "idx_tickets_order": {
           "name": "idx_tickets_order",
           "columns": [
             "order_no"
+          ],
+          "isUnique": false
+        },
+        "idx_tickets_order_cat_status": {
+          "name": "idx_tickets_order_cat_status",
+          "columns": [
+            "order_no",
+            "category",
+            "status"
           ],
           "isUnique": false
         }
@@ -5444,6 +6178,15 @@
           "name": "idx_ticket_msgs_ticket",
           "columns": [
             "ticket_id"
+          ],
+          "isUnique": false
+        },
+        "idx_ticket_msgs_ticket_id_role": {
+          "name": "idx_ticket_msgs_ticket_id_role",
+          "columns": [
+            "ticket_id",
+            "\"id\" desc",
+            "sender_role"
           ],
           "isUnique": false
         }
@@ -5666,11 +6409,37 @@
           ],
           "isUnique": true
         },
+        "idx_tenant_domains_hostname_lower": {
+          "name": "idx_tenant_domains_hostname_lower",
+          "columns": [
+            "lower(\"hostname\")"
+          ],
+          "isUnique": false
+        },
         "idx_tenant_domains_agent_status": {
           "name": "idx_tenant_domains_agent_status",
           "columns": [
             "agent_id",
-            "status"
+            "status",
+            "\"is_primary\" desc",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_tenant_domains_agent_primary_id": {
+          "name": "idx_tenant_domains_agent_primary_id",
+          "columns": [
+            "agent_id",
+            "\"is_primary\" desc",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
+        "idx_tenant_domains_status_id": {
+          "name": "idx_tenant_domains_status_id",
+          "columns": [
+            "status",
+            "id"
           ],
           "isUnique": false
         }
@@ -5846,6 +6615,13 @@
             "expires_at"
           ],
           "isUnique": false
+        },
+        "idx_tenant_sso_user": {
+          "name": "idx_tenant_sso_user",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -5991,6 +6767,35 @@
             "product_id",
             "spec_id",
             "is_enabled"
+          ],
+          "isUnique": false
+        },
+        "idx_bindings_prod_spec_prio_id": {
+          "name": "idx_bindings_prod_spec_prio_id",
+          "columns": [
+            "product_id",
+            "spec_id",
+            "priority",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_bindings_source_item": {
+          "name": "idx_bindings_source_item",
+          "columns": [
+            "source_id",
+            "upstream_item_id"
+          ],
+          "isUnique": false
+        },
+        "idx_bindings_healthy_enabled": {
+          "name": "idx_bindings_healthy_enabled",
+          "columns": [
+            "is_enabled",
+            "circuit_broken_reason",
+            "source_id",
+            "product_id",
+            "spec_id"
           ],
           "isUnique": false
         }
@@ -6147,6 +6952,14 @@
           "name": "idx_upstream_items_local_prod",
           "columns": [
             "local_product_id"
+          ],
+          "isUnique": false
+        },
+        "idx_upstream_items_source_id": {
+          "name": "idx_upstream_items_source_id",
+          "columns": [
+            "source_id",
+            "id"
           ],
           "isUnique": false
         }
@@ -6381,6 +7194,16 @@
           ],
           "isUnique": false
         },
+        "idx_up_orders_local_purpose_status_id": {
+          "name": "idx_up_orders_local_purpose_status_id",
+          "columns": [
+            "local_order_no",
+            "purpose",
+            "status",
+            "\"id\" desc"
+          ],
+          "isUnique": false
+        },
         "idx_up_orders_status": {
           "name": "idx_up_orders_status",
           "columns": [
@@ -6394,6 +7217,31 @@
             "status",
             "updated_at",
             "id"
+          ],
+          "isUnique": false
+        },
+        "idx_up_orders_source_up_no": {
+          "name": "idx_up_orders_source_up_no",
+          "columns": [
+            "source_id",
+            "upstream_order_no"
+          ],
+          "isUnique": false
+        },
+        "idx_up_orders_source_id": {
+          "name": "idx_up_orders_source_id",
+          "columns": [
+            "source_id",
+            "id"
+          ],
+          "isUnique": false
+        },
+        "idx_up_orders_replace_order": {
+          "name": "idx_up_orders_replace_order",
+          "columns": [
+            "replacement_order_no",
+            "purpose",
+            "status"
           ],
           "isUnique": false
         },
@@ -6711,6 +7559,14 @@
             "creation_intent_key"
           ],
           "isUnique": true
+        },
+        "idx_upstream_sources_status_autosync": {
+          "name": "idx_upstream_sources_status_autosync",
+          "columns": [
+            "status",
+            "auto_sync_enabled"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -6982,6 +7838,14 @@
             "enabled"
           ],
           "isUnique": false
+        },
+        "idx_outbound_webhooks_owner_id": {
+          "name": "idx_outbound_webhooks_owner_id",
+          "columns": [
+            "owner_agent_id",
+            "\"id\" desc"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {},
@@ -6998,6 +7862,212 @@
     "columns": {}
   },
   "internal": {
-    "indexes": {}
+    "indexes": {
+      "idx_agents_slug_lower": {
+        "columns": {
+          "lower(\"slug\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_agents_depth_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_categories_active_owner_sort": {
+        "columns": {
+          "\"owner_agent_id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_cards_prod_status_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_cards_owner_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_cards_owner_prod_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_cards_owner_prod_status_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_products_owner_active": {
+        "columns": {
+          "\"sales_count\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_products_owner_cat_sort": {
+        "columns": {
+          "\"sales_count\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_products_owner_feat_sort": {
+        "columns": {
+          "\"sales_count\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_products_owner_sales": {
+        "columns": {
+          "\"sales_count\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_products_owner_source_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_group_buy_sessions_open_sort": {
+        "columns": {
+          "\"current_size\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_announcements_owner_aud": {
+        "columns": {
+          "\"is_pinned\" desc": {
+            "isExpression": true
+          },
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_announcements_owner_pinned_id": {
+        "columns": {
+          "\"is_pinned\" desc": {
+            "isExpression": true
+          },
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_mail_outbox_order_scene_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_users_status_email_lower": {
+        "columns": {
+          "lower(\"email\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_users_referral_code_upper": {
+        "columns": {
+          "upper(\"referral_code\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_coupons_owner_code_upper": {
+        "columns": {
+          "upper(\"code\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_orders_web_idempotency": {
+        "columns": {
+          "\"checkout_payload_hash\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_payment_intents_selected_card": {
+        "columns": {
+          "(CAST((\"payload_json\" ->> '$.fulfillment.selectedCardId') AS INTEGER))": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_cdks_code_upper": {
+        "columns": {
+          "upper(\"code\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_ticket_msgs_ticket_id_role": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_tenant_domains_hostname_lower": {
+        "columns": {
+          "lower(\"hostname\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_tenant_domains_agent_status": {
+        "columns": {
+          "\"is_primary\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_tenant_domains_agent_primary_id": {
+        "columns": {
+          "\"is_primary\" desc": {
+            "isExpression": true
+          },
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_up_orders_local_purpose_status_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "idx_outbound_webhooks_owner_id": {
+        "columns": {
+          "\"id\" desc": {
+            "isExpression": true
+          }
+        }
+      }
+    }
   }
 }

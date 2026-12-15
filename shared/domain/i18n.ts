@@ -14,19 +14,38 @@ export interface TranslationEntry {
 export type TranslationsMap = Partial<Record<SupportedLocale, TranslationEntry>>;
 
 /**
- * 将各种语言代码（如 zh, zh-cn, zh-TW, zh-HK, en-US, ja-JP, ko-KR）归一化为标准 SupportedLocale
+ * 尝试将单个 BCP-47 语言标签精确映射至平台支持的 5 种语种，不匹配时返回 null（供 Accept-Language 权重协商使用）
  */
-export function normalizeLocale(raw?: LocaleInput): SupportedLocale {
+export function matchSupportedLocale(raw?: LocaleInput): SupportedLocale | null {
   const s = String(raw || '')
     .trim()
-    .toLowerCase();
-  if (!s) return 'zh-CN';
-  if (s === 'zh-tw' || s === 'zh-hk' || s === 'zh-mo' || s === 'zh-hant') return 'zh-TW';
+    .toLowerCase()
+    .replace(/_/g, '-');
+  if (!s) return null;
+  if (
+    s === 'zh-tw' ||
+    s === 'zh-hk' ||
+    s === 'zh-mo' ||
+    s === 'zh-hant' ||
+    s.startsWith('zh-hant-') ||
+    s.startsWith('zh-tw-') ||
+    s.startsWith('zh-hk-') ||
+    s.startsWith('zh-mo-')
+  ) {
+    return 'zh-TW';
+  }
   if (s === 'zh' || s.startsWith('zh-')) return 'zh-CN';
   if (s === 'en' || s.startsWith('en-')) return 'en';
   if (s === 'ja' || s.startsWith('ja-')) return 'ja';
   if (s === 'ko' || s.startsWith('ko-')) return 'ko';
-  return (SUPPORTED_LOCALES as readonly string[]).includes(s) ? (s as SupportedLocale) : 'zh-CN';
+  return (SUPPORTED_LOCALES as readonly string[]).includes(s) ? (s as SupportedLocale) : null;
+}
+
+/**
+ * 将各种语言代码（如 zh, zh-cn, zh-TW, zh-HK, zh-Hant-TW, en-US, ja-JP, ko-KR）归一化为标准 SupportedLocale
+ */
+export function normalizeLocale(raw?: LocaleInput): SupportedLocale {
+  return matchSupportedLocale(raw) ?? 'zh-CN';
 }
 
 function parseTranslationsJson(raw?: string | null): TranslationsMap {

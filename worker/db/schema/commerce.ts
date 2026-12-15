@@ -25,6 +25,13 @@ export const groupBuySessions = sqliteTable(
   (t) => [
     uniqueIndex('uq_group_buy_sessions_code').on(t.code),
     index('idx_group_buy_sessions_prod_status').on(t.siteAgentId, t.productId, t.status, t.expiresAt),
+    index('idx_group_buy_sessions_open_sort').on(
+      t.siteAgentId,
+      t.productId,
+      t.status,
+      t.expiresAt,
+      sql`${t.currentSize} desc`
+    ),
     index('idx_group_buy_sessions_expiry').on(t.status, t.expiresAt),
   ]
 );
@@ -47,6 +54,8 @@ export const groupBuyMembers = sqliteTable(
     uniqueIndex('uq_group_buy_members_order').on(t.orderNo),
     uniqueIndex('uq_group_buy_members_session_user').on(t.sessionId, t.userId),
     index('idx_group_buy_members_session_status').on(t.sessionId, t.status),
+    index('idx_group_buy_members_session_id').on(t.sessionId, t.id),
+    index('idx_group_buy_members_user_id').on(t.userId, t.id),
   ]
 );
 

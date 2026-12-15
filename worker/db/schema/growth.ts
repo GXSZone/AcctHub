@@ -34,7 +34,11 @@ export const affiliateLedgers = sqliteTable(
     status: text('status').notNull().default('settled'),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_affiliate_referrer').on(t.referrerUserId, t.id)]
+  (t) => [
+    index('idx_affiliate_referrer').on(t.referrerUserId, t.id),
+    index('idx_affiliate_buyer').on(t.buyerUserId, t.id),
+    index('idx_affiliate_status_id').on(t.status, t.id),
+  ]
 );
 
 export type PromoTransactionRow = typeof promoTransactions.$inferSelect;

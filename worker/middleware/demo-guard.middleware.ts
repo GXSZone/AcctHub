@@ -10,17 +10,22 @@ const DEMO_SEED_EMAIL_DOMAINS = ['@accthub.dev', '@example.test'];
  */
 const DEMO_RESTRICTED_WRITE_PATTERNS: RegExp[] = [
   /^\/api\/admin\/2fa(\/|$)/,
-  /^\/api\/admin\/risk\/(emergency|ip-blacklist|test-alert)(\/|$)/,
-  /^\/api\/admin\/members\/\d+\/(password|status|revoke-sessions)$/,
-  /^\/api\/admin\/members\/\d+$/,
-  /^\/api\/admin\/mail-config(\/|$)/,
-  /^\/api\/admin\/notify-config(\/|$)/,
+  /^\/api\/admin\/risk\/(config|emergency|ip-blacklist|test-alert)(\/|$)/,
+  /^\/api\/admin\/members\/\d+\/(password|status|revoke-sessions)(\/|$)/,
+  /^\/api\/admin\/members\/\d+(\/|$)/,
+  /^\/api\/admin\/mail-(config|test)(\/|$)/,
+  /^\/api\/admin\/notify-(config|test)(\/|$)/,
+  /^\/api\/admin\/ai(\/|$)/,
+  /^\/api\/admin\/payment-plugins(\/|$)/,
   /^\/api\/admin\/webhooks(\/|$)/,
   /^\/api\/admin\/upstreams(\/|$)/,
   /^\/api\/admin\/domains(\/|$)/,
   /^\/api\/admin\/oauth(\/|$)/,
-  /^\/api\/admin\/saas-(config|policy)$/,
-  /^\/api\/agent\/domain$/,
+  /^\/api\/admin\/saas-(config|policy)(\/|$)/,
+  /^\/api\/agent\/domains?(\/|$)/,
+  /^\/api\/agent\/mail-(config|test)(\/|$)/,
+  /^\/api\/agent\/oauth(\/|$)/,
+  /^\/api\/agent\/payment-plugins(\/|$)/,
 ];
 
 function demoReadonlyError(message: string): AppError {

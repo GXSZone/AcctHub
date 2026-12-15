@@ -1,3 +1,4 @@
+import { matchSupportedLocale } from '../domain/i18n';
 import type { SupportedLocale } from './enums';
 import { buildMultilingualErrorPatterns } from './error-patterns';
 
@@ -225,19 +226,43 @@ export function resolveRequestLocale(
     const rec = headers as Record<string, string | undefined>;
     return (rec[name] || rec[name.toLowerCase()] || '').trim();
   };
-  const explicit = getHeader('X-Lang').toLowerCase();
-  if (explicit === 'zh-tw' || explicit === 'zh-hk' || explicit === 'zh-hant') return 'zh-TW';
-  if (explicit === 'en' || explicit.startsWith('en-')) return 'en';
-  if (explicit === 'ja' || explicit.startsWith('ja-')) return 'ja';
-  if (explicit === 'ko' || explicit.startsWith('ko-')) return 'ko';
-  if (explicit === 'zh' || explicit.startsWith('zh-')) return 'zh-CN';
 
-  const accept = getHeader('Accept-Language').toLowerCase();
-  if (accept.startsWith('zh-tw') || accept.startsWith('zh-hk')) return 'zh-TW';
-  if (accept.startsWith('en')) return 'en';
-  if (accept.startsWith('ja')) return 'ja';
-  if (accept.startsWith('ko')) return 'ko';
-  return 'zh-CN';
+  const explicitMatch = matchSupportedLocale(getHeader('X-Lang'));
+  if (explicitMatch) return explicitMatch;
+
+  const acceptRaw = getHeader('Accept-Language');
+  if (!acceptRaw) return 'zh-CN';
+
+  // RFC 9110 §12.5.4 Accept-Language 多语种标签与 q 权重稳定排序协商（忽略 q=0 与非法权重）
+  const candidates: Array<{ locale: SupportedLocale; q: number; index: number }> = [];
+  const parts = acceptRaw.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const tokens = parts[i].trim().split(';');
+    const langTag = (tokens[0] || '').trim();
+    if (!langTag) continue;
+    let q = 1;
+    let validQ = true;
+    for (let j = 1; j < tokens.length; j++) {
+      const param = tokens[j].trim().toLowerCase();
+      if (param.startsWith('q=')) {
+        const parsed = Number(param.slice(2));
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+          validQ = false;
+        } else {
+          q = parsed;
+        }
+      }
+    }
+    if (!validQ || q <= 0) continue;
+    const matched = matchSupportedLocale(langTag);
+    if (matched) {
+      candidates.push({ locale: matched, q, index: i });
+    }
+  }
+
+  if (candidates.length === 0) return 'zh-CN';
+  candidates.sort((a, b) => (b.q !== a.q ? b.q - a.q : a.index - b.index));
+  return candidates[0].locale;
 }
 
 /**
@@ -250,6 +275,20 @@ export function resolveRequestLang(
   return loc === 'zh-CN' || loc === 'zh-TW' ? 'zh' : 'en';
 }
 
+function isAlreadyInTargetLocaleScript(text: string, locale: SupportedLocale): boolean {
+  if (!text) return false;
+  if (locale === 'en') {
+    return /[A-Za-z]/.test(text) && !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(text);
+  }
+  if (locale === 'ja') {
+    return /[\u3040-\u30ff]/.test(text);
+  }
+  if (locale === 'ko') {
+    return /[\uac00-\ud7af]/.test(text);
+  }
+  return false;
+}
+
 /**
  * 将后端 API 返回的错误消息与错误码按 5 种目标语种进行标准化国际化转换
  */
@@ -257,12 +296,15 @@ export function translateApiErrorMessage(
   rawError: string | undefined,
   code?: string,
   lang: ErrorLang = 'zh-CN',
-  status?: number
+  status?: number,
+  rawErrorZh?: string
 ): string {
   const trimmed = (rawError || '').trim();
+  const sourceZh = (rawErrorZh || '').trim();
   const locale = normalizeErrorLang(lang);
 
   if (locale === 'zh-CN') {
+    if (sourceZh) return sourceZh;
     for (const rule of MULTILINGUAL_ERROR_PATTERNS) {
       if (rule.matchEn) {
         const m = rule.matchEn.exec(trimmed);
@@ -275,22 +317,25 @@ export function translateApiErrorMessage(
     return trimmed || `请求失败 (${status || 400})`;
   }
 
+  const candidateForPattern = sourceZh || trimmed;
   for (const rule of MULTILINGUAL_ERROR_PATTERNS) {
-    const m = rule.matchZh.exec(trimmed) || (rule.matchEn ? rule.matchEn.exec(trimmed) : null);
+    const m =
+      rule.matchZh.exec(candidateForPattern) ||
+      (trimmed !== candidateForPattern ? rule.matchZh.exec(trimmed) : null) ||
+      (rule.matchEn ? rule.matchEn.exec(trimmed) : null);
     if (m) return rule.render(m, locale);
   }
 
+  if (isAlreadyInTargetLocaleScript(trimmed, locale)) {
+    return trimmed;
+  }
+
   if (code && code in ERROR_CODE_I18N) {
-    if (locale === 'en' && trimmed && /^[\x20-\x7E]+$/.test(trimmed)) {
-      return trimmed;
-    }
     return ERROR_CODE_I18N[code as ErrorCode][locale];
   }
 
-  if (locale === 'en' && trimmed && /^[\x20-\x7E]+$/.test(trimmed)) {
-    return trimmed;
-  }
   if (status === 401) return ERROR_CODE_I18N.UNAUTHORIZED[locale];
+  if (status === 402) return ERROR_CODE_I18N.PAYMENT_FAILED[locale];
   if (status === 403) return ERROR_CODE_I18N.FORBIDDEN[locale];
   if (status === 404) return ERROR_CODE_I18N.NOT_FOUND[locale];
   if (status === 409) return ERROR_CODE_I18N.CONFLICT[locale];

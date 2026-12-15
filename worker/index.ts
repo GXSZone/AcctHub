@@ -34,16 +34,28 @@ import { webhooksAdminRoutes, webhooksInboundRoutes } from './domains/webhooks/w
 import { type AppBindings, type Env, isPublicDemoMode, isSandboxEnabled } from './env';
 import { rekeyStoredCredentials } from './infra/credential-rekey';
 import { createDb } from './infra/db';
+import { Errors } from './infra/errors';
 import { logger } from './infra/logger';
 import { drainMailOutbox } from './infra/mail.outbox';
-import { bumpEdgeCacheVersion, createRateLimitMiddleware } from './infra/security';
+import {
+  bumpEdgeCacheVersion,
+  createRateLimitMiddleware,
+  EDGE_CACHE_SKIP_INVALIDATION_HEADER,
+  resolveEdgeCacheInvalidationForPath,
+} from './infra/security';
 import { buildTenantSeoPayload, rewriteHtmlWithTenantSeo } from './infra/seo';
 import { createAdminAuditMiddleware } from './middleware/admin-audit.middleware';
 import { createCorsMiddleware } from './middleware/cors.middleware';
 import { createPublicDemoGuardMiddleware } from './middleware/demo-guard.middleware';
 import { handleGlobalError } from './middleware/error.middleware';
+import {
+  applySecurityHeadersToResponse,
+  createSecurityHeadersMiddleware,
+} from './middleware/security-headers.middleware';
 
 export const app = new Hono<AppBindings>();
+
+app.use('*', createSecurityHeadersMiddleware());
 
 // Request context, DB client, tenant resolution, anti-traceability guard & API error i18n
 app.use('*', async (c, next) => {
@@ -61,14 +73,32 @@ app.use('*', async (c, next) => {
     return c.text('Not Found', 404);
   }
   if (tenant.isUnauthorizedDomain && c.req.path !== '/api/health') {
+    const reqLocale = resolveRequestLocale(c.req.raw.headers);
     const reason = tenant.unauthorizedReason || '当前域名未获平台授权绑定，已拦截访问';
+    const localizedReason = translateApiErrorMessage(reason, 'FORBIDDEN', reqLocale, 403);
     if (c.req.path.startsWith('/api/')) {
-      return c.json({ ok: false, error: reason, code: 'UNAUTHORIZED_DOMAIN' }, 403);
+      return c.json(
+        {
+          ok: false,
+          error: localizedReason,
+          ...(reqLocale !== 'zh-CN' ? { error_zh: reason } : {}),
+          code: 'UNAUTHORIZED_DOMAIN',
+        },
+        403,
+        reqLocale !== 'zh-CN' ? { 'Content-Language': reqLocale } : {}
+      );
     }
+    const headingByLocale = {
+      'zh-CN': '403 · 域名未授权',
+      'zh-TW': '403 · 網域未授權',
+      en: '403 · Domain Not Authorized',
+      ja: '403 · ドメイン未承認',
+      ko: '403 · 승인되지 않은 도메인',
+    } as const;
     return c.html(
-      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Domain Not Authorized</title><style>body{font-family:system-ui,sans-serif;background:#f8f7f4;color:#1c1917;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px}.card{max-width:460px;background:#fff;border:1px solid #e7e5e4;border-radius:16px;padding:28px;text-align:center}h1{font-size:20px;margin:0 0 10px}p{font-size:13px;color:#57534e;line-height:1.6;margin:0}</style></head><body><div class="card"><h1>403 · 域名未授权</h1><p>${reason.replace(/[<>&"]/g, '')}</p></div></body></html>`,
+      `<!doctype html><html lang="${reqLocale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${headingByLocale[reqLocale]}</title><style>body{font-family:system-ui,sans-serif;background:#f8f7f4;color:#1c1917;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px}.card{max-width:460px;background:#fff;border:1px solid #e7e5e4;border-radius:16px;padding:28px;text-align:center}h1{font-size:20px;margin:0 0 10px}p{font-size:13px;color:#57534e;line-height:1.6;margin:0}</style></head><body><div class="card"><main><h1>${headingByLocale[reqLocale]}</h1><p>${localizedReason.replace(/[<>&"]/g, '')}</p></main></div></body></html>`,
       403,
-      { 'Cache-Control': 'no-store' }
+      { 'Cache-Control': 'no-store', 'Content-Language': reqLocale }
     );
   }
   if (
@@ -84,16 +114,26 @@ app.use('*', async (c, next) => {
   }
   await next();
 
-  // 后台与分站写操作成功后立即递增边缘缓存世代号，确保前台 bootstrap 与商品目录秒级生效
+  // 后台、分站与下单写操作成功后按路径与租户粒度精准失效边缘缓存，无关写操作零穿透
   if (
     c.req.method !== 'GET' &&
     c.req.method !== 'HEAD' &&
     c.req.method !== 'OPTIONS' &&
     c.res &&
-    c.res.status < 400 &&
-    (c.req.path.startsWith('/api/admin/') || c.req.path.startsWith('/api/agent/'))
+    c.res.status < 400
   ) {
-    bumpEdgeCacheVersion();
+    const skipInvalidation = c.res.headers.get(EDGE_CACHE_SKIP_INVALIDATION_HEADER) === '1';
+    if (skipInvalidation) {
+      c.res.headers.delete(EDGE_CACHE_SKIP_INVALIDATION_HEADER);
+    } else {
+      const invalidation = resolveEdgeCacheInvalidationForPath(
+        c.req.path,
+        tenant.isSubAgent && tenant.agentId ? tenant.agentId : null
+      );
+      if (invalidation) {
+        bumpEdgeCacheVersion(invalidation);
+      }
+    }
   }
 
   // 当客户端请求非简体中文语种 (X-Lang / Accept-Language: zh-TW | en | ja | ko) 且返回 JSON 错误时，自动对 error 消息执行 5 语种国际化转换
@@ -102,6 +142,7 @@ app.use('*', async (c, next) => {
     reqLocale !== 'zh-CN' &&
     c.res &&
     c.res.status >= 400 &&
+    !c.res.headers.has('Content-Language') &&
     (c.res.headers.get('Content-Type') || '').includes('application/json')
   ) {
     try {
@@ -161,7 +202,7 @@ app.use('/api/admin/*', async (c, next) => {
   c.header('Cache-Control', 'private, no-store');
   const user = await getAuthUser(c.req.raw, c.env, c.get('tenant'));
   if (user?.role !== 'admin') {
-    return c.json({ error: '需要管理员权限（请登录管理员账号）' }, 403);
+    throw Errors.forbidden('需要管理员权限（请登录管理员账号）');
   }
   c.set('user', user);
   await next();
@@ -198,16 +239,22 @@ app.get('*', async (c) => {
   const mainSettings = tenant.isSubAgent
     ? undefined
     : await loadMainBrandSettingsForSeoRepo(c.get('db')).catch(() => undefined);
+  const htmlLocale = resolveRequestLocale(c.req.raw.headers);
   const seo = buildTenantSeoPayload(tenant, c.req.url, mainSettings);
   const html = await assetRes.text();
-  const rewritten = rewriteHtmlWithTenantSeo(html, seo);
+  const rewritten = rewriteHtmlWithTenantSeo(html, seo, htmlLocale);
   const headers = new Headers(assetRes.headers);
   headers.delete('Content-Length');
   headers.set('Cache-Control', 'no-cache');
+  headers.set('Content-Language', htmlLocale);
+  headers.set('Vary', 'Host, Accept-Language');
   return new Response(rewritten, { status: assetRes.status, headers });
 });
 
-app.onError(handleGlobalError);
+app.onError(async (err, c) => {
+  const res = await handleGlobalError(err, c);
+  return applySecurityHeadersToResponse(res, c.env?.APP_ENV?.trim().toLowerCase() === 'production');
+});
 
 /** 隔离执行单个定时任务，避免单一子任务异常阻断后续关键维护任务 */
 export async function runIsolatedScheduledTask(name: string, fn: () => Promise<unknown>): Promise<void> {

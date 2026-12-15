@@ -478,86 +478,97 @@ export async function seedMultiLevelAgentOrdersAndWithdrawals(
     })
     .onConflictDoNothing();
 
-  // 7. 多状态代理提现（pending / paid / rejected）
+  // 7. 多状态代理提现（pending / paid / rejected，严格与生产 'withdraw'/'withdraw_refund' 及 WD-<id> 子账本对齐）
   const existingWd = await db.select({ id: agentWithdrawals.id }).from(agentWithdrawals).limit(1);
   if (existingWd.length === 0) {
-    await applySeedWalletTx(db, {
-      userId: ctx.studioUserId,
-      type: 'withdrawal_freeze',
-      amount: -100,
-      refNo: 'WD-SEED-STUDIO-01',
-      note: '代理佣金提现冻结（待总控审核）',
-      createdAt: offsetSqlTime(-5),
-    });
-    await applySeedWalletTx(db, {
-      userId: ctx.nebulaUserId,
-      type: 'withdrawal_freeze',
-      amount: -200,
-      refNo: 'WD-SEED-NEBULA-02',
-      note: '代理佣金提现打款出账',
-      createdAt: offsetSqlTime(-48),
-    });
-    await applySeedWalletTx(db, {
-      userId: ctx.auroraUserId,
-      type: 'withdrawal_freeze',
-      amount: -50,
-      refNo: 'WD-SEED-AURORA-03',
-      note: '代理佣金提现申请冻结',
-      createdAt: offsetSqlTime(-30),
-    });
-    await applySeedWalletTx(db, {
-      userId: ctx.auroraUserId,
-      type: 'withdrawal_refund',
-      amount: 50,
-      refNo: 'WD-SEED-AURORA-03',
-      note: '提现驳回退回钱包余额',
-      createdAt: offsetSqlTime(-28),
-    });
-    await db.insert(agentWithdrawals).values([
-      {
-        agentId: ctx.studioAgentId,
+    const insertedWds = await db
+      .insert(agentWithdrawals)
+      .values([
+        {
+          agentId: ctx.studioAgentId,
+          userId: ctx.studioUserId,
+          amount: 100,
+          feeRate: 0.02,
+          feeAmount: 2,
+          netAmount: 98,
+          channel: 'alipay',
+          accountInfo: 'studio.pay@accthub.dev',
+          accountName: '林知行',
+          status: 'pending',
+          createdAt: offsetSqlTime(-5),
+        },
+        {
+          agentId: ctx.nebulaAgentId,
+          userId: ctx.nebulaUserId,
+          amount: 200,
+          feeRate: 0.01,
+          feeAmount: 2,
+          netAmount: 198,
+          channel: 'usdt_trc20',
+          accountInfo: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf',
+          accountName: '沈星河',
+          status: 'paid',
+          adminNote: '已通过波场链上打款核验',
+          createdAt: offsetSqlTime(-48),
+          processedAt: offsetSqlTime(-45),
+        },
+        {
+          agentId: ctx.auroraAgentId,
+          userId: ctx.auroraUserId,
+          amount: 50,
+          feeRate: 0.02,
+          feeAmount: 1,
+          netAmount: 49,
+          channel: 'alipay',
+          accountInfo: 'wrong-account-demo',
+          accountName: '陆北辰',
+          status: 'rejected',
+          adminNote: '收款账号信息有误，请核对后重新提交',
+          createdAt: offsetSqlTime(-30),
+          processedAt: offsetSqlTime(-28),
+        },
+      ])
+      .returning({ id: agentWithdrawals.id });
+
+    const [studioWd, nebulaWd, auroraWd] = insertedWds;
+    if (studioWd) {
+      await applySeedWalletTx(db, {
         userId: ctx.studioUserId,
-        amount: 100,
-        feeRate: 0.02,
-        feeAmount: 2,
-        netAmount: 98,
-        channel: 'alipay',
-        accountInfo: 'studio.pay@accthub.dev',
-        accountName: '林知行',
-        status: 'pending',
+        type: 'withdraw',
+        amount: -100,
+        refNo: `WD-${studioWd.id}`,
+        note: '代理佣金提现冻结（待总控审核）',
         createdAt: offsetSqlTime(-5),
-      },
-      {
-        agentId: ctx.nebulaAgentId,
+      });
+    }
+    if (nebulaWd) {
+      await applySeedWalletTx(db, {
         userId: ctx.nebulaUserId,
-        amount: 200,
-        feeRate: 0.01,
-        feeAmount: 2,
-        netAmount: 198,
-        channel: 'usdt_trc20',
-        accountInfo: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf',
-        accountName: '沈星河',
-        status: 'paid',
-        adminNote: '已通过波场链上打款核验',
+        type: 'withdraw',
+        amount: -200,
+        refNo: `WD-${nebulaWd.id}`,
+        note: '代理佣金提现打款出账',
         createdAt: offsetSqlTime(-48),
-        processedAt: offsetSqlTime(-45),
-      },
-      {
-        agentId: ctx.auroraAgentId,
+      });
+    }
+    if (auroraWd) {
+      await applySeedWalletTx(db, {
         userId: ctx.auroraUserId,
-        amount: 50,
-        feeRate: 0.02,
-        feeAmount: 1,
-        netAmount: 49,
-        channel: 'alipay',
-        accountInfo: 'wrong-account-demo',
-        accountName: '陆北辰',
-        status: 'rejected',
-        adminNote: '收款账号信息有误，请核对后重新提交',
+        type: 'withdraw',
+        amount: -50,
+        refNo: `WD-${auroraWd.id}`,
+        note: '代理佣金提现申请冻结',
         createdAt: offsetSqlTime(-30),
-        processedAt: offsetSqlTime(-28),
-      },
-    ]);
+      });
+      await applySeedWalletTx(db, {
+        userId: ctx.auroraUserId,
+        type: 'withdraw_refund',
+        amount: 50,
+        refNo: `WD-${auroraWd.id}`,
+        note: '提现驳回退回钱包余额',
+        createdAt: offsetSqlTime(-28),
+      });
+    }
   }
 
   // 8. 按真实订单与分润账本重算代理汇总统计

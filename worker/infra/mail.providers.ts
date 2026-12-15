@@ -1,16 +1,39 @@
+import { toBase64Utf8 } from './crypto';
 import type { MailMessage, SiteMailConfigRecord } from './mail';
 import { assertSafeMailEndpoint } from './mail.endpoint';
+
+function stripHeaderCrLf(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function formatRfc5322FromHeader(fromName: string, fromEmail: string): string {
+  const cleanEmail = stripHeaderCrLf(fromEmail);
+  const cleanName = stripHeaderCrLf(fromName);
+  if (!cleanName) return cleanEmail;
+  if (/[()<>@,;:\\".[\]]/.test(cleanName)) {
+    const escaped = cleanName.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `"${escaped}" <${cleanEmail}>`;
+  }
+  return `${cleanName} <${cleanEmail}>`;
+}
 
 /** 按所选发信服务商（Resend / Brevo / Mailgun / Custom Webhook）投递邮件 */
 export async function sendEmailViaProvider(
   cfg: SiteMailConfigRecord,
   params: MailMessage
 ): Promise<Response> {
-  const fromDisplay = cfg.from_name ? `${cfg.from_name} <${cfg.from_email}>` : cfg.from_email;
+  const cleanFromEmail = stripHeaderCrLf(cfg.from_email);
+  const cleanFromName = stripHeaderCrLf(cfg.from_name || '');
+  const cleanReplyTo = cfg.reply_to ? stripHeaderCrLf(cfg.reply_to) : '';
+  const cleanTo = stripHeaderCrLf(params.to);
+  const cleanSubject = stripHeaderCrLf(params.subject);
+  const fromDisplay = formatRfc5322FromHeader(cleanFromName, cleanFromEmail);
+  const cleanApiKey = stripHeaderCrLf(cfg.api_key || '');
+
   // Workers 拒绝 redirect: 'error'，手动模式下交由调用方将 3xx 判定为失败。
   const options = { signal: AbortSignal.timeout(10_000), redirect: 'manual' } as const;
   const idempotencyHeader: Record<string, string> = params.idempotencyKey
-    ? { 'Idempotency-Key': params.idempotencyKey }
+    ? { 'Idempotency-Key': stripHeaderCrLf(params.idempotencyKey) }
     : {};
 
   if (cfg.provider === 'resend') {
@@ -19,14 +42,14 @@ export async function sendEmailViaProvider(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.api_key}`,
+        Authorization: `Bearer ${cleanApiKey}`,
         ...idempotencyHeader,
       },
       body: JSON.stringify({
         from: fromDisplay,
-        to: [params.to],
-        ...(cfg.reply_to ? { reply_to: cfg.reply_to } : {}),
-        subject: params.subject,
+        to: [cleanTo],
+        ...(cleanReplyTo ? { reply_to: cleanReplyTo } : {}),
+        subject: cleanSubject,
         html: params.html,
         text: params.text,
       }),
@@ -37,12 +60,12 @@ export async function sendEmailViaProvider(
     return fetch('https://api.brevo.com/v3/smtp/email', {
       ...options,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'api-key': cfg.api_key },
+      headers: { 'Content-Type': 'application/json', 'api-key': cleanApiKey },
       body: JSON.stringify({
-        sender: { name: cfg.from_name || 'Order Delivery', email: cfg.from_email },
-        to: [{ email: params.to }],
-        ...(cfg.reply_to ? { replyTo: { email: cfg.reply_to } } : {}),
-        subject: params.subject,
+        sender: { name: cleanFromName || 'Order Delivery', email: cleanFromEmail },
+        to: [{ email: cleanTo }],
+        ...(cleanReplyTo ? { replyTo: { email: cleanReplyTo } } : {}),
+        subject: cleanSubject,
         htmlContent: params.html,
         textContent: params.text,
       }),
@@ -52,9 +75,9 @@ export async function sendEmailViaProvider(
   if (cfg.provider === 'mailgun') {
     const form = new URLSearchParams();
     form.set('from', fromDisplay);
-    form.set('to', params.to);
-    if (cfg.reply_to) form.set('h:Reply-To', cfg.reply_to);
-    form.set('subject', params.subject);
+    form.set('to', cleanTo);
+    if (cleanReplyTo) form.set('h:Reply-To', cleanReplyTo);
+    form.set('subject', cleanSubject);
     form.set('html', params.html);
     form.set('text', params.text);
     const base = cfg.api_endpoint
@@ -64,7 +87,7 @@ export async function sendEmailViaProvider(
       ...options,
       method: 'POST',
       headers: {
-        Authorization: `Basic ${btoa(`api:${cfg.api_key}`)}`,
+        Authorization: `Basic ${toBase64Utf8(`api:${cleanApiKey}`)}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: form.toString(),
@@ -72,17 +95,17 @@ export async function sendEmailViaProvider(
   }
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...idempotencyHeader };
-  if (cfg.api_key) headers.Authorization = `Bearer ${cfg.api_key}`;
+  if (cleanApiKey) headers.Authorization = `Bearer ${cleanApiKey}`;
   return fetch(assertSafeMailEndpoint(cfg.api_endpoint), {
     ...options,
     method: 'POST',
     headers,
     body: JSON.stringify({
-      from_name: cfg.from_name,
-      from_email: cfg.from_email,
-      reply_to: cfg.reply_to || cfg.from_email,
-      to: params.to,
-      subject: params.subject,
+      from_name: cleanFromName,
+      from_email: cleanFromEmail,
+      reply_to: cleanReplyTo || cleanFromEmail,
+      to: cleanTo,
+      subject: cleanSubject,
       html: params.html,
       text: params.text,
       scene: params.scene,

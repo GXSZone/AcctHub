@@ -35,6 +35,12 @@ export const users = sqliteTable(
   (t) => [
     uniqueIndex('uq_users_site_email').on(t.siteAgentId, t.email),
     uniqueIndex('idx_users_referral_code').on(t.referralCode).where(sql`${t.referralCode} IS NOT NULL`),
+    index('idx_users_site_id').on(t.siteAgentId, t.id),
+    index('idx_users_status_email_lower').on(t.status, sql`lower(${t.email})`),
+    index('idx_users_role_status_id').on(t.role, t.status, t.id),
+    index('idx_users_status_id').on(t.status, t.id),
+    index('idx_users_referral_code_upper').on(sql`upper(${t.referralCode})`),
+    index('idx_users_referred_by').on(t.referredByUserId),
   ]
 );
 
@@ -49,7 +55,10 @@ export const userSessions = sqliteTable(
     sessionVersion: integer('session_version').notNull(),
     expiresAt: integer('expires_at').notNull(),
   },
-  (t) => [index('idx_user_sessions_user_expiry').on(t.userId, t.expiresAt)]
+  (t) => [
+    index('idx_user_sessions_user_expiry').on(t.userId, t.expiresAt),
+    index('idx_user_sessions_expires').on(t.expiresAt),
+  ]
 );
 
 /** 用户登录审计日志表 */
@@ -62,7 +71,10 @@ export const userLoginLogs = sqliteTable(
     userAgent: text('user_agent').notNull().default(''),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_login_logs_user').on(t.userId)]
+  (t) => [
+    index('idx_login_logs_user').on(t.userId),
+    index('idx_login_logs_user_ip_time').on(t.userId, t.ip, t.createdAt),
+  ]
 );
 
 /** 前台与下级代理公告表（支持 translations_json 5 语种扩展） */
@@ -82,7 +94,16 @@ export const announcements = sqliteTable(
     isActive: integer('is_active').notNull().default(1),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_announcements_owner_aud').on(t.ownerAgentId, t.audience, t.isActive)]
+  (t) => [
+    index('idx_announcements_owner_aud').on(
+      t.ownerAgentId,
+      t.audience,
+      t.isActive,
+      sql`${t.isPinned} desc`,
+      sql`${t.id} desc`
+    ),
+    index('idx_announcements_owner_pinned_id').on(t.ownerAgentId, sql`${t.isPinned} desc`, sql`${t.id} desc`),
+  ]
 );
 
 /** 帮助中心文章表（按 owner_agent_id 隔离，0 为平台通用文章，>0 为分站专属文章） */
@@ -101,7 +122,10 @@ export const helpArticles = sqliteTable(
     isActive: integer('is_active').notNull().default(1),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_help_articles_owner').on(t.ownerAgentId, t.isActive, t.sortOrder)]
+  (t) => [
+    index('idx_help_articles_owner').on(t.ownerAgentId, t.isActive, t.sortOrder, t.id),
+    index('idx_help_articles_owner_sort').on(t.ownerAgentId, t.sortOrder, t.id),
+  ]
 );
 
 /** 支付网关插件配置表 */
@@ -173,7 +197,16 @@ export const mailOutbox = sqliteTable(
   (t) => [
     uniqueIndex('uq_mail_outbox_event').on(t.ownerAgentId, t.eventKey),
     index('idx_mail_outbox_due').on(t.status, t.nextAttemptAt, t.leaseUntil),
+    index('idx_mail_outbox_due_order').on(t.status, t.nextAttemptAt, t.id),
     index('idx_mail_outbox_order').on(t.orderId, t.scene),
+    index('idx_mail_outbox_order_scene_id').on(
+      t.orderId,
+      t.scene,
+      sql`${t.id} desc`,
+      t.ownerAgentId,
+      t.status
+    ),
+    index('idx_mail_outbox_order_owner_status_id').on(t.orderId, t.ownerAgentId, t.status, t.id),
   ]
 );
 
@@ -199,6 +232,9 @@ export const adminAuditLogs = sqliteTable(
   (t) => [
     index('idx_admin_audit_action').on(t.action, t.id),
     index('idx_admin_audit_actor').on(t.actorUserId, t.id),
+    index('idx_admin_audit_target').on(t.targetType, t.targetId, t.id),
+    index('idx_admin_audit_target_type_id').on(t.targetType, t.id),
+    index('idx_admin_audit_created_id').on(t.createdAt, t.id),
   ]
 );
 

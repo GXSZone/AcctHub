@@ -91,8 +91,8 @@ export function evaluateFlashSale(
     return { enabled: false, status: 'none', price: null, start_at: '', end_at: '', limit, sold, remaining };
   }
 
-  const startMs = startAt ? Date.parse(startAt) : 0;
-  const endMs = Date.parse(endAt);
+  const startMs = startAt ? parseUtcDateTimeMs(startAt) : 0;
+  const endMs = parseUtcDateTimeMs(endAt);
   if (!Number.isFinite(endMs)) {
     return { enabled: false, status: 'none', price: null, start_at: '', end_at: '', limit, sold, remaining };
   }

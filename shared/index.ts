@@ -20,6 +20,7 @@ export * from './contracts/tenant.contract';
 export * from './contracts/ticket.contract';
 export * from './contracts/upstream.contract';
 export * from './domain/commerce-modes';
+export * from './domain/csv';
 export * from './domain/i18n';
 export * from './domain/money';
 export * from './domain/pricing';

@@ -48,7 +48,10 @@ export const passwordResetCodes = sqliteTable(
     usedAt: text('used_at'),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_pwd_reset_email_site').on(t.siteAgentId, t.email, t.id)]
+  (t) => [
+    index('idx_pwd_reset_email_site').on(t.siteAgentId, t.email, t.id),
+    index('idx_pwd_reset_user_unused').on(t.userId, t.usedAt),
+  ]
 );
 
 export type IpBlacklistRow = typeof ipBlacklist.$inferSelect;

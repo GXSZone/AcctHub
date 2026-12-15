@@ -4,16 +4,20 @@ import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-or
 const nowSql = sql`(datetime('now'))`;
 
 /** 商品大类分组表 */
-export const categoryGroups = sqliteTable('category_groups', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  slug: text('slug').notNull().unique(),
-  name: text('name').notNull(),
-  nameEn: text('name_en').notNull().default(''),
-  sortOrder: integer('sort_order').notNull().default(0),
-  isCollapsible: integer('is_collapsible').notNull().default(1),
-  isActive: integer('is_active').notNull().default(1),
-  createdAt: text('created_at').notNull().default(nowSql),
-});
+export const categoryGroups = sqliteTable(
+  'category_groups',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    slug: text('slug').notNull().unique(),
+    name: text('name').notNull(),
+    nameEn: text('name_en').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isCollapsible: integer('is_collapsible').notNull().default(1),
+    isActive: integer('is_active').notNull().default(1),
+    createdAt: text('created_at').notNull().default(nowSql),
+  },
+  (t) => [index('idx_category_groups_active_sort').on(t.isActive, t.sortOrder, t.id)]
+);
 
 /** 商品子分类表 */
 export const categories = sqliteTable(
@@ -37,6 +41,11 @@ export const categories = sqliteTable(
   (t) => [
     uniqueIndex('uq_categories_owner_slug').on(t.ownerAgentId, t.slug),
     index('idx_categories_group_sort').on(t.groupId, t.sortOrder),
+    index('idx_categories_owner_sort').on(t.ownerAgentId, t.sortOrder, t.id),
+    index('idx_categories_owner_group_sort').on(t.ownerAgentId, t.groupId, t.sortOrder, t.id),
+    index('idx_categories_active_sort').on(t.isActive, t.sortOrder, t.id),
+    index('idx_categories_active_owner_sort').on(t.isActive, sql`${t.ownerAgentId} desc`, t.sortOrder, t.id),
+    index('idx_categories_slug').on(t.slug),
   ]
 );
 
@@ -106,9 +115,52 @@ export const products = sqliteTable(
   },
   (t) => [
     uniqueIndex('uq_products_owner_slug').on(t.ownerAgentId, t.slug),
-    index('idx_products_owner_active').on(t.ownerAgentId, t.isActive, t.sortOrder),
+    index('idx_products_owner_active').on(
+      t.ownerAgentId,
+      t.isActive,
+      t.isHidden,
+      t.sortOrder,
+      sql`${t.salesCount} desc`,
+      t.id
+    ),
+    index('idx_products_owner_cat_sort').on(
+      t.ownerAgentId,
+      t.isActive,
+      t.isHidden,
+      t.categoryId,
+      t.sortOrder,
+      sql`${t.salesCount} desc`,
+      t.id
+    ),
+    index('idx_products_owner_feat_sort').on(
+      t.ownerAgentId,
+      t.isActive,
+      t.isHidden,
+      t.isFeatured,
+      t.sortOrder,
+      sql`${t.salesCount} desc`,
+      t.id
+    ),
+    index('idx_products_owner_sales').on(
+      t.ownerAgentId,
+      t.isActive,
+      t.isHidden,
+      sql`${t.salesCount} desc`,
+      t.id
+    ),
+    index('idx_products_bootstrap_counts').on(
+      t.ownerAgentId,
+      t.isActive,
+      t.isHidden,
+      t.categoryId,
+      t.isFeatured,
+      t.id
+    ),
     index('idx_products_cat_active').on(t.categoryId, t.isActive, t.sortOrder),
     index('idx_products_featured').on(t.isFeatured, t.isActive),
+    index('idx_products_owner_sort_id').on(t.ownerAgentId, t.sortOrder, t.id),
+    index('idx_products_owner_source_id').on(t.ownerAgentId, t.productSource, sql`${t.id} desc`),
+    index('idx_products_upstream_source').on(t.upstreamSourceId),
   ]
 );
 
@@ -133,9 +185,23 @@ export const productCards = sqliteTable(
   },
   (t) => [
     index('idx_cards_prod_spec_status').on(t.productId, t.specId, t.status),
+    index('idx_cards_status_prod_spec_loop').on(t.status, t.productId, t.specId, t.isLoop),
+    index('idx_cards_order_no').on(t.orderNo),
     index('idx_cards_selectable').on(t.productId, t.specId, t.status, t.publicLabel),
     uniqueIndex('uq_product_cards_fingerprint').on(t.productId, t.credentialFingerprint),
     index('idx_product_cards_upstream_purchase').on(t.upstreamPurchaseId),
+    index('idx_cards_prod_id').on(t.productId, t.id),
+    index('idx_cards_prod_status_id').on(t.productId, t.status, sql`${t.id} desc`),
+    index('idx_cards_owner_id').on(t.ownerAgentId, sql`${t.id} desc`),
+    index('idx_cards_owner_prod_id').on(t.ownerAgentId, t.productId, sql`${t.id} desc`),
+    index('idx_cards_owner_prod_status_id').on(t.ownerAgentId, t.productId, t.status, sql`${t.id} desc`),
+    index('idx_cards_owner_status_prod_spec_loop').on(
+      t.ownerAgentId,
+      t.status,
+      t.productId,
+      t.specId,
+      t.isLoop
+    ),
   ]
 );
 

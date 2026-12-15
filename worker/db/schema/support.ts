@@ -22,7 +22,12 @@ export const supportTickets = sqliteTable(
   },
   (t) => [
     index('idx_tickets_site_status').on(t.siteAgentId, t.status),
+    index('idx_tickets_site_updated').on(t.siteAgentId, t.updatedAt, t.id),
+    index('idx_tickets_status_updated').on(t.status, t.updatedAt, t.id),
+    index('idx_tickets_user_site_updated').on(t.userId, t.siteAgentId, t.updatedAt, t.id),
+    index('idx_tickets_user_status').on(t.userId, t.status),
     index('idx_tickets_order').on(t.orderNo),
+    index('idx_tickets_order_cat_status').on(t.orderNo, t.category, t.status),
   ]
 );
 
@@ -37,7 +42,10 @@ export const ticketMessages = sqliteTable(
     content: text('content').notNull(),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_ticket_msgs_ticket').on(t.ticketId)]
+  (t) => [
+    index('idx_ticket_msgs_ticket').on(t.ticketId),
+    index('idx_ticket_msgs_ticket_id_role').on(t.ticketId, sql`${t.id} desc`, t.senderRole),
+  ]
 );
 
 /** 会员加密 2FA TOTP 凭证保险箱表 */

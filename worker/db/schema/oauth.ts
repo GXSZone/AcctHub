@@ -41,7 +41,10 @@ export const oauthAuthStates = sqliteTable(
     expiresAt: integer('expires_at').notNull(),
     usedAt: integer('used_at'),
   },
-  (t) => [index('idx_oauth_states_expires').on(t.expiresAt)]
+  (t) => [
+    index('idx_oauth_states_expires').on(t.expiresAt),
+    index('idx_oauth_states_bind_user').on(t.bindUserId).where(sql`${t.bindUserId} IS NOT NULL`),
+  ]
 );
 
 /** OAuth 回调核销一次性短票据表（60 秒有效、CAS 防重放） */
@@ -57,7 +60,7 @@ export const oauthExchangeTickets = sqliteTable(
     expiresAt: integer('expires_at').notNull(),
     usedAt: integer('used_at'),
   },
-  (t) => [index('idx_oauth_tickets_expires').on(t.expiresAt)]
+  (t) => [index('idx_oauth_tickets_expires').on(t.expiresAt), index('idx_oauth_tickets_user').on(t.userId)]
 );
 
 export type UserOauthIdentityRow = typeof userOauthIdentities.$inferSelect;

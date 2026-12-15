@@ -62,11 +62,13 @@ export const authResetPasswordSchema = z.object({
     .trim()
     .regex(/^\d{6}$/, '请输入 6 位数字验证码'),
   new_password: z.string().min(8, '新密码至少 8 位').max(128),
+  totp_code: z.string().trim().max(12).optional(),
 });
 
 export const authChangePasswordSchema = z.object({
   current_password: z.string().min(1, '请输入当前密码').max(128),
   new_password: z.string().min(8, '新密码至少 8 位').max(128),
+  totp_code: z.string().trim().max(12).optional(),
 });
 
 export const adminResetMemberPasswordSchema = z.object({

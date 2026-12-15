@@ -20,7 +20,10 @@ export const outboundWebhooks = sqliteTable(
     lastTriggeredAt: text('last_triggered_at'),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_outbound_webhooks_owner_enabled').on(t.ownerAgentId, t.enabled)]
+  (t) => [
+    index('idx_outbound_webhooks_owner_enabled').on(t.ownerAgentId, t.enabled),
+    index('idx_outbound_webhooks_owner_id').on(t.ownerAgentId, sql`${t.id} desc`),
+  ]
 );
 
 export type OutboundWebhookRow = typeof outboundWebhooks.$inferSelect;

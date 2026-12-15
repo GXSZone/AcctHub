@@ -16,7 +16,12 @@ export const walletTransactions = sqliteTable(
     note: text('note').notNull().default(''),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_wallet_tx_user').on(t.userId, t.id)]
+  (t) => [
+    index('idx_wallet_tx_user').on(t.userId, t.id),
+    index('idx_wallet_tx_user_type_id').on(t.userId, t.type, t.id),
+    index('idx_wallet_tx_type_ref').on(t.type, t.refNo),
+    index('idx_wallet_tx_ref').on(t.refNo),
+  ]
 );
 
 /** 优惠券表（按 owner_agent_id 租户隔离，不同分站可使用同名券码） */
@@ -36,7 +41,11 @@ export const coupons = sqliteTable(
     isActive: integer('is_active').notNull().default(1),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [uniqueIndex('uq_coupons_owner_code').on(t.ownerAgentId, t.code)]
+  (t) => [
+    uniqueIndex('uq_coupons_owner_code').on(t.ownerAgentId, t.code),
+    index('idx_coupons_owner_id').on(t.ownerAgentId, t.id),
+    index('idx_coupons_owner_code_upper').on(t.ownerAgentId, sql`upper(${t.code})`, t.isActive, t.id),
+  ]
 );
 
 /** 充值卡密 CDK 表 */
@@ -53,7 +62,10 @@ export const rechargeCdks = sqliteTable(
     batchNote: text('batch_note').notNull().default(''),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_cdks_status').on(t.status)]
+  (t) => [
+    index('idx_cdks_status').on(t.status, t.usedAt),
+    index('idx_cdks_code_upper').on(sql`upper(${t.code})`),
+  ]
 );
 
 /** 会员/代理充值升级记录表 */
@@ -67,7 +79,10 @@ export const rechargeRecords = sqliteTable(
     unlockedTierName: text('unlocked_tier_name').notNull().default(''),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_recharge_user').on(t.userId)]
+  (t) => [
+    index('idx_recharge_user').on(t.userId),
+    index('idx_recharge_created_amount').on(t.createdAt, t.amount),
+  ]
 );
 
 /** 订单主表（含下单时固化的质保快照与异步支付关联） */
@@ -131,9 +146,35 @@ export const orders = sqliteTable(
     index('idx_orders_email').on(t.contactEmail),
     index('idx_orders_status').on(t.status),
     index('idx_orders_user_site_page').on(t.userId, t.agentId, t.id),
+    index('idx_orders_user_id').on(t.userId, t.id),
+    index('idx_orders_status_created').on(t.status, t.createdAt),
     index('idx_orders_buyer_ip').on(t.buyerIp, t.createdAt),
     index('idx_orders_group_buy_session').on(t.groupBuySessionId),
+    index('idx_orders_payment_intent').on(t.paymentIntentNo),
+    index('idx_orders_status_expiry').on(t.status, t.paymentExpiresAt),
     index('idx_orders_renewal_scan').on(t.status, t.renewalRemindedAt, t.deliveredAt),
+    index('idx_orders_payment_method_id').on(t.paymentMethod, t.id),
+    index('idx_orders_status_pay_id').on(t.status, t.paymentMethod, t.id),
+    index('idx_orders_agent_status_id').on(t.agentId, t.status, t.id),
+    index('idx_orders_owner_id').on(t.productOwnerAgentId, t.id),
+    index('idx_orders_owner_created_status').on(t.productOwnerAgentId, t.createdAt, t.status),
+    index('idx_orders_web_idempotency').on(
+      t.channel,
+      t.idempotencyKey,
+      t.agentId,
+      sql`${t.checkoutPayloadHash} desc`
+    ),
+    index('idx_orders_upstream_spend_time')
+      .on(t.createdAt, t.upstreamCostTotal)
+      .where(sql`${t.upstreamCostTotal} > 0`),
+    index('idx_orders_fulfill_status_agg').on(
+      t.fulfillmentSource,
+      t.status,
+      t.totalAmount,
+      t.commissionAmount,
+      t.upstreamCostTotal
+    ),
+    index('idx_orders_product_id').on(t.productId),
     uniqueIndex('uq_orders_public_order_no').on(t.publicOrderNo),
     uniqueIndex('uq_orders_main_checkout_key')
       .on(t.idempotencyKey)
@@ -181,6 +222,30 @@ export const paymentIntents = sqliteTable(
   (t) => [
     index('idx_payment_intents_biz').on(t.bizType, t.bizRef),
     index('idx_payment_intents_provider_status_amt').on(t.provider, t.status, t.payAmount),
+    index('idx_payment_intents_status_expiry').on(t.status, t.expiresAt),
+    index('idx_payment_intents_user_id').on(t.userId, t.id),
+    index('idx_payment_intents_biz_owner_id').on(t.bizType, t.paymentOwnerAgentId, t.id),
+    index('idx_payment_intents_status_owner_biz_amt').on(
+      t.status,
+      t.paymentOwnerAgentId,
+      t.bizType,
+      t.amountCny,
+      t.paidAt,
+      t.createdAt
+    ),
+    index('idx_payment_intents_recoverable')
+      .on(t.status, t.id)
+      .where(sql`${t.status} = 'paid' AND ${t.fulfillStatus} <> 'done'`),
+    index('idx_payment_intents_selected_card')
+      .on(
+        t.bizType,
+        sql`(CAST((${t.payloadJson} ->> '$.fulfillment.selectedCardId') AS INTEGER))`,
+        t.status,
+        t.expiresAt
+      )
+      .where(
+        sql`${t.bizType} = 'order' AND CAST((${t.payloadJson} ->> '$.fulfillment.selectedCardId') AS INTEGER) > 0`
+      ),
     uniqueIndex('uq_payment_intents_provider_trade')
       .on(t.provider, t.providerTradeNo)
       .where(sql`${t.status} = 'paid' AND ${t.providerTradeNo} <> ''`),

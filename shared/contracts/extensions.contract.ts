@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import {
+  BUSINESS_WEBHOOK_EVENTS,
+  type BusinessWebhookEvent,
+  DISPLAY_CURRENCIES,
+  type DisplayCurrency,
+} from '../constants/enums';
 
-export const BUSINESS_WEBHOOK_EVENTS = ['order.created', 'order.delivered', 'order.refunded'] as const;
-export type BusinessWebhookEvent = (typeof BUSINESS_WEBHOOK_EVENTS)[number];
-
-export const DISPLAY_CURRENCIES = ['CNY', 'USD', 'HKD', 'JPY', 'KRW'] as const;
-export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
+export { BUSINESS_WEBHOOK_EVENTS, type BusinessWebhookEvent, DISPLAY_CURRENCIES, type DisplayCurrency };
 
 export const createOutboundWebhookSchema = z.object({
   name: z.string().trim().min(1, '请填写 Webhook 名称').max(64),
@@ -15,10 +17,16 @@ export const createOutboundWebhookSchema = z.object({
   allow_fulfill_override: z.boolean().optional().default(false),
 });
 
-export const updateOutboundWebhookSchema = createOutboundWebhookSchema.partial();
+export const updateOutboundWebhookSchema = createOutboundWebhookSchema.partial().extend({
+  clear_secret: z.boolean().optional(),
+});
 
 export const admin2FaEnableSchema = z.object({
-  secret: z.string().trim().min(16).max(64),
+  secret: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase().replace(/[\s-]+/g, ''))
+    .refine((v) => /^[A-Z2-7]{16,64}$/.test(v), 'TOTP 密钥必须为 16~64 位合法 Base32 字符（A-Z、2-7）'),
   code: z
     .string()
     .trim()

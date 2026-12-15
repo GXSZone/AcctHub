@@ -29,7 +29,10 @@ export const tenantDomains = sqliteTable(
   },
   (t) => [
     uniqueIndex('uq_tenant_domains_hostname').on(t.hostname),
-    index('idx_tenant_domains_agent_status').on(t.agentId, t.status),
+    index('idx_tenant_domains_hostname_lower').on(sql`lower(${t.hostname})`),
+    index('idx_tenant_domains_agent_status').on(t.agentId, t.status, sql`${t.isPrimary} desc`, t.id),
+    index('idx_tenant_domains_agent_primary_id').on(t.agentId, sql`${t.isPrimary} desc`, sql`${t.id} desc`),
+    index('idx_tenant_domains_status_id').on(t.status, t.id),
   ]
 );
 
@@ -63,7 +66,7 @@ export const tenantSsoTickets = sqliteTable(
     usedAt: integer('used_at'),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_tenant_sso_expiry').on(t.expiresAt)]
+  (t) => [index('idx_tenant_sso_expiry').on(t.expiresAt), index('idx_tenant_sso_user').on(t.userId)]
 );
 
 /**

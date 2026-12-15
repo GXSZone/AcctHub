@@ -94,6 +94,19 @@ function applyCostFloor(candidateUnit: number, baseUnitPrice: number, costPrice?
   return { price: roundCurrency(candidateUnit), clamped: false };
 }
 
+function resolveRuleUnitPrice(params: {
+  baseUnit: number;
+  rule: ProductTierPricingRule;
+  costPrice?: number | null;
+  tierUnitPrices?: BulkTierUnitPrices;
+}) {
+  const discounted = roundCurrency(params.baseUnit * params.rule.discount_rate);
+  const quoted = params.tierUnitPrices?.[params.rule.min_qty];
+  return quoted === undefined
+    ? applyCostFloor(discounted, params.baseUnit, params.costPrice)
+    : { price: quoted, clamped: quoted > discounted };
+}
+
 /** 计算给定基准单价与购买数量下命中的阶梯批发价及下一档凑单引导 */
 export function evaluateBulkTierPricing(params: {
   baseUnitPrice: number;
@@ -119,22 +132,25 @@ export function evaluateBulkTierPricing(params: {
 
   let tierUnitPrice = baseUnit;
   let costClamped = false;
-  const priceForRule = (rule: ProductTierPricingRule) => {
-    const discounted = roundCurrency(baseUnit * rule.discount_rate);
-    const quoted = params.tierUnitPrices?.[rule.min_qty];
-    return quoted === undefined
-      ? applyCostFloor(discounted, baseUnit, params.costPrice)
-      : { price: quoted, clamped: quoted > discounted };
-  };
   if (appliedTier) {
-    const floored = priceForRule(appliedTier);
+    const floored = resolveRuleUnitPrice({
+      baseUnit,
+      rule: appliedTier,
+      costPrice: params.costPrice,
+      tierUnitPrices: params.tierUnitPrices,
+    });
     tierUnitPrice = floored.price;
     costClamped = floored.clamped;
   }
 
   const nextTier = nextTierRule
     ? (() => {
-        const projected = priceForRule(nextTierRule).price;
+        const projected = resolveRuleUnitPrice({
+          baseUnit,
+          rule: nextTierRule,
+          costPrice: params.costPrice,
+          tierUnitPrices: params.tierUnitPrices,
+        }).price;
         return {
           min_qty: nextTierRule.min_qty,
           discount_rate: nextTierRule.discount_rate,
@@ -150,7 +166,7 @@ export function evaluateBulkTierPricing(params: {
 /**
  * 前后端同源最终单价裁决引擎：
  * - 普通会员：直接应用阶梯批发折后价（带成本底线保护）；
- * - 认证代理：在「代理等级折后价」与「阶梯批发折后价」之间择低生效，绝不叠折亏本。
+ * - 认证代理：在「代理等级折后价」与「阶梯批发折后价」之间择低生效，绝不叠折亏本，且仅引导严格更低价的未来阶梯。
  */
 export function resolveEffectiveUnitPrice(params: {
   retailUnitPrice: number;
@@ -162,10 +178,12 @@ export function resolveEffectiveUnitPrice(params: {
   hasCustomAgentOverride?: boolean;
 }): EffectiveUnitPriceResult {
   const retailUnit = Math.max(0, roundCurrency(params.retailUnitPrice));
+  const qty = Math.max(1, Math.floor(params.quantity || 1));
+  const sorted = normalizeTierPricingRules(params.tiers);
   const bulk = evaluateBulkTierPricing({
     baseUnitPrice: retailUnit,
-    quantity: params.quantity,
-    tiers: params.tiers,
+    quantity: qty,
+    tiers: sorted,
     costPrice: params.costPrice,
     tierUnitPrices: params.tierUnitPrices,
   });
@@ -203,16 +221,37 @@ export function resolveEffectiveUnitPrice(params: {
       unitPrice: bulk.tierUnitPrice,
       appliedMode: 'bulk_tier',
       appliedBulkTier: bulk.appliedTier,
-      nextBulkTier: bulk.nextTier,
+      nextBulkTier:
+        bulk.nextTier && bulk.nextTier.projected_unit_price < bulk.tierUnitPrice ? bulk.nextTier : null,
       costClamped: bulk.costClamped,
     };
+  }
+
+  let cheaperNext: BulkTierEvaluationResult['nextTier'] = null;
+  for (const rule of sorted) {
+    if (rule.min_qty <= qty) continue;
+    const projected = resolveRuleUnitPrice({
+      baseUnit: retailUnit,
+      rule,
+      costPrice: params.costPrice,
+      tierUnitPrices: params.tierUnitPrices,
+    }).price;
+    if (projected < agentUnit) {
+      cheaperNext = {
+        min_qty: rule.min_qty,
+        discount_rate: rule.discount_rate,
+        remaining_qty: Math.max(1, rule.min_qty - qty),
+        projected_unit_price: projected,
+      };
+      break;
+    }
   }
 
   return {
     unitPrice: agentUnit,
     appliedMode: 'agent_tier',
     appliedBulkTier: null,
-    nextBulkTier: bulk.nextTier,
+    nextBulkTier: cheaperNext,
     costClamped: false,
   };
 }

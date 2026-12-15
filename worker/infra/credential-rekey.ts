@@ -5,17 +5,24 @@ import {
   agents,
   mailOutbox,
   orders,
+  outboundWebhooks,
   paymentPlugins,
   productCards,
   siteMailConfigs,
   siteSettings,
   upstreamOrders,
   upstreamSources,
+  users,
   userTotpVault,
 } from '../db/schema/index';
 import { rekeyAiCredential } from '../domains/ai/ai.service';
 import type { Env } from '../env';
-import { INVENTORY_CREDENTIAL_SCOPE, readStoredCredential } from './credential-storage';
+import {
+  INVENTORY_CREDENTIAL_SCOPE,
+  readScopedVaultCredential,
+  readStoredCredential,
+  sealScopedVaultCredential,
+} from './credential-storage';
 import { activeDataKeyVersion, encryptSecret, keyedDataDigest } from './crypto';
 import { createDb } from './db';
 import { rekeyPaymentPluginConfig } from './payment-credential-storage';
@@ -36,6 +43,14 @@ const scope =
   async (env, row) => {
     const purposeScope = withOwner ? `${purpose}:${row.owner}` : purpose;
     return encryptSecret(env, await readStoredCredential(env, row.previous, purposeScope), purposeScope);
+  };
+
+const scopedFromVault =
+  (purpose: string): Target['seal'] =>
+  async (env, row) => {
+    const purposeScope = `${purpose}:${row.owner}`;
+    const plain = await readScopedVaultCredential(env, row.previous, purposeScope);
+    return sealScopedVaultCredential(env, purposeScope, plain);
   };
 
 function paymentPluginsNeedRekey(activePrefix: string) {
@@ -59,18 +74,32 @@ function paymentPluginsNeedRekey(activePrefix: string) {
 const targets: Target[] = [
   { table: agents, field: 'apiKeyEnc', key: agents.id, owner: agents.id, seal: scope('vault') },
   {
+    table: users,
+    field: 'totpSecretEnc',
+    key: users.id,
+    owner: users.id,
+    seal: scope('admin-totp', true),
+  },
+  {
     table: userTotpVault,
     field: 'encryptedSecret',
     key: userTotpVault.id,
-    owner: userTotpVault.id,
-    seal: scope('vault'),
+    owner: userTotpVault.userId,
+    seal: scopedFromVault('user-totp'),
   },
   {
     table: siteMailConfigs,
     field: 'apiKeyEncrypted',
     key: siteMailConfigs.ownerAgentId,
     owner: siteMailConfigs.ownerAgentId,
-    seal: scope('vault'),
+    seal: scopedFromVault('site-mail-key'),
+  },
+  {
+    table: outboundWebhooks,
+    field: 'secretEnc',
+    key: outboundWebhooks.id,
+    owner: outboundWebhooks.ownerAgentId,
+    seal: scopedFromVault('outbound-webhook'),
   },
   ...['apiKeyEnc', 'apiSecretEnc', 'webhookSecretEnc', 'proxyRelayTokenEnc'].map((field) => ({
     table: upstreamSources,

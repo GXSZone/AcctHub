@@ -1,5 +1,11 @@
 import type { SupportedLocale } from './enums';
 import type { ErrorCode, ErrorI18nEntry } from './error-codes';
+import { buildCommerceAndSaasErrorPatterns } from './error-patterns.commerce';
+import { buildExtendedMultilingualErrorPatterns } from './error-patterns.extended';
+import { buildGovernanceMultilingualErrorPatterns } from './error-patterns.governance';
+import { buildOperationalMultilingualErrorPatterns } from './error-patterns.operations';
+import { buildRuntimeAndTenantErrorPatterns } from './error-patterns.runtime';
+import { buildSecurityAndRiskErrorPatterns } from './error-patterns.security';
 
 export interface ErrorPatternRule {
   matchZh: RegExp;
@@ -189,5 +195,88 @@ export function buildMultilingualErrorPatterns(
           ko: '이 이메일 주소는 이미 현재 스토어에 등록되어 있습니다.',
         })[loc],
     },
+    {
+      matchZh: /访问口令长度不能超过\s*(\d+)\s*个字符/,
+      render: (m, loc) =>
+        ({
+          'zh-CN': `访问口令长度不能超过 ${m[1]} 个字符`,
+          'zh-TW': `訪問口令長度不能超過 ${m[1]} 個字元`,
+          en: `Access passcode must not exceed ${m[1]} characters.`,
+          ja: `アクセスパスコードは ${m[1]} 文字以内で入力してください。`,
+          ko: `접근 암호는 ${m[1]}자를 초과할 수 없습니다.`,
+        })[loc],
+    },
+    {
+      matchZh: /访问口令错误|请输入有效的商品访问口令|商品已开启密码保护/,
+      render: (_m, loc) =>
+        ({
+          'zh-CN': '商品访问口令不正确，请核对后重试',
+          'zh-TW': '商品訪問口令不正確，請核對後重試',
+          en: 'Incorrect product access passcode. Please verify and try again.',
+          ja: '商品のアクセスパスコードが正しくありません。ご確認の上やり直してください。',
+          ko: '상품 접근 암호가 올바르지 않습니다. 확인 후 다시 시도해 주세요.',
+        })[loc],
+    },
+    {
+      matchZh: /两步动态验证码不正确|验证码不正确/,
+      render: (_m, loc) =>
+        ({
+          'zh-CN': '两步动态验证码不正确，请重新输入',
+          'zh-TW': '兩步驟動態驗證碼不正確，請重新輸入',
+          en: 'Incorrect two-factor authentication code. Please try again.',
+          ja: '二段階認証コードが正しくありません。もう一度入力してください。',
+          ko: '2단계 인증 코드가 올바르지 않습니다. 다시 입력해 주세요.',
+        })[loc],
+    },
+    {
+      matchZh: /过多未支付订单|待支付订单已达上限/,
+      render: (_m, loc) =>
+        ({
+          'zh-CN': '您当前有过多待支付订单，请先完成或取消已有订单后再试',
+          'zh-TW': '您目前有過多待支付訂單，請先完成或取消既有訂單後再試',
+          en: 'You have too many pending orders. Please complete or cancel an existing order first.',
+          ja: '未払いの注文が上限に達しています。既存の注文を完了またはキャンセルしてから再試行してください。',
+          ko: '미결제 주문이 너무 많습니다. 기존 주문을 완료하거나 취소한 후 다시 시도해 주세요.',
+        })[loc],
+    },
+    {
+      matchZh: /验证码发送过于频繁.*?(\d+)\s*秒/,
+      render: (m, loc) =>
+        ({
+          'zh-CN': `验证码发送过于频繁，请 ${m[1]} 秒后再试`,
+          'zh-TW': `驗證碼發送過於頻繁，請 ${m[1]} 秒後再試`,
+          en: `Verification code requested too frequently. Please wait ${m[1]} seconds.`,
+          ja: `認証コードの送信頻度が高すぎます。${m[1]}秒後に再試行してください。`,
+          ko: `인증 코드 요청이 너무 빈번합니다. ${m[1]}초 후 다시 시도해 주세요.`,
+        })[loc],
+    },
+    {
+      matchZh: /充值卡密不存在|兑换码不存在或已被使用/,
+      render: (_m, loc) =>
+        ({
+          'zh-CN': '充值卡密不存在或已被使用，请核对是否输入完整',
+          'zh-TW': '儲值卡密不存在或已被使用，請核對是否輸入完整',
+          en: 'Top-up gift code is invalid or has already been redeemed.',
+          ja: 'チャージコードが存在しないか、すでに使用されています。',
+          ko: '충전 코드가 존재하지 않거나 이미 사용되었습니다.',
+        })[loc],
+    },
+    {
+      matchZh: /当前域名未获平台授权绑定/,
+      render: (_m, loc) =>
+        ({
+          'zh-CN': '当前域名未获平台授权绑定，已拦截访问',
+          'zh-TW': '目前網域未獲平台授權綁定，已攔截存取',
+          en: 'This domain is not authorized on the platform. Access has been blocked.',
+          ja: 'このドメインはプラットフォームで承認されていないため、アクセスが遮断されました。',
+          ko: '현재 도메인은 플랫폼에 승인되지 않아 접근이 차단되었습니다.',
+        })[loc],
+    },
+    ...buildOperationalMultilingualErrorPatterns(),
+    ...buildExtendedMultilingualErrorPatterns(errorCodeI18n),
+    ...buildGovernanceMultilingualErrorPatterns(errorCodeI18n),
+    ...buildCommerceAndSaasErrorPatterns(errorCodeI18n),
+    ...buildRuntimeAndTenantErrorPatterns(),
+    ...buildSecurityAndRiskErrorPatterns(),
   ];
 }

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export type RefundMode = 'manual' | 'automatic';
 export type RefundRoute = 'wallet' | 'wallet_compensation' | 'original_payment';
@@ -48,6 +48,7 @@ export const orderRefunds = sqliteTable(
     uniqueIndex('uq_order_refund_original')
       .on(t.provider, t.originalPayment)
       .where(sql`${t.route} IN ('original_payment', 'wallet_compensation')`),
+    index('idx_order_refunds_poll').on(t.mode, t.route, t.provider, t.status, t.updatedAt, t.orderNo),
   ]
 );
 
@@ -61,7 +62,12 @@ export const refundCommissionRecoveries = sqliteTable(
     recoveredAmount: real('recovered_amount').notNull(),
     receivableAmount: real('receivable_amount').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.orderNo, t.beneficiaryAgentId] })]
+  (t) => [
+    primaryKey({ columns: [t.orderNo, t.beneficiaryAgentId] }),
+    index('idx_refund_recoveries_agent_open')
+      .on(t.beneficiaryAgentId, t.orderNo)
+      .where(sql`${t.receivableAmount} >= 0.01`),
+  ]
 );
 
 export type OrderRefund = typeof orderRefunds.$inferSelect;

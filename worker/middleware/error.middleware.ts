@@ -15,6 +15,8 @@ export function handleGlobalError(err: Error, c: Context<AppBindings>) {
   const local = isDevOrTestEnv(c.env);
   const locale = resolveRequestLocale(c.req.raw.headers);
 
+  const langHeaders: Record<string, string> = locale !== 'zh-CN' ? { 'Content-Language': locale } : {};
+
   if (err instanceof ZodError) {
     const firstMsg = err.issues[0]?.message || '请求参数校验失败';
     const localizedMsg = translateApiErrorMessage(firstMsg, 'VALIDATION_ERROR', locale, 400);
@@ -22,11 +24,13 @@ export function handleGlobalError(err: Error, c: Context<AppBindings>) {
       {
         ok: false,
         error: localizedMsg,
+        ...(locale !== 'zh-CN' && localizedMsg !== firstMsg ? { error_zh: firstMsg } : {}),
         code: 'VALIDATION_ERROR',
         details: err.issues,
         request_id: requestId,
       },
-      400
+      400,
+      langHeaders
     );
   }
 
@@ -45,11 +49,13 @@ export function handleGlobalError(err: Error, c: Context<AppBindings>) {
       {
         ok: false,
         error: localizedMsg,
+        ...(locale !== 'zh-CN' && visible && localizedMsg !== err.message ? { error_zh: err.message } : {}),
         code: err.code,
         ...(visible && err.details !== undefined ? { details: err.details } : {}),
         request_id: requestId,
       },
-      err.status as ContentfulStatusCode
+      err.status as ContentfulStatusCode,
+      langHeaders
     );
   }
 
@@ -71,6 +77,7 @@ export function handleGlobalError(err: Error, c: Context<AppBindings>) {
       code: 'INTERNAL_ERROR',
       request_id: requestId,
     },
-    500
+    500,
+    langHeaders
   );
 }

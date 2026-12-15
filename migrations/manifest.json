@@ -3,7 +3,7 @@
   "migrations": [
     {
       "name": "0000_accthub_baseline.sql",
-      "sha256": "50e2122cb96c76f399fdd2cee0b8907ea978c29fc63f88f3e4fa5483c82b9ddb"
+      "sha256": "db3f0e0e01eb875884d76dd39c470ea0c0ad7b8904e2e43db37356fa31fb97cb"
     }
   ]
 }

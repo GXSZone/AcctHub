@@ -121,7 +121,8 @@ async function processMail(env: Env, row: OutboxRow): Promise<QueuedMailResult> 
         idempotencyKey: `accthub-mail-${row.id}`,
       });
       const failStatus: OutboxStatus = row.attempts >= MAX_OUTBOX_ATTEMPTS ? 'failed' : 'pending';
-      result = { ...sent, mail_status: sent.ok ? 'sent' : failStatus };
+      const mailStatus: OutboxStatus = sent.ok ? 'sent' : sent.skipped ? 'disabled' : failStatus;
+      result = { ...sent, mail_status: mailStatus };
     }
   } catch {
     const failStatus: OutboxStatus = row.attempts >= MAX_OUTBOX_ATTEMPTS ? 'failed' : 'pending';
@@ -168,6 +169,6 @@ export async function drainMailOutbox(env: Env): Promise<void> {
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
     const rows = await claimMail(env);
     if (rows.length === 0) break;
-    await Promise.all(rows.map((row) => processMail(env, row)));
+    await Promise.allSettled(rows.map((row) => processMail(env, row)));
   }
 }

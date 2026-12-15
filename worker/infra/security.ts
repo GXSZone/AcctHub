@@ -1,7 +1,7 @@
-import type { Context, MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
 import { sha256Hex } from './crypto';
-import { isRedirectStatus } from './http';
+import { isRedirectStatus, parseIpv6Groups } from './http';
 
 // =========================================================================
 // 1. 分层滑动窗口限流器（按 IP / API Key 维度防护，超限返回 HTTP 429）
@@ -49,12 +49,87 @@ export function resetRateLimitBucketsForTest(): void {
   lastPruneAt = 0;
 }
 
-/** 提取客户端真实 IP（优先 Cloudflare 连接 IP） */
-export function getClientIp(req: Request): string {
-  const cfIp = req.headers.get('CF-Connecting-IP');
-  if (cfIp) return cfIp.trim();
-  const xff = req.headers.get('X-Forwarded-For');
-  if (xff) return xff.split(',')[0].trim();
+/** 校验并归一化 IPv4 / IPv6 字面量（自动将 ::ffff:x.x.x.x 折叠为标准 IPv4，拒绝伪造超长或畸形文本） */
+export function normalizeClientIpLiteral(raw: string | null | undefined): string | null {
+  const trimmed = String(raw || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .split('%')[0]
+    ?.trim()
+    .toLowerCase();
+  if (!trimmed || trimmed.length > 64) return null;
+
+  const mappedPrefix = '::ffff:';
+  const candidate = trimmed.startsWith(mappedPrefix) ? trimmed.slice(mappedPrefix.length) : trimmed;
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(candidate);
+  if (ipv4Match) {
+    const octets = [Number(ipv4Match[1]), Number(ipv4Match[2]), Number(ipv4Match[3]), Number(ipv4Match[4])];
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return octets.join('.');
+    }
+    return null;
+  }
+
+  const ipv6 = parseIpv6Groups(trimmed);
+  if (!ipv6) return null;
+  if (ipv6.slice(0, 5).every((g) => g === 0) && ipv6[5] === 0xffff) {
+    const a = ((ipv6[6] ?? 0) >> 8) & 0xff;
+    const b = (ipv6[6] ?? 0) & 0xff;
+    const c = ((ipv6[7] ?? 0) >> 8) & 0xff;
+    const d = (ipv6[7] ?? 0) & 0xff;
+    return `${a}.${b}.${c}.${d}`;
+  }
+  return formatCanonicalIpv6(ipv6);
+}
+
+/** 按 RFC 5952 将 8 组 16-bit IPv6 归一化为唯一标准压缩字面量，消除多等价写法绕过限流与白名单 */
+function formatCanonicalIpv6(groups: number[]): string {
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if ((groups[i] ?? 0) === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen >= 2 && curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestStart === -1) {
+    return groups.map((g) => (g ?? 0).toString(16)).join(':');
+  }
+  const left = groups
+    .slice(0, bestStart)
+    .map((g) => (g ?? 0).toString(16))
+    .join(':');
+  const right = groups
+    .slice(bestStart + bestLen)
+    .map((g) => (g ?? 0).toString(16))
+    .join(':');
+  return `${left}::${right}`;
+}
+
+function canTrustForwardedForHeader(env?: Pick<Env, 'APP_ENV'>): boolean {
+  if (typeof __ACCTHUB_SANDBOX__ !== 'undefined' && !__ACCTHUB_SANDBOX__) return false;
+  const appEnv = env?.APP_ENV?.trim().toLowerCase();
+  return appEnv !== 'production' && appEnv !== 'staging';
+}
+
+/** 提取客户端真实 IP（生产/预发环境严格仅信任 Cloudflare 边缘注入的 CF-Connecting-IP，彻底阻断 X-Forwarded-For 伪造绕过） */
+export function getClientIp(req: Request, env?: Pick<Env, 'APP_ENV'>): string {
+  const cfIp = normalizeClientIpLiteral(req.headers.get('CF-Connecting-IP'));
+  if (cfIp) return cfIp;
+  if (canTrustForwardedForHeader(env)) {
+    const firstXff = req.headers.get('X-Forwarded-For')?.split(',')[0];
+    const xffIp = normalizeClientIpLiteral(firstXff);
+    if (xffIp) return xffIp;
+  }
   return '127.0.0.1';
 }
 
@@ -79,17 +154,50 @@ function resolveRateRule(method: string, path: string): RateRule | null {
   if (method === 'POST' && path === '/api/auth/sso/exchange') {
     return { name: 'auth_sso_exchange', limit: 10, windowMs: 60_000 };
   }
-  if (method === 'POST' && (path === '/api/orders' || path === '/api/v1/reseller/order')) {
+  if (method === 'POST' && path === '/api/orders') {
+    return { name: 'order_write', limit: 15, windowMs: 60_000, ipFallbackLimit: 60 };
+  }
+  if (method === 'POST' && path === '/api/v1/reseller/order') {
     return {
-      name: 'order_write',
+      name: 'reseller_order_write',
+      limit: 30,
+      windowMs: 60_000,
+      byApiKey: true,
+      ipFallbackLimit: 60,
+    };
+  }
+  if (method === 'POST' && path === '/api/account/redeem-cdk') {
+    return {
+      name: 'account_redeem_cdk',
+      limit: 12,
+      windowMs: 60_000,
+      byApiKey: true,
+      ipFallbackLimit: 24,
+    };
+  }
+  if (method === 'POST' && path === '/api/account/recharge/intent') {
+    return {
+      name: 'account_recharge_intent',
       limit: 15,
       windowMs: 60_000,
-      byApiKey: path.startsWith('/api/v1/reseller'),
-      ipFallbackLimit: 60,
+      byApiKey: true,
+      ipFallbackLimit: 30,
+    };
+  }
+  if (method === 'POST' && path === '/api/agent/withdrawals') {
+    return {
+      name: 'agent_withdrawal_write',
+      limit: 12,
+      windowMs: 60_000,
+      byApiKey: true,
+      ipFallbackLimit: 24,
     };
   }
   if (method === 'POST' && (path === '/api/orders/lookup' || path === '/api/orders/recover')) {
     return { name: 'order_lookup', limit: 20, windowMs: 60_000 };
+  }
+  if (path.startsWith('/api/payments/webhook/')) {
+    return { name: 'payment_webhook', limit: 600, windowMs: 60_000 };
   }
   if (method === 'POST' && /^\/api\/payments\/intents\/[^/]+\/check$/.test(path)) {
     return { name: 'payment_check', limit: 10, windowMs: 60_000 };
@@ -118,14 +226,18 @@ function resolveRateRule(method: string, path: string): RateRule | null {
   return { name: 'api_default', limit: 120, windowMs: 60_000 };
 }
 
+const BEARER_HEADER_RE = /^\s*Bearer\s+(.+?)\s*$/i;
+
 async function extractKeyDigest(req: Request): Promise<string> {
   const auth = req.headers.get('Authorization') || '';
-  if (auth.startsWith('Bearer ')) {
-    const raw = auth.slice(7).trim();
-    if (raw) return (await sha256Hex(raw)).slice(0, 16);
+  const bearerMatch = BEARER_HEADER_RE.exec(auth);
+  if (bearerMatch?.[1]) {
+    return (await sha256Hex(bearerMatch[1])).slice(0, 16);
   }
   const apiKey = (req.headers.get('X-API-Key') || '').trim();
   if (apiKey) return (await sha256Hex(apiKey)).slice(0, 16);
+  const resellerSlug = (req.headers.get('X-Reseller-Agent') || '').trim().toLowerCase();
+  if (resellerSlug) return (await sha256Hex(`agent:${resellerSlug}`)).slice(0, 16);
   return 'anon';
 }
 
@@ -152,7 +264,7 @@ export function createRateLimitMiddleware(): MiddlewareHandler<{ Bindings: Env }
     const now = Date.now();
     pruneExpiredBuckets(now);
 
-    const ip = getClientIp(c.req.raw);
+    const ip = getClientIp(c.req.raw, c.env);
     const keyPart = rule.byApiKey ? `:${await extractKeyDigest(c.req.raw)}` : '';
     const bucketKey = `${rule.name}:${ip}${keyPart}`;
 
@@ -231,7 +343,7 @@ export async function verifyTurnstileIfConfigured(
       body: new URLSearchParams({
         secret,
         response: token,
-        remoteip: getClientIp(req),
+        remoteip: getClientIp(req, env),
       }),
     });
     if (isRedirectStatus(resp.status) || !resp.ok) throw new Error(`siteverify HTTP ${resp.status}`);
@@ -253,84 +365,15 @@ export async function verifyTurnstileIfConfigured(
 }
 
 // =========================================================================
-// 3. Cloudflare Edge Cache API 辅助（按 Host + 写版本号隔离租户缓存键，写后即时失效防脏读）
+// 3. Cloudflare Edge Cache API 辅助（实现已拆至 edge-cache.ts）
 // =========================================================================
-let edgeCacheGeneration = Date.now();
-
-/** 后台或分站写操作成功后递增缓存世代号，使当前节点前台缓存即时失效 */
-export function bumpEdgeCacheVersion(): void {
-  edgeCacheGeneration = Math.max(edgeCacheGeneration + 1, Date.now());
-}
-
-interface WorkersCacheStorage {
-  default?: Cache;
-}
-
-function hasWorkersDefaultCache(storage: CacheStorage | WorkersCacheStorage): storage is WorkersCacheStorage {
-  return typeof storage === 'object' && storage !== null && 'default' in storage;
-}
-
-function stripPortFromHost(rawHost: string): string {
-  const trimmed = rawHost.trim().toLowerCase();
-  if (trimmed.startsWith('[')) {
-    const endBracket = trimmed.indexOf(']');
-    if (endBracket > 0) return trimmed.slice(0, endBracket + 1);
-  }
-  return trimmed.split(':')[0] ?? trimmed;
-}
-
-export async function withEdgeCache(
-  c: Context,
-  ttlSeconds: number,
-  compute: () => Promise<unknown>
-): Promise<Response> {
-  const reqUrl = new URL(c.req.url);
-  const rawHost = (c.req.header('Host') || reqUrl.hostname || '').split(',')[0].trim();
-  const host = stripPortFromHost(rawHost);
-  const bypassCache = reqUrl.searchParams.get('nocache') === '1';
-
-  const cacheUrl = new URL(reqUrl.toString());
-  cacheUrl.searchParams.set('_h', host);
-  cacheUrl.searchParams.set('_v', String(edgeCacheGeneration));
-  const cacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
-
-  const edgeCache =
-    typeof caches !== 'undefined' && hasWorkersDefaultCache(caches) ? caches.default : undefined;
-
-  if (edgeCache && !bypassCache) {
-    try {
-      const cached = await edgeCache.match(cacheKey);
-      if (cached) {
-        const hitHeaders = new Headers(cached.headers);
-        hitHeaders.set('X-Edge-Cache', 'HIT');
-        return new Response(cached.body, { status: cached.status, headers: hitHeaders });
-      }
-    } catch {
-      // 本地开发运行时若不支持 Cache API 则直接穿透
-    }
-  }
-
-  const payload = await compute();
-  const body = JSON.stringify(payload);
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': bypassCache ? 'no-store' : `public, max-age=0, must-revalidate, s-maxage=${ttlSeconds}`,
-    Vary: 'Host',
-    'X-Edge-Cache': 'MISS',
-  });
-
-  const response = new Response(body, { status: 200, headers });
-
-  if (edgeCache && !bypassCache) {
-    const putPromise = edgeCache.put(cacheKey, response.clone()).catch((err) => {
-      console.warn('Edge cache write skipped:', err instanceof Error ? err.message : String(err));
-    });
-    try {
-      c.executionCtx.waitUntil(putPromise);
-    } catch {
-      await putPromise;
-    }
-  }
-
-  return response;
-}
+export {
+  bumpEdgeCacheVersion,
+  EDGE_CACHE_SKIP_INVALIDATION_HEADER,
+  type EdgeCacheInvalidationTarget,
+  type EdgeCacheNamespace,
+  type EdgeCacheOptions,
+  resetEdgeCacheInFlightForTest,
+  resolveEdgeCacheInvalidationForPath,
+  withEdgeCache,
+} from './edge-cache';

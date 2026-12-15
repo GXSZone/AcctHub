@@ -46,9 +46,23 @@ function decodeBase32(secret: string): Uint8Array {
   return new Uint8Array(out);
 }
 
+/** 校验 Base32 TOTP 密钥格式与熵长度底线（至少 10 字节 / 80 位，且拒绝低熵重复字符密钥） */
+export function isValidTotpSecretBase32(secretBase32: string): boolean {
+  const clean = secretBase32
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '');
+  if (!/^[A-Z2-7]{16,64}$/.test(clean)) return false;
+  if (new Set(clean).size < 8) return false;
+  return decodeBase32(clean).byteLength >= 10;
+}
+
 /** 计算指定时间计数器对应的 6 位 TOTP 动态码 */
 export async function computeTotpCodeAtStep(secretBase32: string, step: number): Promise<string> {
   const keyBytes = decodeBase32(secretBase32);
+  if (keyBytes.byteLength < 10) {
+    throw new Error('Invalid TOTP secret: decoded key length must be at least 10 bytes');
+  }
   const key = await crypto.subtle.importKey(
     'raw',
     keyBytes.buffer as ArrayBuffer,

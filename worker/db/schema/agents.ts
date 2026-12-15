@@ -25,7 +25,10 @@ export const agentTiers = sqliteTable(
     perksJson: text('perks_json').notNull().default('[]'),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [uniqueIndex('uq_agent_tiers_owner_code').on(t.ownerAgentId, t.code)]
+  (t) => [
+    uniqueIndex('uq_agent_tiers_owner_code').on(t.ownerAgentId, t.code),
+    index('idx_agent_tiers_owner_rank').on(t.ownerAgentId, t.levelRank, t.discountRate),
+  ]
 );
 
 /** 代理商与白牌分站配置表 */
@@ -80,7 +83,12 @@ export const agents = sqliteTable(
     totalCommission: real('total_commission').notNull().default(0),
     createdAt: text('created_at').notNull().default(nowSql),
   },
-  (t) => [index('idx_agents_parent').on(t.parentAgentId), index('idx_agents_api_key_hash').on(t.apiKeyHash)]
+  (t) => [
+    index('idx_agents_parent').on(t.parentAgentId),
+    index('idx_agents_api_key_hash').on(t.apiKeyHash),
+    index('idx_agents_slug_lower').on(sql`lower(${t.slug})`),
+    index('idx_agents_depth_id').on(t.depth, sql`${t.id} desc`),
+  ]
 );
 
 /** 代理分站自定义商品规格定价表 */
@@ -94,7 +102,10 @@ export const agentProductPrices = sqliteTable(
     customPrice: real('custom_price').notNull(),
     updatedAt: text('updated_at').notNull().default(nowSql),
   },
-  (t) => [uniqueIndex('uq_agent_prod_price').on(t.agentId, t.productId, t.specId)]
+  (t) => [
+    uniqueIndex('uq_agent_prod_price').on(t.agentId, t.productId, t.specId),
+    index('idx_agent_prod_prices_product').on(t.productId),
+  ]
 );
 
 /** 代理分站商品上下架与文案覆写表 */
@@ -111,7 +122,11 @@ export const agentProductOverrides = sqliteTable(
     customRiskNotice: text('custom_risk_notice'),
     updatedAt: text('updated_at').notNull().default(nowSql),
   },
-  (t) => [uniqueIndex('uq_agent_prod_override').on(t.agentId, t.productId)]
+  (t) => [
+    uniqueIndex('uq_agent_prod_override').on(t.agentId, t.productId),
+    index('idx_agent_prod_overrides_agent_listed').on(t.agentId, t.isListed, t.productId),
+    index('idx_agent_prod_overrides_product').on(t.productId),
+  ]
 );
 
 /** 代理佣金提现申请表 */
@@ -133,7 +148,11 @@ export const agentWithdrawals = sqliteTable(
     feeAmount: real('fee_amount').notNull().default(0),
     netAmount: real('net_amount').notNull().default(0),
   },
-  (t) => [index('idx_withdrawals_agent_status').on(t.agentId, t.status)]
+  (t) => [
+    index('idx_withdrawals_agent_status').on(t.agentId, t.status),
+    index('idx_withdrawals_agent_id').on(t.agentId, t.id),
+    index('idx_withdrawals_status_id').on(t.status, t.id),
+  ]
 );
 
 /** 多级分润佣金账本表 */
@@ -153,6 +172,8 @@ export const commissionLedger = sqliteTable(
   (t) => [
     index('idx_commission_beneficiary').on(t.beneficiaryAgentId, t.id),
     index('idx_commission_order').on(t.orderNo),
+    index('idx_commission_reward_source_id').on(t.rewardType, t.sourceAgentId, t.id),
+    index('idx_commission_reward_created_amount').on(t.rewardType, t.createdAt, t.amount),
   ]
 );
 

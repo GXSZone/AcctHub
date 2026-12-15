@@ -94,6 +94,14 @@ export async function seedTransactionsAndFinanceLedger(
       },
     ])
     .onConflictDoNothing();
+  await applySeedWalletTx(db, {
+    userId: ctx.aliceId,
+    type: 'cdk',
+    amount: 100,
+    refNo: 'AH-CDK-USED-100-003',
+    note: '充值卡密兑换成功',
+    createdAt: offsetSqlTime(-96),
+  });
 
   const rechargeIntentNo = 'PAY-SEED-RCH-ALICE-01';
   await db

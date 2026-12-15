@@ -21,6 +21,7 @@ export const registerInputSchema = z.object({
 export const changePasswordInputSchema = z.object({
   current_password: z.string().min(1, '请输入当前密码'),
   new_password: z.string().min(6, '新密码至少 6 位').max(128),
+  totp_code: z.string().trim().max(12).optional(),
 });
 
 export const topupDemoInputSchema = z.object({

@@ -4,45 +4,49 @@ import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-or
 const nowSql = sql`(datetime('now'))`;
 
 /** 上游货源配置表 */
-export const upstreamSources = sqliteTable('upstream_sources', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  name: text('name').notNull(),
-  creationIntentKey: text('creation_intent_key').unique(),
-  creationRequestDigest: text('creation_request_digest'),
-  adapterType: text('adapter_type').notNull().default('generic_json'),
-  authMode: text('auth_mode').notNull().default('header_bearer'),
-  appId: text('app_id').notNull().default(''),
-  baseUrl: text('base_url').notNull().default(''),
-  orderUrl: text('order_url').notNull().default(''),
-  queryOrderUrl: text('query_order_url').notNull().default(''),
-  balanceUrl: text('balance_url').notNull().default(''),
-  apiKeyEnc: text('api_key_enc').notNull().default(''),
-  apiSecretEnc: text('api_secret_enc').notNull().default(''),
-  webhookSecretEnc: text('webhook_secret_enc').notNull().default(''),
-  proxyRelayUrl: text('proxy_relay_url').notNull().default(''),
-  proxyRelayTokenEnc: text('proxy_relay_token_enc').notNull().default(''),
-  authHeader: text('auth_header').notNull().default('Authorization'),
-  authPrefix: text('auth_prefix').notNull().default('Bearer '),
-  fieldMappingJson: text('field_mapping_json').notNull().default('{}'),
-  filterRulesJson: text('filter_rules_json').notNull().default('{}'),
-  pricingRulesJson: text('pricing_rules_json').notNull().default('{}'),
-  orderTemplateJson: text('order_template_json').notNull().default('{}'),
-  responseMappingJson: text('response_mapping_json').notNull().default('{}'),
-  outOfStockAction: text('out_of_stock_action').notNull().default('mark_sold_out'),
-  autoRepublishOnRestock: integer('auto_republish_on_restock').notNull().default(1),
-  defaultCategoryId: integer('default_category_id').notNull().default(1),
-  syncIntervalMinutes: integer('sync_interval_minutes').notNull().default(15),
-  autoSyncEnabled: integer('auto_sync_enabled').notNull().default(1),
-  cachedBalance: real('cached_balance'),
-  lowBalanceThreshold: real('low_balance_threshold').notNull().default(100),
-  balanceUpdatedAt: text('balance_updated_at'),
-  sandboxMode: text('sandbox_mode').notNull().default('normal'),
-  status: text('status').notNull().default('active'),
-  lastSyncAt: text('last_sync_at'),
-  lastSyncStatus: text('last_sync_status').notNull().default(''),
-  lastSyncMessage: text('last_sync_message').notNull().default(''),
-  createdAt: text('created_at').notNull().default(nowSql),
-});
+export const upstreamSources = sqliteTable(
+  'upstream_sources',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    name: text('name').notNull(),
+    creationIntentKey: text('creation_intent_key').unique(),
+    creationRequestDigest: text('creation_request_digest'),
+    adapterType: text('adapter_type').notNull().default('generic_json'),
+    authMode: text('auth_mode').notNull().default('header_bearer'),
+    appId: text('app_id').notNull().default(''),
+    baseUrl: text('base_url').notNull().default(''),
+    orderUrl: text('order_url').notNull().default(''),
+    queryOrderUrl: text('query_order_url').notNull().default(''),
+    balanceUrl: text('balance_url').notNull().default(''),
+    apiKeyEnc: text('api_key_enc').notNull().default(''),
+    apiSecretEnc: text('api_secret_enc').notNull().default(''),
+    webhookSecretEnc: text('webhook_secret_enc').notNull().default(''),
+    proxyRelayUrl: text('proxy_relay_url').notNull().default(''),
+    proxyRelayTokenEnc: text('proxy_relay_token_enc').notNull().default(''),
+    authHeader: text('auth_header').notNull().default('Authorization'),
+    authPrefix: text('auth_prefix').notNull().default('Bearer '),
+    fieldMappingJson: text('field_mapping_json').notNull().default('{}'),
+    filterRulesJson: text('filter_rules_json').notNull().default('{}'),
+    pricingRulesJson: text('pricing_rules_json').notNull().default('{}'),
+    orderTemplateJson: text('order_template_json').notNull().default('{}'),
+    responseMappingJson: text('response_mapping_json').notNull().default('{}'),
+    outOfStockAction: text('out_of_stock_action').notNull().default('mark_sold_out'),
+    autoRepublishOnRestock: integer('auto_republish_on_restock').notNull().default(1),
+    defaultCategoryId: integer('default_category_id').notNull().default(1),
+    syncIntervalMinutes: integer('sync_interval_minutes').notNull().default(15),
+    autoSyncEnabled: integer('auto_sync_enabled').notNull().default(1),
+    cachedBalance: real('cached_balance'),
+    lowBalanceThreshold: real('low_balance_threshold').notNull().default(100),
+    balanceUpdatedAt: text('balance_updated_at'),
+    sandboxMode: text('sandbox_mode').notNull().default('normal'),
+    status: text('status').notNull().default('active'),
+    lastSyncAt: text('last_sync_at'),
+    lastSyncStatus: text('last_sync_status').notNull().default(''),
+    lastSyncMessage: text('last_sync_message').notNull().default(''),
+    createdAt: text('created_at').notNull().default(nowSql),
+  },
+  (t) => [index('idx_upstream_sources_status_autosync').on(t.status, t.autoSyncEnabled)]
+);
 
 /** 上游商品目录缓存与映射表 */
 export const upstreamItems = sqliteTable(
@@ -69,6 +73,7 @@ export const upstreamItems = sqliteTable(
   (t) => [
     uniqueIndex('uq_upstream_item').on(t.sourceId, t.upstreamItemId),
     index('idx_upstream_items_local_prod').on(t.localProductId),
+    index('idx_upstream_items_source_id').on(t.sourceId, t.id),
   ]
 );
 
@@ -122,6 +127,16 @@ export const productUpstreamBindings = sqliteTable(
       t.upstreamSpecId
     ),
     index('idx_bindings_prod_spec_enabled').on(t.productId, t.specId, t.isEnabled),
+    index('idx_bindings_prod_spec_prio_id').on(t.productId, t.specId, t.priority, t.id),
+    index('idx_bindings_source_item').on(t.sourceId, t.upstreamItemId),
+    index('idx_bindings_healthy_enabled').on(
+      t.isEnabled,
+      t.circuitBrokenReason,
+      t.sourceId,
+      t.productId,
+      t.specId
+    ),
+    index('idx_bindings_prod_enabled_stock').on(t.productId, t.isEnabled, t.cachedStock),
   ]
 );
 
@@ -159,8 +174,12 @@ export const upstreamOrders = sqliteTable(
   },
   (t) => [
     index('idx_up_orders_local').on(t.localOrderNo),
+    index('idx_up_orders_local_purpose_status_id').on(t.localOrderNo, t.purpose, t.status, sql`${t.id} desc`),
     index('idx_up_orders_status').on(t.status),
     index('idx_up_orders_poll').on(t.status, t.updatedAt, t.id),
+    index('idx_up_orders_source_up_no').on(t.sourceId, t.upstreamOrderNo),
+    index('idx_up_orders_source_id').on(t.sourceId, t.id),
+    index('idx_up_orders_replace_order').on(t.replacementOrderNo, t.purpose, t.status),
     uniqueIndex('idx_upstream_replacement_ticket')
       .on(t.replacementTicketId)
       .where(sql`${t.replacementTicketId} IS NOT NULL`),

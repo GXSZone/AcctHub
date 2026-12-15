@@ -14,6 +14,15 @@ export function roundCurrency(amount: number): number {
   return fromCents(toCents(amount));
 }
 
+/** 按优先级提取首个严格大于 0 的有效单位成本（防止数据库默认 0 值通过 ?? 遮蔽下游真实上游成本或套餐聚合子品成本） */
+export function resolvePositiveUnitCost(...candidates: Array<number | null | undefined>): number | null {
+  for (const raw of candidates) {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return roundCurrency(num);
+  }
+  return null;
+}
+
 export function formatYuanPrice(amount: number): string {
   return `¥${amount.toFixed(Number.isInteger(amount) ? 0 : 2)}`;
 }

@@ -18,6 +18,57 @@ export interface OrderWarrantyStatus {
   remaining_days: number | null;
 }
 
+export interface OrderWarrantySnapshotSource {
+  orderWarrantyType?: string | null;
+  orderWarrantyDays?: number | null;
+  orderWarrantySummary?: string | null;
+  orderCreatedAt?: string | null;
+  orderDeliveredAt?: string | null;
+  prodWarrantyType?: string | null;
+  prodWarrantyDays?: number | null;
+  prodWarrantySummary?: string | null;
+}
+
+/**
+ * 统一解析订单与所属商品的质保快照：
+ * - 当订单快照未固化质保类型（空串/null）时回退商品质保类型与时长，避免订单侧默认 0 值覆盖商品配置；
+ * - 首登质保严格按 deliveredAt 起算，其余按 createdAt 起算。
+ */
+export function resolveOrderWarrantySnapshot(
+  source: OrderWarrantySnapshotSource,
+  nowMs = Date.now()
+): OrderWarrantyStatus {
+  const rawOrderType = String(source.orderWarrantyType ?? '').trim();
+  const hasOrderType = VALID_TYPES.has(rawOrderType);
+  const effectiveType = normalizeWarrantyType(
+    hasOrderType ? rawOrderType : source.prodWarrantyType || 'full_period'
+  );
+  const orderDays = Number(source.orderWarrantyDays);
+  const prodDays = Number(source.prodWarrantyDays);
+  const canInheritProdDays =
+    !hasOrderType || normalizeWarrantyType(source.prodWarrantyType || 'full_period') === effectiveType;
+  const effectiveDays =
+    effectiveType === 'none'
+      ? 0
+      : Number.isFinite(orderDays) && orderDays > 0
+        ? orderDays
+        : canInheritProdDays && Number.isFinite(prodDays) && prodDays > 0
+          ? prodDays
+          : defaultWarrantyValue(effectiveType);
+  const effectiveSummary =
+    String(source.orderWarrantySummary || '').trim() || String(source.prodWarrantySummary || '').trim() || '';
+  const startAt = effectiveType === 'first_login' ? source.orderDeliveredAt : source.orderCreatedAt;
+  return evaluateOrderWarranty(
+    startAt,
+    {
+      warranty_type: effectiveType,
+      warranty_days: effectiveDays,
+      warranty_summary: effectiveSummary,
+    },
+    nowMs
+  );
+}
+
 const VALID_TYPES = new Set<string>(WARRANTY_TYPES);
 
 export function normalizeWarrantyType(raw: unknown): WarrantyType {
@@ -145,8 +196,19 @@ export function evaluateOrderWarranty(
   }
 
   const effectiveDays = effectiveUnits;
-  const expiresMs =
-    (Number.isFinite(start.getTime()) ? start.getTime() : safeNowMs) + effectiveDays * 86400 * 1000;
+  if (!Number.isFinite(start.getTime())) {
+    return {
+      warranty_type: warrantyType,
+      warranty_days: effectiveDays,
+      warranty_summary: warrantySummary,
+      in_warranty: false,
+      status: 'not_started',
+      badge_label: '尚无可核验的起算时间',
+      expires_at: null,
+      remaining_days: null,
+    };
+  }
+  const expiresMs = start.getTime() + effectiveDays * 86400 * 1000;
   const diffMs = expiresMs - safeNowMs;
 
   if (diffMs > 0) {

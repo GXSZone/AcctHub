@@ -1,5 +1,10 @@
 import type { Env } from '../env';
-import { decryptSecret, encryptSecret, maskSecret } from './crypto';
+import {
+  readScopedVaultCredential,
+  sealScopedVaultCredential,
+  siteMailApiKeyScope,
+} from './credential-storage';
+import { maskSecret } from './crypto';
 import { createDb } from './db';
 import { Errors } from './errors';
 import { assertSafeMailEndpoint } from './mail.endpoint';
@@ -112,7 +117,9 @@ export async function getSiteMailConfig(env: Env, ownerAgentId: number): Promise
   }
 
   const enc = (row.apiKeyEncrypted || '').trim();
-  const decryptedKey = enc ? await decryptSecret(env, enc) : '';
+  const decryptedKey = enc
+    ? await readScopedVaultCredential(env, enc, siteMailApiKeyScope(ownerAgentId))
+    : '';
 
   return {
     owner_agent_id: ownerAgentId,
@@ -137,10 +144,19 @@ export function isMailConfigAutoDeliveryReady(
   cfg: Pick<
     SiteMailConfigRecord,
     'enabled' | 'auto_send_order' | 'from_email' | 'provider' | 'api_endpoint' | 'api_key'
-  >
+  > & { mailgun_domain?: string }
 ): boolean {
   const hasEndpoint = cfg.provider === 'custom_webhook' ? Boolean(cfg.api_endpoint) : Boolean(cfg.api_key);
-  return Boolean(cfg.enabled && cfg.auto_send_order && cfg.from_email && hasEndpoint);
+  const hasMailgunDomain = cfg.provider !== 'mailgun' || Boolean(cfg.mailgun_domain || cfg.api_endpoint);
+  return Boolean(cfg.enabled && cfg.auto_send_order && cfg.from_email && hasEndpoint && hasMailgunDomain);
+}
+
+/** 落盘发信日志前脱敏一次性密码重置验证码主题，阻断通过后台发信日志窃取 6 位验证码。 */
+export function redactMailSubjectForAuditLog(scene: MailMessage['scene'], subject: string): string {
+  if (scene === 'password_reset') {
+    return subject.replace(/\b\d{4,8}\b/g, '******');
+  }
+  return subject;
 }
 
 export async function isSiteMailAutoDeliveryReady(env: Env, ownerAgentId: number): Promise<boolean> {
@@ -247,7 +263,11 @@ export async function saveSiteMailConfig(
   if (input.clear_api_key) {
     encryptedKey = '';
   } else if (input.api_key?.trim()) {
-    encryptedKey = await encryptSecret(env, input.api_key.trim());
+    encryptedKey = await sealScopedVaultCredential(
+      env,
+      siteMailApiKeyScope(ownerAgentId),
+      input.api_key.trim()
+    );
   }
 
   const orderEmailSubjectTpl = (
@@ -325,11 +345,12 @@ export async function sendSiteEmail(
 
     if (!res.ok) {
       const errMsg = `发信服务返回 HTTP ${res.status}`;
+      const safeSubject = redactMailSubjectForAuditLog(params.scene, params.subject);
       await insertMailDeliveryLogRow(db, {
         ownerAgentId,
         orderNo: params.orderNo,
         toEmail: params.to,
-        subject: params.subject,
+        subject: safeSubject,
         provider: cfg.provider,
         scene: params.scene,
         status: 'failed',
@@ -338,11 +359,12 @@ export async function sendSiteEmail(
       return { ok: false, provider: cfg.provider, error: errMsg };
     }
 
+    const safeSubject = redactMailSubjectForAuditLog(params.scene, params.subject);
     await insertMailDeliveryLogRow(db, {
       ownerAgentId,
       orderNo: params.orderNo,
       toEmail: params.to,
-      subject: params.subject,
+      subject: safeSubject,
       provider: cfg.provider,
       scene: params.scene,
       status: 'sent',
@@ -350,11 +372,12 @@ export async function sendSiteEmail(
     return { ok: true, provider: cfg.provider };
   } catch {
     const errMsg = '发信服务网络请求异常';
+    const safeSubject = redactMailSubjectForAuditLog(params.scene, params.subject);
     await insertMailDeliveryLogRow(db, {
       ownerAgentId,
       orderNo: params.orderNo,
       toEmail: params.to,
-      subject: params.subject,
+      subject: safeSubject,
       provider: cfg.provider,
       scene: params.scene,
       status: 'failed',

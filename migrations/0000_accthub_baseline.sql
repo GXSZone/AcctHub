@@ -11,6 +11,8 @@ CREATE TABLE `agent_product_overrides` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_agent_prod_override` ON `agent_product_overrides` (`agent_id`,`product_id`);--> statement-breakpoint
+CREATE INDEX `idx_agent_prod_overrides_agent_listed` ON `agent_product_overrides` (`agent_id`,`is_listed`,`product_id`);--> statement-breakpoint
+CREATE INDEX `idx_agent_prod_overrides_product` ON `agent_product_overrides` (`product_id`);--> statement-breakpoint
 CREATE TABLE `agent_product_prices` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`agent_id` integer NOT NULL,
@@ -21,6 +23,7 @@ CREATE TABLE `agent_product_prices` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_agent_prod_price` ON `agent_product_prices` (`agent_id`,`product_id`,`spec_id`);--> statement-breakpoint
+CREATE INDEX `idx_agent_prod_prices_product` ON `agent_product_prices` (`product_id`);--> statement-breakpoint
 CREATE TABLE `agent_tiers` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -42,6 +45,7 @@ CREATE TABLE `agent_tiers` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_agent_tiers_owner_code` ON `agent_tiers` (`owner_agent_id`,`code`);--> statement-breakpoint
+CREATE INDEX `idx_agent_tiers_owner_rank` ON `agent_tiers` (`owner_agent_id`,`level_rank`,`discount_rate`);--> statement-breakpoint
 CREATE TABLE `agent_withdrawals` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`agent_id` integer NOT NULL,
@@ -60,6 +64,8 @@ CREATE TABLE `agent_withdrawals` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_withdrawals_agent_status` ON `agent_withdrawals` (`agent_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_withdrawals_agent_id` ON `agent_withdrawals` (`agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_withdrawals_status_id` ON `agent_withdrawals` (`status`,`id`);--> statement-breakpoint
 CREATE TABLE `agents` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` integer NOT NULL,
@@ -115,6 +121,8 @@ CREATE UNIQUE INDEX `agents_slug_unique` ON `agents` (`slug`);--> statement-brea
 CREATE UNIQUE INDEX `agents_api_key_unique` ON `agents` (`api_key`);--> statement-breakpoint
 CREATE INDEX `idx_agents_parent` ON `agents` (`parent_agent_id`);--> statement-breakpoint
 CREATE INDEX `idx_agents_api_key_hash` ON `agents` (`api_key_hash`);--> statement-breakpoint
+CREATE INDEX `idx_agents_slug_lower` ON `agents` (lower("slug"));--> statement-breakpoint
+CREATE INDEX `idx_agents_depth_id` ON `agents` (`depth`,"id" desc);--> statement-breakpoint
 CREATE TABLE `commission_ledger` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`order_no` text NOT NULL,
@@ -129,6 +137,8 @@ CREATE TABLE `commission_ledger` (
 --> statement-breakpoint
 CREATE INDEX `idx_commission_beneficiary` ON `commission_ledger` (`beneficiary_agent_id`,`id`);--> statement-breakpoint
 CREATE INDEX `idx_commission_order` ON `commission_ledger` (`order_no`);--> statement-breakpoint
+CREATE INDEX `idx_commission_reward_source_id` ON `commission_ledger` (`reward_type`,`source_agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_commission_reward_created_amount` ON `commission_ledger` (`reward_type`,`created_at`,`amount`);--> statement-breakpoint
 CREATE TABLE `categories` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -148,6 +158,11 @@ CREATE TABLE `categories` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_categories_owner_slug` ON `categories` (`owner_agent_id`,`slug`);--> statement-breakpoint
 CREATE INDEX `idx_categories_group_sort` ON `categories` (`group_id`,`sort_order`);--> statement-breakpoint
+CREATE INDEX `idx_categories_owner_sort` ON `categories` (`owner_agent_id`,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_categories_owner_group_sort` ON `categories` (`owner_agent_id`,`group_id`,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_categories_active_sort` ON `categories` (`is_active`,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_categories_active_owner_sort` ON `categories` (`is_active`,"owner_agent_id" desc,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_categories_slug` ON `categories` (`slug`);--> statement-breakpoint
 CREATE TABLE `category_groups` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`slug` text NOT NULL,
@@ -160,6 +175,7 @@ CREATE TABLE `category_groups` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `category_groups_slug_unique` ON `category_groups` (`slug`);--> statement-breakpoint
+CREATE INDEX `idx_category_groups_active_sort` ON `category_groups` (`is_active`,`sort_order`,`id`);--> statement-breakpoint
 CREATE TABLE `product_cards` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -178,9 +194,17 @@ CREATE TABLE `product_cards` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_cards_prod_spec_status` ON `product_cards` (`product_id`,`spec_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_cards_status_prod_spec_loop` ON `product_cards` (`status`,`product_id`,`spec_id`,`is_loop`);--> statement-breakpoint
+CREATE INDEX `idx_cards_order_no` ON `product_cards` (`order_no`);--> statement-breakpoint
 CREATE INDEX `idx_cards_selectable` ON `product_cards` (`product_id`,`spec_id`,`status`,`public_label`);--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_product_cards_fingerprint` ON `product_cards` (`product_id`,`credential_fingerprint`);--> statement-breakpoint
 CREATE INDEX `idx_product_cards_upstream_purchase` ON `product_cards` (`upstream_purchase_id`);--> statement-breakpoint
+CREATE INDEX `idx_cards_prod_id` ON `product_cards` (`product_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_cards_prod_status_id` ON `product_cards` (`product_id`,`status`,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_cards_owner_id` ON `product_cards` (`owner_agent_id`,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_cards_owner_prod_id` ON `product_cards` (`owner_agent_id`,`product_id`,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_cards_owner_prod_status_id` ON `product_cards` (`owner_agent_id`,`product_id`,`status`,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_cards_owner_status_prod_spec_loop` ON `product_cards` (`owner_agent_id`,`status`,`product_id`,`spec_id`,`is_loop`);--> statement-breakpoint
 CREATE TABLE `products` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -244,9 +268,16 @@ CREATE TABLE `products` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_products_owner_slug` ON `products` (`owner_agent_id`,`slug`);--> statement-breakpoint
-CREATE INDEX `idx_products_owner_active` ON `products` (`owner_agent_id`,`is_active`,`sort_order`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_active` ON `products` (`owner_agent_id`,`is_active`,`is_hidden`,`sort_order`,"sales_count" desc,`id`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_cat_sort` ON `products` (`owner_agent_id`,`is_active`,`is_hidden`,`category_id`,`sort_order`,"sales_count" desc,`id`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_feat_sort` ON `products` (`owner_agent_id`,`is_active`,`is_hidden`,`is_featured`,`sort_order`,"sales_count" desc,`id`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_sales` ON `products` (`owner_agent_id`,`is_active`,`is_hidden`,"sales_count" desc,`id`);--> statement-breakpoint
+CREATE INDEX `idx_products_bootstrap_counts` ON `products` (`owner_agent_id`,`is_active`,`is_hidden`,`category_id`,`is_featured`,`id`);--> statement-breakpoint
 CREATE INDEX `idx_products_cat_active` ON `products` (`category_id`,`is_active`,`sort_order`);--> statement-breakpoint
 CREATE INDEX `idx_products_featured` ON `products` (`is_featured`,`is_active`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_sort_id` ON `products` (`owner_agent_id`,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_products_owner_source_id` ON `products` (`owner_agent_id`,`product_source`,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_products_upstream_source` ON `products` (`upstream_source_id`);--> statement-breakpoint
 CREATE TABLE `restock_subscriptions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`site_agent_id` integer DEFAULT 0 NOT NULL,
@@ -276,6 +307,8 @@ CREATE TABLE `group_buy_members` (
 CREATE UNIQUE INDEX `uq_group_buy_members_order` ON `group_buy_members` (`order_no`);--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_group_buy_members_session_user` ON `group_buy_members` (`session_id`,`user_id`);--> statement-breakpoint
 CREATE INDEX `idx_group_buy_members_session_status` ON `group_buy_members` (`session_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_group_buy_members_session_id` ON `group_buy_members` (`session_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_group_buy_members_user_id` ON `group_buy_members` (`user_id`,`id`);--> statement-breakpoint
 CREATE TABLE `group_buy_sessions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`code` text NOT NULL,
@@ -295,6 +328,7 @@ CREATE TABLE `group_buy_sessions` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_group_buy_sessions_code` ON `group_buy_sessions` (`code`);--> statement-breakpoint
 CREATE INDEX `idx_group_buy_sessions_prod_status` ON `group_buy_sessions` (`site_agent_id`,`product_id`,`status`,`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_group_buy_sessions_open_sort` ON `group_buy_sessions` (`site_agent_id`,`product_id`,`status`,`expires_at`,"current_size" desc);--> statement-breakpoint
 CREATE INDEX `idx_group_buy_sessions_expiry` ON `group_buy_sessions` (`status`,`expires_at`);--> statement-breakpoint
 CREATE TABLE `admin_audit_logs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -315,6 +349,9 @@ CREATE TABLE `admin_audit_logs` (
 --> statement-breakpoint
 CREATE INDEX `idx_admin_audit_action` ON `admin_audit_logs` (`action`,`id`);--> statement-breakpoint
 CREATE INDEX `idx_admin_audit_actor` ON `admin_audit_logs` (`actor_user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_admin_audit_target` ON `admin_audit_logs` (`target_type`,`target_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_admin_audit_target_type_id` ON `admin_audit_logs` (`target_type`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_admin_audit_created_id` ON `admin_audit_logs` (`created_at`,`id`);--> statement-breakpoint
 CREATE TABLE `announcements` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -330,7 +367,8 @@ CREATE TABLE `announcements` (
 	`created_at` text DEFAULT (datetime('now')) NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `idx_announcements_owner_aud` ON `announcements` (`owner_agent_id`,`audience`,`is_active`);--> statement-breakpoint
+CREATE INDEX `idx_announcements_owner_aud` ON `announcements` (`owner_agent_id`,`audience`,`is_active`,"is_pinned" desc,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_announcements_owner_pinned_id` ON `announcements` (`owner_agent_id`,"is_pinned" desc,"id" desc);--> statement-breakpoint
 CREATE TABLE `email_delivery_logs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer DEFAULT 0 NOT NULL,
@@ -359,7 +397,8 @@ CREATE TABLE `help_articles` (
 	`created_at` text DEFAULT (datetime('now')) NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX `idx_help_articles_owner` ON `help_articles` (`owner_agent_id`,`is_active`,`sort_order`);--> statement-breakpoint
+CREATE INDEX `idx_help_articles_owner` ON `help_articles` (`owner_agent_id`,`is_active`,`sort_order`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_help_articles_owner_sort` ON `help_articles` (`owner_agent_id`,`sort_order`,`id`);--> statement-breakpoint
 CREATE TABLE `mail_outbox` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`owner_agent_id` integer NOT NULL,
@@ -380,7 +419,10 @@ CREATE TABLE `mail_outbox` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_mail_outbox_event` ON `mail_outbox` (`owner_agent_id`,`event_key`);--> statement-breakpoint
 CREATE INDEX `idx_mail_outbox_due` ON `mail_outbox` (`status`,`next_attempt_at`,`lease_until`);--> statement-breakpoint
+CREATE INDEX `idx_mail_outbox_due_order` ON `mail_outbox` (`status`,`next_attempt_at`,`id`);--> statement-breakpoint
 CREATE INDEX `idx_mail_outbox_order` ON `mail_outbox` (`order_id`,`scene`);--> statement-breakpoint
+CREATE INDEX `idx_mail_outbox_order_scene_id` ON `mail_outbox` (`order_id`,`scene`,"id" desc,`owner_agent_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_mail_outbox_order_owner_status_id` ON `mail_outbox` (`order_id`,`owner_agent_id`,`status`,`id`);--> statement-breakpoint
 CREATE TABLE `payment_plugins` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -423,6 +465,7 @@ CREATE TABLE `user_login_logs` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_login_logs_user` ON `user_login_logs` (`user_id`);--> statement-breakpoint
+CREATE INDEX `idx_login_logs_user_ip_time` ON `user_login_logs` (`user_id`,`ip`,`created_at`);--> statement-breakpoint
 CREATE TABLE `user_sessions` (
 	`token_hash` text PRIMARY KEY NOT NULL,
 	`user_id` integer NOT NULL,
@@ -432,6 +475,7 @@ CREATE TABLE `user_sessions` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_user_sessions_user_expiry` ON `user_sessions` (`user_id`,`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_user_sessions_expires` ON `user_sessions` (`expires_at`);--> statement-breakpoint
 CREATE TABLE `users` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`site_agent_id` integer DEFAULT 0 NOT NULL,
@@ -454,6 +498,12 @@ CREATE TABLE `users` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_users_site_email` ON `users` (`site_agent_id`,`email`);--> statement-breakpoint
 CREATE UNIQUE INDEX `idx_users_referral_code` ON `users` (`referral_code`) WHERE "users"."referral_code" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX `idx_users_site_id` ON `users` (`site_agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_users_status_email_lower` ON `users` (`status`,lower("email"));--> statement-breakpoint
+CREATE INDEX `idx_users_role_status_id` ON `users` (`role`,`status`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_users_status_id` ON `users` (`status`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_users_referral_code_upper` ON `users` (upper("referral_code"));--> statement-breakpoint
+CREATE INDEX `idx_users_referred_by` ON `users` (`referred_by_user_id`);--> statement-breakpoint
 CREATE TABLE `affiliate_ledgers` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`referrer_user_id` integer NOT NULL,
@@ -469,6 +519,8 @@ CREATE TABLE `affiliate_ledgers` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `affiliate_ledgers_order_no_unique` ON `affiliate_ledgers` (`order_no`);--> statement-breakpoint
 CREATE INDEX `idx_affiliate_referrer` ON `affiliate_ledgers` (`referrer_user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_affiliate_buyer` ON `affiliate_ledgers` (`buyer_user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_affiliate_status_id` ON `affiliate_ledgers` (`status`,`id`);--> statement-breakpoint
 CREATE TABLE `promo_transactions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` integer NOT NULL,
@@ -497,6 +549,7 @@ CREATE TABLE `oauth_auth_states` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_oauth_states_expires` ON `oauth_auth_states` (`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_oauth_states_bind_user` ON `oauth_auth_states` (`bind_user_id`) WHERE "oauth_auth_states"."bind_user_id" IS NOT NULL;--> statement-breakpoint
 CREATE TABLE `oauth_exchange_tickets` (
 	`ticket_hash` text PRIMARY KEY NOT NULL,
 	`site_agent_id` integer DEFAULT 0 NOT NULL,
@@ -509,6 +562,7 @@ CREATE TABLE `oauth_exchange_tickets` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_oauth_tickets_expires` ON `oauth_exchange_tickets` (`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_oauth_tickets_user` ON `oauth_exchange_tickets` (`user_id`);--> statement-breakpoint
 CREATE TABLE `user_oauth_identities` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`site_agent_id` integer DEFAULT 0 NOT NULL,
@@ -541,6 +595,8 @@ CREATE TABLE `coupons` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_coupons_owner_code` ON `coupons` (`owner_agent_id`,`code`);--> statement-breakpoint
+CREATE INDEX `idx_coupons_owner_id` ON `coupons` (`owner_agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_coupons_owner_code_upper` ON `coupons` (`owner_agent_id`,upper("code"),`is_active`,`id`);--> statement-breakpoint
 CREATE TABLE `orders` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`order_no` text NOT NULL,
@@ -600,9 +656,22 @@ CREATE INDEX `idx_orders_agent_created` ON `orders` (`agent_id`,`id`);--> statem
 CREATE INDEX `idx_orders_email` ON `orders` (`contact_email`);--> statement-breakpoint
 CREATE INDEX `idx_orders_status` ON `orders` (`status`);--> statement-breakpoint
 CREATE INDEX `idx_orders_user_site_page` ON `orders` (`user_id`,`agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_user_id` ON `orders` (`user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_status_created` ON `orders` (`status`,`created_at`);--> statement-breakpoint
 CREATE INDEX `idx_orders_buyer_ip` ON `orders` (`buyer_ip`,`created_at`);--> statement-breakpoint
 CREATE INDEX `idx_orders_group_buy_session` ON `orders` (`group_buy_session_id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_payment_intent` ON `orders` (`payment_intent_no`);--> statement-breakpoint
+CREATE INDEX `idx_orders_status_expiry` ON `orders` (`status`,`payment_expires_at`);--> statement-breakpoint
 CREATE INDEX `idx_orders_renewal_scan` ON `orders` (`status`,`renewal_reminded_at`,`delivered_at`);--> statement-breakpoint
+CREATE INDEX `idx_orders_payment_method_id` ON `orders` (`payment_method`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_status_pay_id` ON `orders` (`status`,`payment_method`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_agent_status_id` ON `orders` (`agent_id`,`status`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_owner_id` ON `orders` (`product_owner_agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_orders_owner_created_status` ON `orders` (`product_owner_agent_id`,`created_at`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_orders_web_idempotency` ON `orders` (`channel`,`idempotency_key`,`agent_id`,"checkout_payload_hash" desc);--> statement-breakpoint
+CREATE INDEX `idx_orders_upstream_spend_time` ON `orders` (`created_at`,`upstream_cost_total`) WHERE "orders"."upstream_cost_total" > 0;--> statement-breakpoint
+CREATE INDEX `idx_orders_fulfill_status_agg` ON `orders` (`fulfillment_source`,`status`,`total_amount`,`commission_amount`,`upstream_cost_total`);--> statement-breakpoint
+CREATE INDEX `idx_orders_product_id` ON `orders` (`product_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_orders_public_order_no` ON `orders` (`public_order_no`);--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_orders_main_checkout_key` ON `orders` (`idempotency_key`) WHERE "orders"."agent_id" IS NULL AND "orders"."checkout_payload_hash" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_orders_subsite_checkout_key` ON `orders` (`agent_id`,`idempotency_key`) WHERE "orders"."agent_id" IS NOT NULL AND "orders"."checkout_payload_hash" IS NOT NULL;--> statement-breakpoint
@@ -637,6 +706,12 @@ CREATE TABLE `payment_intents` (
 CREATE UNIQUE INDEX `payment_intents_intent_no_unique` ON `payment_intents` (`intent_no`);--> statement-breakpoint
 CREATE INDEX `idx_payment_intents_biz` ON `payment_intents` (`biz_type`,`biz_ref`);--> statement-breakpoint
 CREATE INDEX `idx_payment_intents_provider_status_amt` ON `payment_intents` (`provider`,`status`,`pay_amount`);--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_status_expiry` ON `payment_intents` (`status`,`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_user_id` ON `payment_intents` (`user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_biz_owner_id` ON `payment_intents` (`biz_type`,`payment_owner_agent_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_status_owner_biz_amt` ON `payment_intents` (`status`,`payment_owner_agent_id`,`biz_type`,`amount_cny`,`paid_at`,`created_at`);--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_recoverable` ON `payment_intents` (`status`,`id`) WHERE "payment_intents"."status" = 'paid' AND "payment_intents"."fulfill_status" <> 'done';--> statement-breakpoint
+CREATE INDEX `idx_payment_intents_selected_card` ON `payment_intents` (`biz_type`,(CAST(("payload_json" ->> '$.fulfillment.selectedCardId') AS INTEGER)),`status`,`expires_at`) WHERE "payment_intents"."biz_type" = 'order' AND CAST(("payment_intents"."payload_json" ->> '$.fulfillment.selectedCardId') AS INTEGER) > 0;--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_payment_intents_provider_trade` ON `payment_intents` (`provider`,`provider_trade_no`) WHERE "payment_intents"."status" = 'paid' AND "payment_intents"."provider_trade_no" <> '';--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_usdt_active_pay_amount` ON `payment_intents` (`provider`,`pay_amount`) WHERE "payment_intents"."provider" IN ('usdt_trc20', 'usdt_bep20', 'usdt_erc20') AND "payment_intents"."status" = 'pending';--> statement-breakpoint
 CREATE TABLE `recharge_cdks` (
@@ -652,7 +727,8 @@ CREATE TABLE `recharge_cdks` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `recharge_cdks_code_unique` ON `recharge_cdks` (`code`);--> statement-breakpoint
-CREATE INDEX `idx_cdks_status` ON `recharge_cdks` (`status`);--> statement-breakpoint
+CREATE INDEX `idx_cdks_status` ON `recharge_cdks` (`status`,`used_at`);--> statement-breakpoint
+CREATE INDEX `idx_cdks_code_upper` ON `recharge_cdks` (upper("code"));--> statement-breakpoint
 CREATE TABLE `recharge_records` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` integer NOT NULL,
@@ -663,6 +739,7 @@ CREATE TABLE `recharge_records` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_recharge_user` ON `recharge_records` (`user_id`);--> statement-breakpoint
+CREATE INDEX `idx_recharge_created_amount` ON `recharge_records` (`created_at`,`amount`);--> statement-breakpoint
 CREATE TABLE `wallet_transactions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` integer NOT NULL,
@@ -675,6 +752,9 @@ CREATE TABLE `wallet_transactions` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_wallet_tx_user` ON `wallet_transactions` (`user_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_wallet_tx_user_type_id` ON `wallet_transactions` (`user_id`,`type`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_wallet_tx_type_ref` ON `wallet_transactions` (`type`,`ref_no`);--> statement-breakpoint
+CREATE INDEX `idx_wallet_tx_ref` ON `wallet_transactions` (`ref_no`);--> statement-breakpoint
 CREATE TABLE `order_refunds` (
 	`order_no` text PRIMARY KEY NOT NULL,
 	`operation_id` text NOT NULL,
@@ -699,6 +779,7 @@ CREATE UNIQUE INDEX `order_refunds_operation_id_unique` ON `order_refunds` (`ope
 CREATE UNIQUE INDEX `uq_order_refund_proof` ON `order_refunds` (`provider`,`proof_reference`) WHERE "order_refunds"."proof_reference" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_order_refund_provider_id` ON `order_refunds` (`provider`,`provider_refund_id`) WHERE "order_refunds"."provider_refund_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX `uq_order_refund_original` ON `order_refunds` (`provider`,`original_payment`) WHERE "order_refunds"."route" IN ('original_payment', 'wallet_compensation');--> statement-breakpoint
+CREATE INDEX `idx_order_refunds_poll` ON `order_refunds` (`mode`,`route`,`provider`,`status`,`updated_at`,`order_no`);--> statement-breakpoint
 CREATE TABLE `refund_commission_recoveries` (
 	`order_no` text NOT NULL,
 	`beneficiary_agent_id` integer NOT NULL,
@@ -709,6 +790,7 @@ CREATE TABLE `refund_commission_recoveries` (
 	PRIMARY KEY(`order_no`, `beneficiary_agent_id`)
 );
 --> statement-breakpoint
+CREATE INDEX `idx_refund_recoveries_agent_open` ON `refund_commission_recoveries` (`beneficiary_agent_id`,`order_no`) WHERE "refund_commission_recoveries"."receivable_amount" >= 0.01;--> statement-breakpoint
 CREATE TABLE `refund_policies` (
 	`site_agent_id` integer PRIMARY KEY NOT NULL,
 	`mode` text NOT NULL
@@ -736,6 +818,7 @@ CREATE TABLE `password_reset_codes` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_pwd_reset_email_site` ON `password_reset_codes` (`site_agent_id`,`email`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_pwd_reset_user_unused` ON `password_reset_codes` (`user_id`,`used_at`);--> statement-breakpoint
 CREATE TABLE `risk_events` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`event_type` text NOT NULL,
@@ -767,7 +850,12 @@ CREATE TABLE `support_tickets` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `support_tickets_ticket_no_unique` ON `support_tickets` (`ticket_no`);--> statement-breakpoint
 CREATE INDEX `idx_tickets_site_status` ON `support_tickets` (`site_agent_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_tickets_site_updated` ON `support_tickets` (`site_agent_id`,`updated_at`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_tickets_status_updated` ON `support_tickets` (`status`,`updated_at`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_tickets_user_site_updated` ON `support_tickets` (`user_id`,`site_agent_id`,`updated_at`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_tickets_user_status` ON `support_tickets` (`user_id`,`status`);--> statement-breakpoint
 CREATE INDEX `idx_tickets_order` ON `support_tickets` (`order_no`);--> statement-breakpoint
+CREATE INDEX `idx_tickets_order_cat_status` ON `support_tickets` (`order_no`,`category`,`status`);--> statement-breakpoint
 CREATE TABLE `ticket_messages` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`ticket_id` integer NOT NULL,
@@ -778,6 +866,7 @@ CREATE TABLE `ticket_messages` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_ticket_msgs_ticket` ON `ticket_messages` (`ticket_id`);--> statement-breakpoint
+CREATE INDEX `idx_ticket_msgs_ticket_id_role` ON `ticket_messages` (`ticket_id`,"id" desc,`sender_role`);--> statement-breakpoint
 CREATE TABLE `user_totp_vault` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`user_id` integer NOT NULL,
@@ -810,7 +899,10 @@ CREATE TABLE `tenant_domains` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_tenant_domains_hostname` ON `tenant_domains` (`hostname`);--> statement-breakpoint
-CREATE INDEX `idx_tenant_domains_agent_status` ON `tenant_domains` (`agent_id`,`status`);--> statement-breakpoint
+CREATE INDEX `idx_tenant_domains_hostname_lower` ON `tenant_domains` (lower("hostname"));--> statement-breakpoint
+CREATE INDEX `idx_tenant_domains_agent_status` ON `tenant_domains` (`agent_id`,`status`,"is_primary" desc,`id`);--> statement-breakpoint
+CREATE INDEX `idx_tenant_domains_agent_primary_id` ON `tenant_domains` (`agent_id`,"is_primary" desc,"id" desc);--> statement-breakpoint
+CREATE INDEX `idx_tenant_domains_status_id` ON `tenant_domains` (`status`,`id`);--> statement-breakpoint
 CREATE TABLE `tenant_payment_plugins` (
 	`owner_agent_id` integer NOT NULL,
 	`plugin_id` text NOT NULL,
@@ -839,6 +931,7 @@ CREATE TABLE `tenant_sso_tickets` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_tenant_sso_expiry` ON `tenant_sso_tickets` (`expires_at`);--> statement-breakpoint
+CREATE INDEX `idx_tenant_sso_user` ON `tenant_sso_tickets` (`user_id`);--> statement-breakpoint
 CREATE TABLE `product_upstream_bindings` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`product_id` integer NOT NULL,
@@ -859,6 +952,10 @@ CREATE TABLE `product_upstream_bindings` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_prod_upstream_binding` ON `product_upstream_bindings` (`product_id`,`spec_id`,`source_id`,`upstream_item_id`,`upstream_spec_id`);--> statement-breakpoint
 CREATE INDEX `idx_bindings_prod_spec_enabled` ON `product_upstream_bindings` (`product_id`,`spec_id`,`is_enabled`);--> statement-breakpoint
+CREATE INDEX `idx_bindings_prod_spec_prio_id` ON `product_upstream_bindings` (`product_id`,`spec_id`,`priority`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_bindings_source_item` ON `product_upstream_bindings` (`source_id`,`upstream_item_id`);--> statement-breakpoint
+CREATE INDEX `idx_bindings_healthy_enabled` ON `product_upstream_bindings` (`is_enabled`,`circuit_broken_reason`,`source_id`,`product_id`,`spec_id`);--> statement-breakpoint
+CREATE INDEX `idx_bindings_prod_enabled_stock` ON `product_upstream_bindings` (`product_id`,`is_enabled`,`cached_stock`);--> statement-breakpoint
 CREATE TABLE `upstream_items` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`source_id` integer NOT NULL,
@@ -881,6 +978,7 @@ CREATE TABLE `upstream_items` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `uq_upstream_item` ON `upstream_items` (`source_id`,`upstream_item_id`);--> statement-breakpoint
 CREATE INDEX `idx_upstream_items_local_prod` ON `upstream_items` (`local_product_id`);--> statement-breakpoint
+CREATE INDEX `idx_upstream_items_source_id` ON `upstream_items` (`source_id`,`id`);--> statement-breakpoint
 CREATE TABLE `upstream_orders` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`local_order_no` text DEFAULT '' NOT NULL,
@@ -913,8 +1011,12 @@ CREATE TABLE `upstream_orders` (
 --> statement-breakpoint
 CREATE UNIQUE INDEX `upstream_orders_idempotency_out_trade_no_unique` ON `upstream_orders` (`idempotency_out_trade_no`);--> statement-breakpoint
 CREATE INDEX `idx_up_orders_local` ON `upstream_orders` (`local_order_no`);--> statement-breakpoint
+CREATE INDEX `idx_up_orders_local_purpose_status_id` ON `upstream_orders` (`local_order_no`,`purpose`,`status`,"id" desc);--> statement-breakpoint
 CREATE INDEX `idx_up_orders_status` ON `upstream_orders` (`status`);--> statement-breakpoint
 CREATE INDEX `idx_up_orders_poll` ON `upstream_orders` (`status`,`updated_at`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_up_orders_source_up_no` ON `upstream_orders` (`source_id`,`upstream_order_no`);--> statement-breakpoint
+CREATE INDEX `idx_up_orders_source_id` ON `upstream_orders` (`source_id`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_up_orders_replace_order` ON `upstream_orders` (`replacement_order_no`,`purpose`,`status`);--> statement-breakpoint
 CREATE UNIQUE INDEX `idx_upstream_replacement_ticket` ON `upstream_orders` (`replacement_ticket_id`) WHERE "upstream_orders"."replacement_ticket_id" IS NOT NULL;--> statement-breakpoint
 CREATE TABLE `upstream_sources` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -957,6 +1059,7 @@ CREATE TABLE `upstream_sources` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `upstream_sources_creation_intent_key_unique` ON `upstream_sources` (`creation_intent_key`);--> statement-breakpoint
+CREATE INDEX `idx_upstream_sources_status_autosync` ON `upstream_sources` (`status`,`auto_sync_enabled`);--> statement-breakpoint
 CREATE TABLE `upstream_sync_logs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`source_id` integer NOT NULL,
@@ -997,6 +1100,7 @@ CREATE TABLE `outbound_webhooks` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_outbound_webhooks_owner_enabled` ON `outbound_webhooks` (`owner_agent_id`,`enabled`);--> statement-breakpoint
+CREATE INDEX `idx_outbound_webhooks_owner_id` ON `outbound_webhooks` (`owner_agent_id`,"id" desc);--> statement-breakpoint
 -- 保证订单第一次交付的时间在同一写入中记录。
 CREATE TRIGGER orders_record_first_delivery_insert
 AFTER INSERT ON orders

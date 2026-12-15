@@ -45,7 +45,14 @@ export async function claimDueMailRepo(
   return db
     .update(mailOutbox)
     .set({ leaseUntil, leaseToken: crypto.randomUUID(), attempts: sql`${mailOutbox.attempts} + 1` })
-    .where(inArray(mailOutbox.id, due))
+    .where(
+      and(
+        inArray(mailOutbox.id, due),
+        eq(mailOutbox.status, 'pending'),
+        lte(mailOutbox.nextAttemptAt, now),
+        lte(mailOutbox.leaseUntil, now)
+      )
+    )
     .returning();
 }
 

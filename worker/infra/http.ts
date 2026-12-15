@@ -20,7 +20,6 @@ export function parseIpv6Groups(rawHost: string): number[] | null {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i] ?? '';
       if (part.includes('.')) {
-        // 仅允许尾部出现 IPv4 映射段
         if (i !== parts.length - 1) return null;
         const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(part);
         if (!m) return null;
@@ -49,23 +48,51 @@ export function parseIpv6Groups(rawHost: string): number[] | null {
   return [...head, ...new Array<number>(missing).fill(0), ...tail];
 }
 
-function isRestrictedIpv4Octets(a: number, b: number, allowLocalhost: boolean): boolean {
-  // 始终拦截全零与链路本地/云元数据段 (0.0.0.0/8, 169.254.0.0/16)
-  if (a === 0 || (a === 169 && b === 254)) return true;
-  if (allowLocalhost) return false;
-  // 拦截环回 127.0.0.0/8、私网 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、CGNAT 100.64.0.0/10
+const ALWAYS_BLOCKED_DOMAIN_EXACT = new Set([
+  '0.0.0.0',
+  '169.254.169.254',
+  '100.100.100.200',
+  'metadata.google.internal',
+  'metadata',
+  'localtest.me',
+  'lvh.me',
+  'nip.io',
+  'sslip.io',
+  'xip.io',
+]);
+
+const ALWAYS_BLOCKED_DOMAIN_SUFFIXES = [
+  '.internal',
+  '.local',
+  '.home.arpa',
+  '.cluster.local',
+  '.svc',
+  '.nip.io',
+  '.sslip.io',
+  '.xip.io',
+  '.localtest.me',
+  '.lvh.me',
+];
+
+function isRestrictedIpv4Octets(a: number, b: number, c: number, allowLocalhost: boolean): boolean {
+  if (a === 127) return !allowLocalhost;
+  // 即使 allowLocalhost=true 也始终封锁全零、RFC1918 私网、链路本地/云元数据、CGNAT/阿里云元数据、基准测试/Fake-IP、组播与保留段
   return (
-    a === 127 ||
+    a === 0 ||
     a === 10 ||
-    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 100 && b >= 64 && b <= 127)
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
   );
 }
 
 /**
- * 校验外部出站 URL 安全性，拦截非 HTTP(S) 协议、嵌入凭据、环回地址、RFC1918 私网段、
- * IPv4-mapped IPv6 及云元数据地址，防止 SSRF 攻击
+ * 校验外部出站 URL 安全性，拦截非 HTTP(S) 协议、嵌入凭据、内网单标签主机、DNS 重绑定后缀、
+ * 环回地址、RFC1918 私网段、CGNAT、组播保留段、IPv4-mapped IPv6 及云元数据地址，防止 SSRF 攻击
  */
 export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): URL {
   let parsed: URL;
@@ -87,21 +114,17 @@ export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): U
   if (rawHost.includes('..')) {
     throw Errors.validation('安全拦截：外部接口 URL 主机名包含非法连续点号');
   }
-  // 剥离 FQDN 尾点（例如 localhost. / metadata.google.internal. / foo.local.），防止尾点绕过后缀与精确匹配
   const host = rawHost.replace(/\.+$/, '');
   if (!host) {
     throw Errors.validation('外部接口 URL 缺少有效主机名');
   }
 
-  // 始终禁止云元数据域名、内部保留域名与全零地址
   if (
-    host === '0.0.0.0' ||
-    host === '169.254.169.254' ||
+    ALWAYS_BLOCKED_DOMAIN_EXACT.has(host) ||
     host.startsWith('169.254.') ||
-    host === 'metadata.google.internal' ||
-    host.endsWith('.internal')
+    ALWAYS_BLOCKED_DOMAIN_SUFFIXES.some((suffix) => host.endsWith(suffix))
   ) {
-    throw Errors.validation('安全拦截：禁止访问云厂商元数据或内部私有地址');
+    throw Errors.validation('安全拦截：禁止访问云厂商元数据、DNS 重绑定域名或内部私有地址');
   }
 
   if (!allowLocalhost) {
@@ -111,24 +134,24 @@ export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): U
       host.startsWith('127.') ||
       host === '::1' ||
       host === '0:0:0:0:0:0:0:1' ||
-      host.endsWith('.local') ||
       host.endsWith('.localhost')
     ) {
       throw Errors.validation('安全拦截：禁止将外部网关指向本地环回地址');
     }
   }
 
-  // 检查 IPv4 点分十进制地址
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (isRestrictedIpv4Octets(a, b, allowLocalhost)) {
-      throw Errors.validation('安全拦截：禁止将外部网关指向内网私有 IP 地址');
+    const octets = [Number(ipv4Match[1]), Number(ipv4Match[2]), Number(ipv4Match[3]), Number(ipv4Match[4])];
+    if (octets.some((n) => n < 0 || n > 255)) {
+      throw Errors.validation('安全拦截：非法 IPv4 地址');
     }
+    if (isRestrictedIpv4Octets(octets[0] ?? 0, octets[1] ?? 0, octets[2] ?? 0, allowLocalhost)) {
+      throw Errors.validation('安全拦截：禁止将外部网关指向内网私有或保留 IP 地址');
+    }
+    return parsed;
   }
 
-  // 检查 IPv6 全零、环回、链路本地 (fe80::/10)、唯一本地 (fc00::/7)、组播 (ff00::/8) 与 IPv4 映射段
   const ipv6 = parseIpv6Groups(host);
   if (ipv6) {
     const isAllZero = ipv6.every((g) => g === 0);
@@ -139,11 +162,8 @@ export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): U
     if (!allowLocalhost && isLoopback) {
       throw Errors.validation('安全拦截：禁止将外部网关指向本地环回地址');
     }
-    // IPv4-mapped (::ffff:0:0/96) 与 IPv4-compatible (::/96)
     const isIpv4Mapped = ipv6.slice(0, 5).every((g) => g === 0) && (ipv6[5] === 0xffff || ipv6[5] === 0);
-    // IPv4-translated (::ffff:0:0:0/96)
     const isIpv4Translated = ipv6.slice(0, 4).every((g) => g === 0) && ipv6[4] === 0xffff && ipv6[5] === 0;
-    // 公共 NAT64 前缀 (64:ff9b::/96)
     const isNat64WellKnown =
       ipv6[0] === 0x0064 &&
       ipv6[1] === 0xff9b &&
@@ -151,14 +171,14 @@ export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): U
       ipv6[3] === 0 &&
       ipv6[4] === 0 &&
       ipv6[5] === 0;
-    if (isIpv4Mapped || isIpv4Translated || isNat64WellKnown) {
+    if ((isIpv4Mapped && !isLoopback) || isIpv4Translated || isNat64WellKnown) {
       const a = ((ipv6[6] ?? 0) >> 8) & 0xff;
       const b = (ipv6[6] ?? 0) & 0xff;
-      if (isRestrictedIpv4Octets(a, b, allowLocalhost)) {
+      const c = ((ipv6[7] ?? 0) >> 8) & 0xff;
+      if (isRestrictedIpv4Octets(a, b, c, allowLocalhost)) {
         throw Errors.validation('安全拦截：禁止将外部网关指向内网映射 IPv6 地址');
       }
     }
-    // 局部 NAT64 (64:ff9b:1::/48)、已弃用 6to4 (2002::/16)、RFC 6666 丢弃段 (100::/64) 与弃用站点本地地址 (fec0::/10)
     const isNat64Local = ipv6[0] === 0x0064 && ipv6[1] === 0xff9b && ipv6[2] === 0x0001;
     const g0 = ipv6[0] ?? 0;
     const isDeprecated6to4 = g0 === 0x2002;
@@ -178,8 +198,16 @@ export function assertSafeOutboundUrl(rawUrl: string, allowLocalhost = false): U
     ) {
       throw Errors.validation('安全拦截：禁止将外部网关指向内网 IPv6 地址');
     }
-  } else if (host.includes(':')) {
+    return parsed;
+  }
+
+  if (host.includes(':')) {
     throw Errors.validation('安全拦截：非法 IPv6 主机名');
+  }
+
+  // 禁止容器/K8s/局域网单标签主机名（如 http://redis:6379、http://postgres/）
+  if (!host.includes('.') && !(allowLocalhost && host === 'localhost')) {
+    throw Errors.validation('安全拦截：禁止访问无公网域名的内网单标签主机');
   }
 
   return parsed;

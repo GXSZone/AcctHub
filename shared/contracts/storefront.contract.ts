@@ -30,6 +30,7 @@ export const validateCouponInputSchema = z.object({
   use_promo_balance: z.boolean().optional(),
   group_buy_mode: z.enum(['regular', 'start', 'join']).optional(),
   group_buy_code: z.string().trim().max(32).optional(),
+  access_code: z.string().trim().max(64).optional(),
 });
 
 export const validateCouponSchema = validateCouponInputSchema;
@@ -44,6 +45,7 @@ export const storefrontCheckoutPreviewSchema = z.object({
   selected_card_id: z.coerce.number().int().positive().optional(),
   group_buy_mode: z.enum(['regular', 'start', 'join']).optional(),
   group_buy_code: z.string().trim().max(32).optional(),
+  access_code: z.string().trim().max(64).optional(),
 });
 
 /** 结账页只读试算响应 DTO（严禁下发分站拿货折扣或成本底价） */

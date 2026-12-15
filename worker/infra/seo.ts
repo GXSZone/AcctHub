@@ -1,3 +1,4 @@
+import type { SupportedLocale } from '@shared/constants/enums';
 import type { TenantContext } from '../env';
 
 export interface TenantSeoPayload {
@@ -123,9 +124,24 @@ function upsertOrReplaceMetaTag(
   return html.replace(/<\/head>/i, () => `    ${replacement}\n  </head>`);
 }
 
-/** 在边缘响应中将 HTML <head> 的标题、Meta 描述、OG 卡片与 Favicon 重写为当前分站配置 */
-export function rewriteHtmlWithTenantSeo(html: string, seo: TenantSeoPayload): string {
+/** 在边缘响应中将 HTML <html lang>、<head> 标题、Meta 描述、OG 卡片与 Favicon 重写为当前分站与语种配置 */
+export function rewriteHtmlWithTenantSeo(
+  html: string,
+  seo: TenantSeoPayload,
+  locale?: SupportedLocale
+): string {
   let out = html;
+  if (locale) {
+    const safeLang = escapeHtmlAttr(locale);
+    if (/<html\s+[^>]*lang=["'][^"']*["'][^>]*>/i.test(out)) {
+      out = out.replace(
+        /(<html\s+[^>]*?)lang=["'][^"']*["']/i,
+        (_, prefix: string) => `${prefix}lang="${safeLang}"`
+      );
+    } else {
+      out = out.replace(/<html(\s|>)/i, (_, suffix: string) => `<html lang="${safeLang}"${suffix}`);
+    }
+  }
   const safeTitle = escapeHtmlText(seo.title);
   if (/<title>[\s\S]*?<\/title>/i.test(out)) {
     out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${safeTitle}</title>`);

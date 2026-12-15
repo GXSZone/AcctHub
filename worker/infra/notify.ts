@@ -5,13 +5,19 @@ import { createDb } from './db';
 import { assertSafeOutboundUrl, isRedirectStatus } from './http';
 import { readSiteCredential } from './site-credential';
 
-export type OpsNotifyEvent =
-  | 'new_order'
-  | 'new_ticket'
-  | 'low_stock'
-  | 'withdrawal'
-  | 'restock'
-  | 'upstream_alert';
+export const VALID_OPS_NOTIFY_EVENTS = [
+  'new_order',
+  'new_ticket',
+  'low_stock',
+  'withdrawal',
+  'restock',
+  'upstream_alert',
+] as const;
+
+export type OpsNotifyEvent = (typeof VALID_OPS_NOTIFY_EVENTS)[number];
+
+const VALID_OPS_EVENT_SET = new Set<string>(VALID_OPS_NOTIFY_EVENTS);
+const TELEGRAM_MAX_TEXT_LEN = 3900;
 
 export interface OpsNotifyConfig {
   tgBotToken: string;
@@ -29,6 +35,19 @@ const OPS_NOTIFY_KEYS = [
   'notify_low_stock_threshold',
 ] as const;
 
+export function sanitizeOpsNotifyEvents(rawEvents: unknown): OpsNotifyEvent[] {
+  if (!Array.isArray(rawEvents)) return [...VALID_OPS_NOTIFY_EVENTS];
+  const out: OpsNotifyEvent[] = [];
+  const seen = new Set<string>();
+  for (const item of rawEvents) {
+    if (typeof item === 'string' && VALID_OPS_EVENT_SET.has(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item as OpsNotifyEvent);
+    }
+  }
+  return out;
+}
+
 /** 读取运维告警通道与事件订阅配置（100% Drizzle ORM） */
 export async function getOpsNotifyConfig(env: Env): Promise<OpsNotifyConfig> {
   const rows = await createDb(env.DB)
@@ -39,18 +58,11 @@ export async function getOpsNotifyConfig(env: Env): Promise<OpsNotifyConfig> {
   const map: Record<string, string> = {};
   for (const r of rows) map[r.key] = r.key === 'notify_tg_bot_token' ? r.value || '' : (r.value || '').trim();
 
-  let events: OpsNotifyEvent[] = [
-    'new_order',
-    'new_ticket',
-    'low_stock',
-    'withdrawal',
-    'restock',
-    'upstream_alert',
-  ];
+  let events: OpsNotifyEvent[] = [...VALID_OPS_NOTIFY_EVENTS];
   if (map.notify_events_json) {
     try {
       const parsed = JSON.parse(map.notify_events_json);
-      if (Array.isArray(parsed)) events = parsed as OpsNotifyEvent[];
+      if (Array.isArray(parsed)) events = sanitizeOpsNotifyEvents(parsed);
     } catch (err) {
       console.warn('Invalid notify_events_json:', err instanceof Error ? err.message : String(err));
     }
@@ -67,7 +79,7 @@ export async function getOpsNotifyConfig(env: Env): Promise<OpsNotifyConfig> {
 
 /**
  * 向配置的 Telegram Bot 与通用 JSON Webhook 派发运维告警。
- * 严格吞并网络异常确保绝不阻断下单、工单等核心业务主流程。
+ * 严格吞并网络异常确保核心业务主流程稳定运行。
  */
 export async function dispatchOpsNotification(
   env: Env,
@@ -85,7 +97,11 @@ export async function dispatchOpsNotification(
     return { sentTelegram, sentWebhook, errors };
   }
 
-  const text = [`【${title}】`, ...lines].join('\n');
+  const fullText = [`【${title}】`, ...lines].join('\n');
+  const tgText =
+    fullText.length > TELEGRAM_MAX_TEXT_LEN
+      ? `${fullText.slice(0, TELEGRAM_MAX_TEXT_LEN)}\n...(已截断)`
+      : fullText;
 
   if (cfg.tgBotToken && cfg.tgChatId) {
     try {
@@ -98,11 +114,12 @@ export async function dispatchOpsNotification(
           signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
             chat_id: cfg.tgChatId,
-            text,
+            text: tgText,
             disable_web_page_preview: true,
           }),
         }
       );
+      await res.body?.cancel().catch(() => undefined);
       if (isRedirectStatus(res.status)) errors.push('Telegram 拒绝重定向');
       else if (res.ok) sentTelegram = true;
       else errors.push(`Telegram HTTP ${res.status}`);
@@ -117,16 +134,20 @@ export async function dispatchOpsNotification(
       const res = await fetch(safeUrl, {
         method: 'POST',
         redirect: 'manual',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'AcctHub-OpsNotify/2.0',
+        },
         signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           event,
           title,
-          text,
+          text: tgText,
           lines,
           timestamp: new Date().toISOString(),
         }),
       });
+      await res.body?.cancel().catch(() => undefined);
       if (isRedirectStatus(res.status)) errors.push('Webhook 拒绝重定向');
       else if (res.ok) sentWebhook = true;
       else errors.push(`Webhook HTTP ${res.status}`);

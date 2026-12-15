@@ -1,7 +1,7 @@
 import { z } from 'zod';
+import { OAUTH_PROVIDERS, type OAuthProvider } from '../constants/enums';
 
-export const OAUTH_PROVIDERS = ['google', 'github', 'qq', 'wechat_open', 'wechat_mp'] as const;
-export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
+export { OAUTH_PROVIDERS, type OAuthProvider };
 
 export const oauthProviderSchema = z.enum(OAUTH_PROVIDERS);
 
