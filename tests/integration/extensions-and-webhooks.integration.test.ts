@@ -16,7 +16,7 @@ import {
 import { readDeliveryPayload } from '../../worker/infra/credential-storage';
 import { saveSiteMailConfig } from '../../worker/infra/mail';
 import { resetRateLimitBucketsForTest } from '../../worker/infra/security';
-import { generateCurrentTotpCode } from '../../worker/infra/totp';
+import { computeTotpCodeAtStep, generateCurrentTotpCode } from '../../worker/infra/totp';
 import { createTestApp, type TestAppContext } from './helpers/test-app';
 
 describe('扩展能力：卡密预选、游客/会员价分离、多币种汇率、出站 Webhook 回填与管理员 2FA 集成测试', () => {
@@ -356,11 +356,15 @@ describe('扩展能力：卡密预选、游客/会员价分离、多币种汇率
     expect(loginOk.status).toBe(200);
     expect(loginOk.data.token).toBeTruthy();
 
-    // 验证关闭 2FA 后恢复普通邮箱密码登录
+    // 验证关闭 2FA 必须使用新步长动态码（防重放已登录验证码），关闭后恢复普通邮箱密码登录
+    const nextStepCode = await computeTotpCodeAtStep(
+      setupRes.data.secret,
+      Math.floor(Date.now() / 30_000) + 1
+    );
     const dis = await ctx.jsonRequest<{ enabled: boolean }>('/api/admin/2fa/disable', {
       method: 'POST',
       headers: { Authorization: `Bearer ${loginOk.data.token}` },
-      body: JSON.stringify({ code: validCode }),
+      body: JSON.stringify({ code: nextStepCode }),
     });
     expect(dis.status).toBe(200);
     expect(dis.data.enabled).toBe(false);

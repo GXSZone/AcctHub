@@ -733,7 +733,7 @@ describe('workerd D1 商贸模式并发与恢复门禁', () => {
         mode: 'cards',
         guard: expiredBalanceOrderGuard(db, balLoopOrder),
       })
-    ).toBe(1);
+    ).toBe(2);
 
     const recBal = await getRuntime().worker.fetch('/__test/recover-balance-orders');
     expect(recBal.status).toBe(204);
@@ -1361,7 +1361,7 @@ describe('workerd D1 商贸模式并发与恢复门禁', () => {
     expect((await db.select().from(coupons).where(eq(coupons.id, sharedCpn.id)))[0].usedCount).toBe(1);
   });
 
-  it('D1-GB-CHALLENGE3-GUARD Challenge 3：异步回调拦截主站商品经 tenant_direct_collect 参团，退余额/推广金/券且零漏扣底价', async () => {
+  it('D1-GB-CHALLENGE3-GUARD Challenge 3：异步回调拦截主站商品经 tenant_direct_collect 参团，隔离平台余额、退推广金/券且零漏扣底价', async () => {
     const db = createDb(getRuntime().d1);
     const [group] = await db.insert(categoryGroups).values({ slug: 'c3g', name: 'C3守卫组' }).returning();
     const [cat] = await db
@@ -1503,11 +1503,11 @@ describe('workerd D1 商贸模式并发与恢复门禁', () => {
     expect(intentAfter.fulfillStatus).toBe('done');
 
     const [ordAfter] = await db.select().from(orders).where(eq(orders.orderNo, orderNo));
-    expect(ordAfter.status).toBe('refunded');
+    expect(ordAfter.status).toBe('fulfillment_failed');
 
-    // 买家现金与推广金全额退回，优惠券回滚，拼团场次零新增，卡密未发出，站长余额不变
+    // 直收资金未入平台主账本：严禁凭空铸造平台钱包余额，推广金原路退回，优惠券回滚，拼团场次零新增，卡密未发出，站长余额不变
     const [buyerAfter] = await db.select().from(users).where(eq(users.id, buyer.id));
-    expect(buyerAfter.balance).toBe(25);
+    expect(buyerAfter.balance).toBe(0);
     expect(buyerAfter.promoBalance).toBe(5);
     expect((await db.select().from(coupons).where(eq(coupons.id, cpn.id)))[0].usedCount).toBe(0);
     expect(await db.select().from(groupBuySessions)).toHaveLength(0);

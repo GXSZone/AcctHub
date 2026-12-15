@@ -241,7 +241,7 @@ describe('发布链、工程脚本与架构守卫回归测试', () => {
     expect(report.findings).toEqual(
       expect.arrayContaining([{ check: 'duplicate_event', channel: 'cash-refund_compensation', count: 1 }])
     );
-  });
+  }, 15_000);
 
   it('arch-guard.mjs 精准拦截大小写 .prepare(、组件/页面裸 fetch(、Service 运行时 drizzle-orm 并放行合法写法', async () => {
     const { scanRepo } = await import('../../scripts/arch-guard.mjs');

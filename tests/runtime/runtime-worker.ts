@@ -1,4 +1,7 @@
 import { eq } from 'drizzle-orm';
+
+(globalThis as { __ACCTHUB_SANDBOX__?: boolean }).__ACCTHUB_SANDBOX__ = true;
+
 import { paymentIntents } from '../../worker/db/schema/index';
 import { recoverExpiredBalanceOrders } from '../../worker/domains/orders/orders.balance-recovery.service';
 import { recoverSinglePaidIntent } from '../../worker/domains/payment/payment.recovery';

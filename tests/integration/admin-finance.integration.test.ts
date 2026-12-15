@@ -333,7 +333,7 @@ describe('B8 垂直领域终局集成测试：Admin / Finance 对账与资金守
         .first<number>('amount')
     ).toBe(-8);
 
-    // 提现审核驳回自动退回已冻结金额。
+    // 提现审核驳回自动退回已冻结金额（补齐已冻结前的入账与提现冻结流水以保持双式账本闭环）。
     const [wd] = await ctx.db
       .insert(agentWithdrawals)
       .values({
@@ -345,6 +345,24 @@ describe('B8 垂直领域终局集成测试：Admin / Finance 对账与资金守
         status: 'pending',
       })
       .returning();
+    await ctx.db.insert(walletTransactions).values([
+      {
+        userId: agentUser.id,
+        type: 'recharge',
+        amount: 50,
+        balanceAfter: 50,
+        refNo: 'TEST-PRE-WD-TOPUP',
+        note: '提现前历史入账',
+      },
+      {
+        userId: agentUser.id,
+        type: 'withdraw',
+        amount: -50,
+        balanceAfter: 0,
+        refNo: `WD-${wd.id}`,
+        note: '申请收益提现冻结',
+      },
+    ]);
     const rejWd = await ctx.jsonRequest<{ ok: boolean; status: string }>(`/api/admin/withdrawals/${wd.id}`, {
       method: 'PUT',
       headers: adminHeaders,

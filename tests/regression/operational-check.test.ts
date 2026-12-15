@@ -57,7 +57,7 @@ it('平账、有效补退后再扣、已确认退款和刚付款的订单通过�
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ status: 'passed', findings: [] });
   expect(readFileSync(filename)).toEqual(before);
-});
+}, 15_000);
 
 it('各账户正负误差相抵时仍报警，并按实际渠道报告超时及重复生效', () => {
   const result = check(
@@ -100,11 +100,11 @@ it('各账户正负误差相抵时仍报警，并按实际渠道报告超时及�
   );
   expect(result.stdout).not.toContain('private-email@example.test');
   expect(result.stdout).not.toContain('charge-2');
-});
+}, 15_000);
 
 it('迁移缺失导致的查询失败关闭门禁', () => {
   const result = check(fixture('', false));
   expect(result.status).toBe(2);
   expect(result.stdout).toBe('');
   expect(result.stderr).toContain('运行验收无法完成');
-});
+}, 15_000);

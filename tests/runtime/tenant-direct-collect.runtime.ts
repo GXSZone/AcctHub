@@ -287,7 +287,13 @@ describe('workerd D1 分站直收 tenant_direct_collect 并发与闭环门禁', 
 
     const ord1 = (await f.db.select().from(orders).where(eq(orders.orderNo, o1)))[0];
     const ord2 = (await f.db.select().from(orders).where(eq(orders.orderNo, o2)))[0];
-    expect([ord1.status, ord2.status].sort()).toEqual(['delivered', 'refunded']);
+    expect([ord1.status, ord2.status].sort()).toEqual(['delivered', 'fulfillment_failed']);
+
+    // 直收缺货单严禁向买家铸造无备付金支撑的平台钱包余额
+    const [b1After] = await f.db.select().from(users).where(eq(users.id, buyer1.id));
+    const [b2After] = await f.db.select().from(users).where(eq(users.id, buyer2.id));
+    expect(b1After.balance).toBe(0);
+    expect(b2After.balance).toBe(0);
 
     // 站长净扣除仅 1 笔拿货底价 ¥80（初始 ¥200 -> 最终 ¥120）
     const [sellerAfter] = await f.db.select().from(users).where(eq(users.id, f.childUserId));

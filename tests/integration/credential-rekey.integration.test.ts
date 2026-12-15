@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { mailOutbox, orders, productCards, siteSettings, userTotpVault } from '../../worker/db/schema/index';
 import { getAiConfigPublic } from '../../worker/domains/ai/ai.service';
 import { rekeyStoredCredentials } from '../../worker/infra/credential-rekey';
-import { readDeliveryPayload } from '../../worker/infra/credential-storage';
+import { readDeliveryPayload, userTotpVaultScope } from '../../worker/infra/credential-storage';
 import { decryptSecret, encryptSecret } from '../../worker/infra/crypto';
 import { createTestApp } from './helpers/test-app';
 
@@ -61,7 +61,11 @@ describe('数据密钥迁移', () => {
       };
       const vault = await ctx.db.select().from(userTotpVault).orderBy(userTotpVault.id);
       expect(
-        await Promise.all(vault.map(({ encryptedSecret }) => decryptSecret(activeOnly, encryptedSecret)))
+        await Promise.all(
+          vault.map(({ userId, encryptedSecret }) =>
+            decryptSecret(activeOnly, encryptedSecret, userTotpVaultScope(userId))
+          )
+        )
       ).toEqual(['OLD-SYNTHETIC-SEED', 'v1-ROTATION-FIXTURE', 'v2-ROTATION-FIXTURE']);
       const [card] = await ctx.db.select().from(productCards);
       expect(card.cardContent).toMatch(/^v3\.second\./);

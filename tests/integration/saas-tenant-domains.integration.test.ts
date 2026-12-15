@@ -180,18 +180,38 @@ describe('Phase 1 SaaS 集成测试：纯 Host 多租户底座与分站域名授
     expect(revokedRes.data.code).toBe('UNAUTHORIZED_DOMAIN');
     expect(revokedRes.data.error).toContain('吊销');
 
-    // 分站切换主域与解绑释放配额
+    // 未激活的待审域名禁止设为主域（409），审批激活后再切换主域成功（200）
+    const setPrimaryPending = await ctx.jsonRequest(`${agentHost}/api/agent/domains/${domain2Id}/primary`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${agentToken}` },
+    });
+    expect(setPrimaryPending.status).toBe(409);
+
+    const approve2 = await ctx.jsonRequest(`/api/admin/domains/${domain2Id}/authorize`, {
+      method: 'POST',
+      headers: adminAuth,
+      body: JSON.stringify({ action: 'approve' }),
+    });
+    expect(approve2.status).toBe(200);
+
     const setPrimary = await ctx.jsonRequest(`${agentHost}/api/agent/domains/${domain2Id}/primary`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${agentToken}` },
     });
     expect(setPrimary.status).toBe(200);
 
-    const del1 = await ctx.jsonRequest(`${agentHost}/api/agent/domains/${domain1Id}`, {
+    // 已吊销域名禁止分站自行删除以规避封禁（403），未吊销的正常域名允许解绑（200）
+    const delRevoked = await ctx.jsonRequest(`${agentHost}/api/agent/domains/${domain1Id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${agentToken}` },
     });
-    expect(del1.status).toBe(200);
+    expect(delRevoked.status).toBe(403);
+
+    const delActive = await ctx.jsonRequest(`${agentHost}/api/agent/domains/${domain2Id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${agentToken}` },
+    });
+    expect(delActive.status).toBe(200);
 
     // 总控全局 SaaS 策略支持主站域名白名单动态读写
     const updPolicy = await ctx.jsonRequest('/api/admin/saas-policy', {
