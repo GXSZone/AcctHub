@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import {
   oauthAuthStates,
   oauthExchangeTickets,
@@ -63,15 +63,27 @@ export async function enableAdminTotpRepo(
         })
     );
   }
+  const nowSec = Math.floor(Date.now() / 1000);
   if (preserveTokenHash) {
     batchOps.push(
       db
         .delete(userSessions)
-        .where(and(eq(userSessions.userId, userId), ne(userSessions.tokenHash, preserveTokenHash))),
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            or(ne(userSessions.tokenHash, preserveTokenHash), lte(userSessions.expiresAt, nowSec))
+          )
+        ),
       db
         .update(userSessions)
         .set({ sessionVersion: nextSessionVersion })
-        .where(and(eq(userSessions.userId, userId), eq(userSessions.tokenHash, preserveTokenHash)))
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            eq(userSessions.tokenHash, preserveTokenHash),
+            gt(userSessions.expiresAt, nowSec)
+          )
+        )
     );
   } else {
     batchOps.push(db.delete(userSessions).where(eq(userSessions.userId, userId)));
@@ -130,15 +142,27 @@ export async function disableAdminTotpRepo(
       .delete(passwordResetCodes)
       .where(and(eq(passwordResetCodes.userId, userId), isNull(passwordResetCodes.usedAt))),
   ] as [Parameters<AppDatabase['batch']>[0][number], ...Array<Parameters<AppDatabase['batch']>[0][number]>];
+  const nowSec = Math.floor(Date.now() / 1000);
   if (preserveTokenHash) {
     cleanupOps.push(
       db
         .delete(userSessions)
-        .where(and(eq(userSessions.userId, userId), ne(userSessions.tokenHash, preserveTokenHash))),
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            or(ne(userSessions.tokenHash, preserveTokenHash), lte(userSessions.expiresAt, nowSec))
+          )
+        ),
       db
         .update(userSessions)
         .set({ sessionVersion: nextSessionVersion })
-        .where(and(eq(userSessions.userId, userId), eq(userSessions.tokenHash, preserveTokenHash)))
+        .where(
+          and(
+            eq(userSessions.userId, userId),
+            eq(userSessions.tokenHash, preserveTokenHash),
+            gt(userSessions.expiresAt, nowSec)
+          )
+        )
     );
   } else {
     cleanupOps.push(db.delete(userSessions).where(eq(userSessions.userId, userId)));

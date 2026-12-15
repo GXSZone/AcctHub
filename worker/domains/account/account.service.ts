@@ -213,12 +213,15 @@ export async function changeMemberPassword(
   assertDemoAccountMutable(env, user.email);
   const db = createDb(env.DB);
   const fullUser = await findUserById(db, user.id);
+  if (fullUser?.status && fullUser.status !== 'active') {
+    throw Errors.forbidden('该账号已被限制访问，禁止修改密码');
+  }
   const currentHash = fullUser?.passwordHash ?? (await findUserPasswordHash(db, user.id));
   if (!currentHash || !(await verifyPassword(input.current_password, currentHash))) {
     throw Errors.validation('当前原密码验证失败');
   }
   if (fullUser) {
-    await assertAdminLogin2FaIfEnabled(env, fullUser, input.totp_code);
+    await assertAdminLogin2FaIfEnabled(env, fullUser, input.totp_code, { rejectEnableStep: true });
   }
   const newHash = await hashPassword(input.new_password);
   if (!(await updateUserPasswordHash(db, user.id, currentHash, newHash))) {

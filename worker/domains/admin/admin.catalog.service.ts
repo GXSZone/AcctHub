@@ -94,7 +94,20 @@ export async function getAdminOverview(env: Env) {
 
   const settingsObj: Record<string, string> = {};
   for (const r of raw.settingsRows) {
-    if (r.key.startsWith('ai_') || r.key === 'cf_saas_api_token' || r.key.startsWith('notify_')) continue;
+    if (
+      r.key.startsWith('ai_') ||
+      r.key.startsWith('cf_saas_') ||
+      r.key.startsWith('notify_') ||
+      r.key.startsWith('admin_totp_') ||
+      r.key.startsWith('oauth_') ||
+      r.key.startsWith('risk_') ||
+      r.key.startsWith('setup_') ||
+      r.key === 'system_initialized' ||
+      r.key === 'demo_last_reset_date' ||
+      r.key === 'demo_seed_pack_version'
+    ) {
+      continue;
+    }
     settingsObj[r.key] = r.value;
   }
 
@@ -138,8 +151,8 @@ export async function getAdminOverview(env: Env) {
       cf_saas_zone_id: saasCfg.zoneId,
       cf_saas_has_token: Boolean(saasCfg.apiToken),
       cf_saas_token_masked: maskSecret(saasCfg.apiToken),
-      agent_signup_platform_fee_pct: Number(settingsObj.agent_signup_platform_fee_pct || 0),
-      agent_withdrawal_fee_pct: Number(settingsObj.agent_withdrawal_fee_pct || 0),
+      agent_signup_platform_fee_pct: Number(rawSettingsMap.get('agent_signup_platform_fee_pct') || 0),
+      agent_withdrawal_fee_pct: Number(rawSettingsMap.get('agent_withdrawal_fee_pct') || 0),
     },
     notify_config: {
       tg_has_token: Boolean(notifyCfg.tgBotToken),

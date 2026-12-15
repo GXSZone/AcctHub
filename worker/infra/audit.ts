@@ -6,7 +6,7 @@ import { containsInsensitiveLike } from './sql-like';
 
 const SENSITIVE_KEY_PATTERN =
   /(^key$|secret|password|passwd|token|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key|smtp[_-]?pass|totp|otpauth|recovery[_-]?code|auth[_-]?code|cards?_text|card_content|lines|authorization|cookie)/i;
-const SAFE_BOOLEAN_FLAG_KEY_PATTERN = /_(changed|updated|configured|enabled|verified)$/i;
+const SAFE_BOOLEAN_FLAG_KEY_PATTERN = /^has_|_(changed|updated|configured|enabled|verified)$/i;
 
 /** 递归脱敏审计对象中的密钥、密码与卡密明文，防止敏感凭证落入日志表 */
 function sanitizeAuditValue(input: unknown, depth = 0): unknown {
@@ -499,6 +499,16 @@ function readSafeAuditSnapshot(row: AdminAuditLogRow): string {
         ...(typeof value.saas_cname_target === 'string'
           ? { saas_cname_target: value.saas_cname_target }
           : {}),
+        credentials_updated: value.credentials_updated,
+      });
+    }
+    if (row.action === 'ai.update.config' && typeof value.credentials_updated === 'boolean') {
+      return JSON.stringify({
+        ...(typeof value.provider === 'string' ? { provider: value.provider } : {}),
+        ...(typeof value.base_url === 'string' ? { base_url: value.base_url } : {}),
+        ...(typeof value.model === 'string' ? { model: value.model } : {}),
+        ...(typeof value.temperature === 'number' ? { temperature: value.temperature } : {}),
+        ...(typeof value.has_api_key === 'boolean' ? { has_api_key: value.has_api_key } : {}),
         credentials_updated: value.credentials_updated,
       });
     }

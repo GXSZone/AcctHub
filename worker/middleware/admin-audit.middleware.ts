@@ -12,6 +12,7 @@ const BODY_SNAPSHOT_PUT_PATTERNS = [
   /^\/api\/admin\/payment-plugins\/[^/]+\/?$/,
   /^\/api\/admin\/oauth\/config\/?$/,
   /^\/api\/admin\/mail-config\/?$/,
+  /^\/api\/admin\/ai\/config\/?$/,
   /^\/api\/admin\/agents\/\d+\/?$/,
   /^\/api\/admin\/saas-(config|policy)\/?$/,
   /^\/api\/admin\/refund-policy\/?$/,
@@ -222,6 +223,20 @@ function auditSnapshot(
       ...(typeof result.saas_cname_target === 'string'
         ? { saas_cname_target: result.saas_cname_target }
         : {}),
+      credentials_updated: credentialsUpdated,
+    };
+  }
+  if (action === 'ai.update.config') {
+    const cfg =
+      result.config && typeof result.config === 'object' ? (result.config as Record<string, unknown>) : {};
+    const credentialsUpdated =
+      (typeof body.api_key === 'string' && body.api_key.trim() !== '') || body.clear_api_key === true;
+    return {
+      ...(typeof cfg.provider === 'string' ? { provider: cfg.provider } : {}),
+      ...(typeof cfg.base_url === 'string' ? { base_url: cfg.base_url } : {}),
+      ...(typeof cfg.model === 'string' ? { model: cfg.model } : {}),
+      ...(typeof cfg.temperature === 'number' ? { temperature: cfg.temperature } : {}),
+      ...(typeof cfg.has_api_key === 'boolean' ? { has_api_key: cfg.has_api_key } : {}),
       credentials_updated: credentialsUpdated,
     };
   }

@@ -9,6 +9,7 @@ const DEMO_SEED_EMAIL_DOMAINS = ['@accthub.dev', '@example.test'];
  * 公开演示站高危路径屏蔽清单（仅限制破坏全局演示状态或存在 SSRF/外发滥用风险的写操作）
  */
 const DEMO_RESTRICTED_WRITE_PATTERNS: RegExp[] = [
+  /^\/api\/setup(\/|$)/,
   /^\/api\/admin\/2fa(\/|$)/,
   /^\/api\/admin\/risk\/(config|emergency|ip-blacklist|test-alert)(\/|$)/,
   /^\/api\/admin\/members\/\d+\/(password|status|revoke-sessions)(\/|$)/,

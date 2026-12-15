@@ -5,6 +5,7 @@ import { timingSafeEqual } from '../../infra/crypto';
 import { createDb } from '../../infra/db';
 import { AppError, Errors } from '../../infra/errors';
 import { bumpEdgeCacheVersion, getClientIp } from '../../infra/security';
+import { assertAdminLogin2FaIfEnabled } from '../auth/admin-2fa.service';
 import { findUserById } from '../auth/auth.repo';
 import { issueAuthSession } from '../auth/auth.session';
 import { commitSystemSetupRepo, getSetupAdminsRepo, getSetupCompletionRepo } from './setup.repo';
@@ -46,11 +47,17 @@ export async function initializeSystemSetup(env: Env, req: Request, input: Setup
   const priorAdmin = admins[0];
   if (priorAdmin && (await getSetupCompletionRepo(db))) throw locked();
   if (admins.length > 1) throw Errors.conflict('已有多个管理员，请由运维人员核验安装状态');
-  if (
-    priorAdmin &&
-    (priorAdmin.email !== email || !(await verifyPassword(input.admin_password, priorAdmin.passwordHash)))
-  ) {
-    throw Errors.forbidden('请使用已存在的主站管理员邮箱和密码续办安装');
+  if (priorAdmin) {
+    if (
+      priorAdmin.email !== email ||
+      !(await verifyPassword(input.admin_password, priorAdmin.passwordHash))
+    ) {
+      throw Errors.forbidden('请使用已存在的主站管理员邮箱和密码续办安装');
+    }
+    if (priorAdmin.status && priorAdmin.status !== 'active') {
+      throw Errors.forbidden('现存管理员账号已被限制访问，禁止续办初始化');
+    }
+    await assertAdminLogin2FaIfEnabled(env, priorAdmin, input.totp_code);
   }
   const passwordHash = priorAdmin?.passwordHash ?? (await hashPassword(input.admin_password));
   const admin = await commitSystemSetupRepo(db, {

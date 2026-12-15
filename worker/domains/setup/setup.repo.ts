@@ -13,7 +13,15 @@ export async function getSetupCompletionRepo(db: AppDatabase): Promise<boolean> 
 
 export async function getSetupAdminsRepo(db: AppDatabase) {
   return db
-    .select({ email: users.email, passwordHash: users.passwordHash })
+    .select({
+      id: users.id,
+      email: users.email,
+      passwordHash: users.passwordHash,
+      role: users.role,
+      status: users.status,
+      totpEnabled: users.totpEnabled,
+      totpSecretEnc: users.totpSecretEnc,
+    })
     .from(users)
     .where(and(eq(users.siteAgentId, 0), eq(users.role, 'admin')))
     .limit(2);
