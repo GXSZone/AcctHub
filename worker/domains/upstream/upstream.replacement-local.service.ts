@@ -106,46 +106,58 @@ export async function fallbackReplaceFromLocalStock(
 
   const claimed: Array<{ id: number; plaintext: string }> = [];
   const claimedIds: number[] = [];
-  for (const cand of eligibleCandidates) {
-    if (claimed.length >= quantity) break;
-    const won = await claimLocalReplacementCardAtomicRepo(db, cand.id, order.orderNo, row.id);
-    if (won) {
-      claimed.push(cand);
-      claimedIds.push(cand.id);
-      await recordClaimedLocalReplacementCardsRepo(db, row.id, claimedIds);
+  let cards: string[] = [];
+  let rowWithRecordedIds: ReplacementPurchaseRow = row;
+  try {
+    for (const cand of eligibleCandidates) {
+      if (claimed.length >= quantity) break;
+      const won = await claimLocalReplacementCardAtomicRepo(db, cand.id, order.orderNo, row.id);
+      if (won) {
+        claimed.push(cand);
+        claimedIds.push(cand.id);
+        await recordClaimedLocalReplacementCardsRepo(db, row.id, claimedIds);
+      }
     }
-  }
 
-  if (claimed.length < quantity) {
-    const failReason = [
-      ...upstreamErrors,
-      `本地可用免加价非循环卡密不足（仅剩 ${claimed.length} 件，需 ${quantity} 件）`,
-    ].join('；');
-    await abortLocalReplacementAndReleaseCardsRepo(db, row, failReason, claimedIds);
-    return { kind: 'insufficient_local', available: claimed.length };
-  }
+    if (claimed.length < quantity) {
+      const failReason = [
+        ...upstreamErrors,
+        `本地可用免加价非循环卡密不足（仅剩 ${claimed.length} 件，需 ${quantity} 件）`,
+      ].join('；');
+      await abortLocalReplacementAndReleaseCardsRepo(db, row, failReason, claimedIds);
+      return { kind: 'insufficient_local', available: claimed.length };
+    }
 
-  const cards = claimed.map((c) => c.plaintext);
-  const rowWithRecordedIds: ReplacementPurchaseRow = {
-    ...row,
-    rawResponseJson: JSON.stringify({ local_card_ids: claimedIds }),
-  };
-  const outcome = await deliverReplacementPurchase(
-    env,
-    rowWithRecordedIds,
-    cards,
-    `LOCAL-RP-${ticket.id}-A${attemptNo}`,
-    0,
-    originUrl
-  );
-  if (outcome !== 'succeeded') {
+    cards = claimed.map((c) => c.plaintext);
+    rowWithRecordedIds = {
+      ...row,
+      rawResponseJson: JSON.stringify({ local_card_ids: claimedIds }),
+    };
+    const outcome = await deliverReplacementPurchase(
+      env,
+      rowWithRecordedIds,
+      cards,
+      `LOCAL-RP-${ticket.id}-A${attemptNo}`,
+      0,
+      originUrl
+    );
+    if (outcome !== 'succeeded') {
+      await abortLocalReplacementAndReleaseCardsRepo(
+        db,
+        rowWithRecordedIds,
+        '原订单或工单状态已并发变更，本地换新卡密已安全回库',
+        claimedIds
+      );
+      throw Errors.conflict('原订单或工单状态已并发变更，本地换新卡密已安全回库');
+    }
+  } catch (err) {
     await abortLocalReplacementAndReleaseCardsRepo(
       db,
       rowWithRecordedIds,
-      '原订单或工单状态已并发变更，本地换新卡密已安全回库',
+      '本地兜底换新异常中止，已安全回库',
       claimedIds
-    );
-    throw Errors.conflict('原订单或工单状态已并发变更，本地换新卡密已安全回库');
+    ).catch(() => undefined);
+    throw err;
   }
   bumpEdgeCacheVersion({ scope: 'catalog' });
   const receiptRow = (await findUpstreamOrderByIdRepo(db, row.id)) ?? rowWithRecordedIds;

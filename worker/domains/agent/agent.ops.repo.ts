@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import {
   agents,
   announcements,
@@ -12,6 +12,7 @@ import {
 } from '../../db/schema/index';
 import type { AppDatabase } from '../../infra/db';
 import {
+  ACTIVE_TICKET_STATUSES_LIST,
   archiveCompletedTicketReplacementLockRepo,
   buildAfterSaleActiveGuardSql,
   buildNoInFlightReplacementGuardSql,
@@ -240,6 +241,12 @@ export async function replyAgentTicketRepo(
   const activeGuard = nextStatus === 'agent_replied' ? buildAfterSaleActiveGuardSql() : sql`1`;
   const terminalGuard =
     nextStatus === 'resolved' || nextStatus === 'closed' ? buildNoInFlightReplacementGuardSql() : sql`1`;
+  const stateTransitionGuard =
+    nextStatus === 'agent_replied'
+      ? before.status === 'resolved'
+        ? eq(supportTickets.status, 'resolved')
+        : inArray(supportTickets.status, [...ACTIVE_TICKET_STATUSES_LIST])
+      : ne(supportTickets.status, 'closed');
   const [updated] = await db
     .update(supportTickets)
     .set({
@@ -253,7 +260,7 @@ export async function replyAgentTicketRepo(
       and(
         eq(supportTickets.id, ticketId),
         eq(supportTickets.siteAgentId, agentId),
-        ne(supportTickets.status, 'closed'),
+        stateTransitionGuard,
         activeGuard,
         terminalGuard
       )
@@ -304,6 +311,10 @@ export async function escalateAgentTicketRepo(
   const priorReplacementId =
     before.status === 'resolved' ? await findCompletedTicketReplacementIdRepo(db, ticketId) : null;
 
+  const escalateFromGuard =
+    before.status === 'resolved'
+      ? eq(supportTickets.status, 'resolved')
+      : inArray(supportTickets.status, ['open', 'agent_replied', 'admin_replied']);
   const [updated] = await db
     .update(supportTickets)
     .set({ escalatedToAdmin: 1, status: 'escalated', updatedAt: sql`datetime('now')` })
@@ -311,7 +322,7 @@ export async function escalateAgentTicketRepo(
       and(
         eq(supportTickets.id, ticketId),
         eq(supportTickets.siteAgentId, agentId),
-        notInArray(supportTickets.status, ['closed', 'escalated']),
+        escalateFromGuard,
         buildAfterSaleActiveGuardSql()
       )
     )

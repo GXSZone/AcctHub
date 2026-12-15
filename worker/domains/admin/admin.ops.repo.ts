@@ -334,11 +334,16 @@ export async function replyAdminTicketRepo(
       : null;
   const activeGuard = isTargetActive ? buildAfterSaleActiveGuardSql() : sql`1`;
   const closeGuard = isTerminal ? buildNoInFlightReplacementGuardSql() : sql`1`;
+  const stateTransitionGuard = isTargetActive
+    ? before.status === 'resolved'
+      ? eq(supportTickets.status, 'resolved')
+      : inArray(supportTickets.status, [...ACTIVE_TICKET_STATUSES_LIST])
+    : ne(supportTickets.status, 'closed');
 
   const [updated] = await db
     .update(supportTickets)
     .set({ status: nextStatus, updatedAt: sql`datetime('now')` })
-    .where(and(eq(supportTickets.id, ticketId), ne(supportTickets.status, 'closed'), activeGuard, closeGuard))
+    .where(and(eq(supportTickets.id, ticketId), stateTransitionGuard, activeGuard, closeGuard))
     .returning({ id: supportTickets.id });
   if (!updated) {
     const [latest] = await db

@@ -179,7 +179,7 @@ export async function pollSingleUpstreamOrder(
     if (upOrder.localOrderNo && ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)) {
       await markPendingOrderFailedRepo(db, upOrder.localOrderNo, upOrder.errorMessage, upOrder.id);
     } else if (upOrder.purpose === 'after_sale_replace' && upOrder.replacementTicketId) {
-      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId);
+      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId, upOrder.id);
     }
   }
   if (
@@ -351,7 +351,7 @@ export async function pollSingleUpstreamOrder(
     if (upOrder.localOrderNo && ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)) {
       await markPendingOrderFailedRepo(db, upOrder.localOrderNo, qRes.errorMessage, upOrder.id);
     } else if (upOrder.purpose === 'after_sale_replace' && upOrder.replacementTicketId) {
-      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId);
+      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId, upOrder.id);
     }
     return { status: 'failed', cards: [], errorMessage: qRes.errorMessage };
   }

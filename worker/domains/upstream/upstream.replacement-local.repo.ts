@@ -58,6 +58,13 @@ export async function claimLocalReplacementCardAtomicRepo(
             AND u.source_id = 0
             AND u.purpose = 'after_sale_replace'
             AND u.status IN ('pending', 'timeout_unknown')
+            AND u.product_id = ${productCards.productId}
+            AND u.spec_id = ${productCards.specId}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM order_refunds r
+          WHERE r.order_no = ${orderNo}
+            AND r.status <> 'failed'
         )`
       )
     )

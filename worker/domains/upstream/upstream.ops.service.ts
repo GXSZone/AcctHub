@@ -188,7 +188,7 @@ export async function processUpstreamWebhook(
     if (localOrderNo && ['order_fulfill', 'manual_retry'].includes(upOrder.purpose)) {
       await markPendingOrderFailedRepo(db, localOrderNo, errMsg, upOrder.id);
     } else if (upOrder.purpose === 'after_sale_replace' && upOrder.replacementTicketId) {
-      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId);
+      await detachFailedReplacementTicketLockRepo(db, upOrder.replacementTicketId, upOrder.id);
     }
     return { status: 200, body: { code: 200, ok: true, status: 'failed', order_no: localOrderNo } };
   }

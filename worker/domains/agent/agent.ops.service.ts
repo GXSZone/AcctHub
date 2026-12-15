@@ -17,6 +17,7 @@ import { resendQueuedOrderEmail } from '../../infra/mail.outbox';
 import { dispatchOpsNotification } from '../../infra/notify';
 import { listTicketMessages } from '../account/account.repo';
 import { attachOrderInfoToTickets } from '../orders/order-snapshot.repo';
+import { hasActiveOrderRefundRepo } from '../upstream/upstream.replacement.repo';
 import type { ActiveAgentContext } from './agent.guard';
 import {
   createAgentAnnouncementRepo,
@@ -249,6 +250,9 @@ export async function resendAgentOrderEmail(env: Env, ctx: ActiveAgentContext, o
   const order = found.order;
   if (order.status !== 'delivered' || !order.deliveredPayload) {
     throw Errors.conflict('订单尚无可补发的交付凭证');
+  }
+  if (await hasActiveOrderRefundRepo(db, order.orderNo)) {
+    throw Errors.conflict('该订单存在进行中或已完成的退款记录，禁止补发交付邮件');
   }
   if (!order.publicOrderNo) {
     throw Errors.conflict('该历史订单没有公开查单号，请通过原订单账号查询');

@@ -20,7 +20,7 @@ import { dispatchOpsNotification } from '../../infra/notify';
 import { findOrderByNo } from '../payment/payment.order.repo';
 import { findPrimaryActiveHostname, findTenantDomainByHost } from '../tenant/tenant.repo';
 import { hasCompleteUpstreamUnits } from './upstream.order.adapter';
-import { findConflictingUpstreamOrderNoRepo } from './upstream.orders.repo';
+import { findConflictingUpstreamOrderNoRepo, findUpstreamOrderByIdRepo } from './upstream.orders.repo';
 import {
   findAgentSlugByIdRepo,
   findSupportTicketByIdRepo,
@@ -133,7 +133,7 @@ export async function deliverReplacementPurchase(
   originUrl: string
 ): Promise<'succeeded' | 'orphan' | 'pending'> {
   if (row.status === 'succeeded') return 'succeeded';
-  if (row.status === 'orphan') return 'orphan';
+  if (row.status === 'orphan' || row.status === 'failed' || row.status === 'refunded') return 'orphan';
   const trimmedInputCards = cards.map((c) => c.trim()).filter(Boolean);
   const hasIntraBatchDuplicate =
     row.sourceId !== 0 &&
@@ -260,8 +260,11 @@ export async function deliverReplacementPurchase(
       return 'succeeded';
     }
 
-    const current = await getReplacement(env, ticket.id);
-    if (current?.status === 'succeeded' || current?.status === 'orphan') {
+    const current = await findUpstreamOrderByIdRepo(db, row.id);
+    if (!current || current.status === 'failed' || current.status === 'refunded') {
+      return 'orphan';
+    }
+    if (current.status === 'succeeded' || current.status === 'orphan') {
       return current.status;
     }
   }
@@ -288,9 +291,15 @@ export async function sendReplacementMail(env: Env, ticketId: number, originUrl:
   if (await hasActiveOrderRefundRepo(db, order.orderNo)) {
     throw Errors.conflict('该订单存在进行中或已完成的退款记录，禁止补发换新邮件');
   }
-  if (!order.publicOrderNo) return { mailStatus: 'disabled' };
+  if (!order.publicOrderNo) {
+    await rememberReplacementMailStatusRepo(db, row.id, 'disabled');
+    return { mailStatus: 'disabled' };
+  }
   const ownerAgentId = order.agentId ?? 0;
   const cards = await decryptReplacementCards(env, row);
+  if (cards.length === 0) {
+    throw Errors.conflict('换新凭证内容不可用，无法发送换新邮件');
+  }
   if (retry) {
     await retryReplacementMailRepo(db, ownerAgentId, `order_replacement:${order.publicOrderNo}:${row.id}`);
   }
