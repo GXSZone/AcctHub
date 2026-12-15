@@ -82,6 +82,15 @@
           ],
           "isUnique": true
         },
+        "idx_agent_prod_overrides_agent_listed": {
+          "name": "idx_agent_prod_overrides_agent_listed",
+          "columns": [
+            "agent_id",
+            "is_listed",
+            "product_id"
+          ],
+          "isUnique": false
+        },
         "idx_agent_prod_overrides_product": {
           "name": "idx_agent_prod_overrides_product",
           "columns": [
@@ -2019,6 +2028,18 @@
           ],
           "isUnique": false
         },
+        "idx_products_bootstrap_counts": {
+          "name": "idx_products_bootstrap_counts",
+          "columns": [
+            "owner_agent_id",
+            "is_active",
+            "is_hidden",
+            "category_id",
+            "is_featured",
+            "id"
+          ],
+          "isUnique": false
+        },
         "idx_products_cat_active": {
           "name": "idx_products_cat_active",
           "columns": [
@@ -2258,6 +2279,14 @@
           "columns": [
             "session_id",
             "status"
+          ],
+          "isUnique": false
+        },
+        "idx_group_buy_members_session_id": {
+          "name": "idx_group_buy_members_session_id",
+          "columns": [
+            "session_id",
+            "id"
           ],
           "isUnique": false
         },
@@ -3059,6 +3088,15 @@
           ],
           "isUnique": false
         },
+        "idx_mail_outbox_due_order": {
+          "name": "idx_mail_outbox_due_order",
+          "columns": [
+            "status",
+            "next_attempt_at",
+            "id"
+          ],
+          "isUnique": false
+        },
         "idx_mail_outbox_order": {
           "name": "idx_mail_outbox_order",
           "columns": [
@@ -3075,6 +3113,16 @@
             "\"id\" desc",
             "owner_agent_id",
             "status"
+          ],
+          "isUnique": false
+        },
+        "idx_mail_outbox_order_owner_status_id": {
+          "name": "idx_mail_outbox_order_owner_status_id",
+          "columns": [
+            "order_id",
+            "owner_agent_id",
+            "status",
+            "id"
           ],
           "isUnique": false
         }
@@ -6796,6 +6844,15 @@
             "source_id",
             "product_id",
             "spec_id"
+          ],
+          "isUnique": false
+        },
+        "idx_bindings_prod_enabled_stock": {
+          "name": "idx_bindings_prod_enabled_stock",
+          "columns": [
+            "product_id",
+            "is_enabled",
+            "cached_stock"
           ],
           "isUnique": false
         }
