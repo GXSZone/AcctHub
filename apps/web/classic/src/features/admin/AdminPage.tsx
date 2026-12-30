@@ -295,182 +295,183 @@ export function AdminPage({
               </div>
             }
           >
-            {isSuperAdmin && (
-              <CommerceTools
-                key={tab}
-                area={tab}
-                support={() => setTab('tickets')}
-                finance={() => setTab('finance')}
-              />
-            )}
-            {tab === 'overview' && (
-              <LazyAdminOverviewDashboard
-                stats={data.stats}
-                securityWarnings={data.security_warnings}
-                pendingTicketsCount={pendingTicketsCount}
-                pendingWithdrawalsCount={pendingWithdrawalsCount}
-                pendingDomainsCount={pendingDomainsCount}
-                lowStockProducts={lowStockProducts}
-                recentOrders={data.orders}
-                isSuperAdmin={isSuperAdmin}
-                onNavigate={(nextTab) => {
-                  if (nextTab === 'agents:withdrawals') {
-                    setAgentsInitialSubTab('withdrawals');
-                    setTab('agents');
-                    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
-                    return;
-                  }
-                  if (nextTab === 'settings:risk') {
-                    setSettingsInitialSubTab('risk');
-                    setTab('settings');
-                    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
-                    return;
-                  }
-                  if (nextTab === 'orders:risk_review') {
-                    setOrdersInitialStatus('risk_review');
-                    setTab('orders');
-                    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
-                    return;
-                  }
-                  setSettingsInitialSubTab('brand');
-                  setOrdersInitialStatus('all');
-                  switchTab(nextTab as AdminTab);
-                }}
-                onQuickCreateProduct={() => {
-                  switchTab('products');
-                  openCreateProduct();
-                }}
-              />
-            )}
+            <CommerceTools
+              enabled={isSuperAdmin}
+              primaryLabel={currentNav.label}
+              key={tab}
+              area={tab}
+              support={() => setTab('tickets')}
+              finance={() => setTab('finance')}
+            >
+              {tab === 'overview' && (
+                <LazyAdminOverviewDashboard
+                  stats={data.stats}
+                  securityWarnings={data.security_warnings}
+                  pendingTicketsCount={pendingTicketsCount}
+                  pendingWithdrawalsCount={pendingWithdrawalsCount}
+                  pendingDomainsCount={pendingDomainsCount}
+                  lowStockProducts={lowStockProducts}
+                  recentOrders={data.orders}
+                  isSuperAdmin={isSuperAdmin}
+                  onNavigate={(nextTab) => {
+                    if (nextTab === 'agents:withdrawals') {
+                      setAgentsInitialSubTab('withdrawals');
+                      setTab('agents');
+                      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+                      return;
+                    }
+                    if (nextTab === 'settings:risk') {
+                      setSettingsInitialSubTab('risk');
+                      setTab('settings');
+                      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+                      return;
+                    }
+                    if (nextTab === 'orders:risk_review') {
+                      setOrdersInitialStatus('risk_review');
+                      setTab('orders');
+                      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+                      return;
+                    }
+                    setSettingsInitialSubTab('brand');
+                    setOrdersInitialStatus('all');
+                    switchTab(nextTab as AdminTab);
+                  }}
+                  onQuickCreateProduct={() => {
+                    switchTab('products');
+                    openCreateProduct();
+                  }}
+                />
+              )}
 
-            {tab === 'products' && (
-              <AdminProductsTab
-                products={data.products}
-                categories={data.categories}
-                lowestAgentTier={lowestAgentTier}
-                prodSearch={prodSearch}
-                prodCatFilter={prodCatFilter}
-                onSearchChange={setProdSearch}
-                onCatFilterChange={setProdCatFilter}
-                onCreateProduct={openCreateProduct}
-                onEditProduct={(p) => {
-                  setEditorProduct(toEditableProduct(p));
-                  setEditorOpen(true);
-                }}
-                onOpenCardVault={setCardModalProduct}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'products' && (
+                <AdminProductsTab
+                  products={data.products}
+                  categories={data.categories}
+                  lowestAgentTier={lowestAgentTier}
+                  prodSearch={prodSearch}
+                  prodCatFilter={prodCatFilter}
+                  onSearchChange={setProdSearch}
+                  onCatFilterChange={setProdCatFilter}
+                  onCreateProduct={openCreateProduct}
+                  onEditProduct={(p) => {
+                    setEditorProduct(toEditableProduct(p));
+                    setEditorOpen(true);
+                  }}
+                  onOpenCardVault={setCardModalProduct}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'categories' && (
-              <AdminCategoryManager
-                groups={data.groups}
-                categories={data.categories}
-                products={data.products}
-                onStorefrontUpdated={onStorefrontUpdated}
-                onJumpToCategoryProducts={(catId) => {
-                  setProdCatFilter(catId);
-                  setTab('products');
-                }}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'categories' && (
+                <AdminCategoryManager
+                  groups={data.groups}
+                  categories={data.categories}
+                  products={data.products}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  onJumpToCategoryProducts={(catId) => {
+                    setProdCatFilter(catId);
+                    setTab('products');
+                  }}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'settings' && (
-              <AdminSettingsTab
-                initialSubTab={settingsInitialSubTab}
-                settingsDraft={settingsDraft}
-                setSettingsDraft={setSettingsDraft}
-                notifyConfig={data.notify_config}
-                paymentPlugins={data.payment_plugins}
-                fxSnapshot={data.fx_snapshot}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'settings' && (
+                <AdminSettingsTab
+                  initialSubTab={settingsInitialSubTab}
+                  settingsDraft={settingsDraft}
+                  setSettingsDraft={setSettingsDraft}
+                  notifyConfig={data.notify_config}
+                  paymentPlugins={data.payment_plugins}
+                  fxSnapshot={data.fx_snapshot}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'orders' && (
-              <AdminOrdersTab
-                initialStatusFilter={ordersInitialStatus}
-                orders={data.orders}
-                isSuperAdmin={isSuperAdmin}
-                onJumpToUpstreams={() => setTab('upstreams')}
-                onEditProductById={(productId) => {
-                  const found = data.products.find((p) => p.id === productId);
-                  if (!found) {
-                    showToast(ac.ordStatusException);
-                    return;
-                  }
-                  setTab('products');
-                  setEditorProduct(toEditableProduct(found));
-                  setEditorOpen(true);
-                }}
-                onReload={loadOverview}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'orders' && (
+                <AdminOrdersTab
+                  initialStatusFilter={ordersInitialStatus}
+                  orders={data.orders}
+                  isSuperAdmin={isSuperAdmin}
+                  onJumpToUpstreams={() => setTab('upstreams')}
+                  onEditProductById={(productId) => {
+                    const found = data.products.find((p) => p.id === productId);
+                    if (!found) {
+                      showToast(ac.ordStatusException);
+                      return;
+                    }
+                    setTab('products');
+                    setEditorProduct(toEditableProduct(found));
+                    setEditorOpen(true);
+                  }}
+                  onReload={loadOverview}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'tickets' && <AdminTicketsPanel tickets={data.tickets || []} showToast={showToast} />}
+              {tab === 'tickets' && <AdminTicketsPanel tickets={data.tickets || []} showToast={showToast} />}
 
-            {tab === 'marketing' && (
-              <AdminMarketingPanel
-                coupons={data.coupons || []}
-                cdks={data.cdks || []}
-                settingsDraft={settingsDraft}
-                setSettingsDraft={setSettingsDraft}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'marketing' && (
+                <AdminMarketingPanel
+                  coupons={data.coupons || []}
+                  cdks={data.cdks || []}
+                  settingsDraft={settingsDraft}
+                  setSettingsDraft={setSettingsDraft}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'agents' && (
-              <AdminAgentsTab
-                agents={data.agents}
-                agentTiers={data.agent_tiers || []}
-                products={data.products}
-                saasConfig={data.saas_config}
-                withdrawals={data.withdrawals || []}
-                initialSubTab={agentsInitialSubTab}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'agents' && (
+                <AdminAgentsTab
+                  agents={data.agents}
+                  agentTiers={data.agent_tiers || []}
+                  products={data.products}
+                  saasConfig={data.saas_config}
+                  withdrawals={data.withdrawals || []}
+                  initialSubTab={agentsInitialSubTab}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'members' && <AdminMembersTab showToast={showToast} />}
+              {tab === 'members' && <AdminMembersTab showToast={showToast} />}
 
-            {tab === 'announcements' && (
-              <AdminNoticeCenter
-                initialSubTab={noticeInitialSubTab}
-                settingsDraft={settingsDraft}
-                setSettingsDraft={setSettingsDraft}
-                announcements={data.announcements}
-                helpArticles={data.help_articles}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'announcements' && (
+                <AdminNoticeCenter
+                  initialSubTab={noticeInitialSubTab}
+                  settingsDraft={settingsDraft}
+                  setSettingsDraft={setSettingsDraft}
+                  announcements={data.announcements}
+                  helpArticles={data.help_articles}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'finance' && <AdminFinancePanel showToast={showToast} />}
+              {tab === 'finance' && <AdminFinancePanel showToast={showToast} />}
 
-            {tab === 'audit' && <AdminAuditTab showToast={showToast} />}
+              {tab === 'audit' && <AdminAuditTab showToast={showToast} />}
 
-            {tab === 'upstreams' && isSuperAdmin && (
-              <AdminUpstreamPanel
-                categories={data.categories}
-                products={data.products}
-                onStorefrontUpdated={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'upstreams' && isSuperAdmin && (
+                <AdminUpstreamPanel
+                  categories={data.categories}
+                  products={data.products}
+                  onStorefrontUpdated={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
 
-            {tab === 'ai' && isSuperAdmin && (
-              <AdminAiPanel
-                products={data.products}
-                onAppliedToProduct={onStorefrontUpdated}
-                showToast={showToast}
-              />
-            )}
+              {tab === 'ai' && isSuperAdmin && (
+                <AdminAiPanel
+                  products={data.products}
+                  onAppliedToProduct={onStorefrontUpdated}
+                  showToast={showToast}
+                />
+              )}
+            </CommerceTools>
           </Suspense>
 
           <Suspense fallback={null}>

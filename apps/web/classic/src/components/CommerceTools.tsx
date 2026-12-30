@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { lazy, Suspense, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { journey } from '../../../JourneyText';
 import { getAuthToken } from '../api/http';
@@ -36,14 +36,21 @@ const groups = {
 type Tool = (typeof groups)[keyof typeof groups][number];
 export function CommerceTools({
   area,
+  children,
+  primaryLabel,
+  enabled = true,
   support,
   finance,
 }: {
   area: string;
+  children: ReactNode;
+  primaryLabel: string;
+  enabled?: boolean;
   support: (id: string) => void;
   finance?: () => void;
 }) {
   const { locale: lang } = useI18n();
+  const id = useId();
   const go = useNavigate();
   const [selected, set] = useState<Tool>();
   const [client] = useState(
@@ -53,7 +60,7 @@ export function CommerceTools({
       })
   );
   const session = getAuthToken();
-  if (!session || !Object.hasOwn(groups, area)) return null;
+  if (!enabled || !session || !Object.hasOwn(groups, area)) return children;
   const common = { session, lang, t: dictionary[lang] };
   const w = journey(lang);
   const panels = {
@@ -84,7 +91,7 @@ export function CommerceTools({
     operations: <Operations {...common} />,
     fulfillment: <FulfillmentSettings {...common} />,
     sites: <Sites {...common} />,
-    reports: <Reports {...common} />,
+    reports: <Reports {...common} expanded />,
     statements: <Statements {...common} />,
     returns: <Returns {...common} />,
     refunds: <RefundQueue showEmpty {...common} />,
@@ -92,32 +99,50 @@ export function CommerceTools({
     trading: <Trading {...common} />,
     upstream: <Upstream {...common} />,
   };
+  const style =
+    'border border-[var(--border-color)] bg-[var(--bg-surface)] rounded-full px-3.5 py-2 text-xs font-medium cursor-pointer hover:text-[var(--accent)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)] aria-pressed:border-transparent';
   return (
-    <div className="mb-5 min-w-0">
-      <div className="flex flex-wrap gap-2">
+    <div className="min-w-0 space-y-4">
+      <fieldset className="min-w-0 flex flex-wrap gap-2" aria-label={primaryLabel}>
+        <button
+          type="button"
+          className={style}
+          aria-pressed={!selected}
+          aria-controls={id}
+          onClick={() => set(undefined)}
+        >
+          {primaryLabel}
+        </button>
         {groups[area as keyof typeof groups].map((name) => (
           <button
             type="button"
             key={name}
             data-tool={name}
-            aria-expanded={selected === name}
-            className="border border-[var(--border-color)] rounded-full px-4 py-2 text-sm font-medium cursor-pointer hover:text-[var(--accent)] aria-expanded:bg-[var(--accent-soft)] aria-expanded:text-[var(--accent)]"
+            aria-pressed={selected === name}
+            aria-controls={id}
+            className={style}
             onClick={() => set(selected === name ? undefined : name)}
           >
             {w(name)}
           </button>
         ))}
-      </div>
-      {selected && (
-        <div
-          className="acct-commerce rounded-2xl border border-[var(--border-color)] p-4 mt-3"
-          data-panel={selected}
-        >
-          <QueryClientProvider client={client}>
-            <Suspense fallback={common.t.busy}>{panels[selected]}</Suspense>
-          </QueryClientProvider>
+      </fieldset>
+      <div id={id}>
+        <div data-primary-panel={area} className="min-w-0 space-y-5" hidden={!!selected}>
+          {children}
         </div>
-      )}
+        {selected && (
+          <div
+            key={selected}
+            className="acct-commerce paper-card rounded-2xl p-4 sm:p-6"
+            data-panel={selected}
+          >
+            <QueryClientProvider client={client}>
+              <Suspense fallback={<p role="status">{common.t.busy}</p>}>{panels[selected]}</Suspense>
+            </QueryClientProvider>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

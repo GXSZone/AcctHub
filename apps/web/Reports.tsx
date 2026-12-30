@@ -154,7 +154,12 @@ function exportReport(name: string, rows: string[][]) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-export function Reports({ session, lang, t }: Props & { lang: string }) {
+export function Reports({
+  session,
+  lang,
+  t,
+  expanded = false,
+}: Props & { lang: string; expanded?: boolean }) {
   const [
     title,
     start,
@@ -175,7 +180,7 @@ export function Reports({ session, lang, t }: Props & { lang: string }) {
   ] = text[lang as keyof typeof text] ?? text.en;
   const [from, setFrom] = useState(() => date(Date.now() - 29 * 86400000));
   const [until, setUntil] = useState(() => date(Date.now()));
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expanded);
   const valid =
     from.length === 10 &&
     until.length === 10 &&
@@ -207,10 +212,10 @@ export function Reports({ session, lang, t }: Props & { lang: string }) {
     ? [data.total, ...data.days].map((r) => [r.day ?? total, ...fields.map((k) => decimal(r[k]))])
     : [];
   return (
-    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>{title}</summary>
       <p>{note}</p>
-      <div className="inline">
+      <div className="inline report-period">
         <label>
           {start}
           <input type="date" value={from} onChange={(e) => setFrom(e.currentTarget.value)} />
@@ -228,7 +233,7 @@ export function Reports({ session, lang, t }: Props & { lang: string }) {
       ) : query.error ? (
         <p role="alert">{t[issue(query.error)]}</p>
       ) : !data ? (
-        <p>{t.busy}</p>
+        <p role="status">{t.busy}</p>
       ) : (
         <>
           {(!data.status || data.status.stale) && <p role="alert">{stale}</p>}

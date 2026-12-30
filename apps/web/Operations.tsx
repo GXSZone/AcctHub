@@ -319,7 +319,7 @@ export function Operations({ t, lang, session }: Page) {
     setFilter({ ...filter, page: String(Number(filter.page) + delta) });
   }
   return (
-    <section>
+    <section className="order-center">
       <h2>{labels[0]}</h2>
       <p>{labels[14]}</p>
       <form
@@ -342,7 +342,9 @@ export function Operations({ t, lang, session }: Page) {
             </option>
           ))}
         </select>
-        <button type="submit">{t.search}</button>
+        <button type="submit" disabled={query.isFetching}>
+          {t.search}
+        </button>
         <button
           type="button"
           className="plain"
@@ -356,22 +358,24 @@ export function Operations({ t, lang, session }: Page) {
         </button>
       </form>
       {query.error && <p role="alert">{t[issue(query.error)]}</p>}
-      {query.isPending && <p>{t.busy}</p>}
+      {query.isPending && <p role="status">{t.busy}</p>}
       {query.data?.items.length === 0 && <p>{t.empty}</p>}
       {query.data?.items.map((item) => (
         <article className="order" key={item.id}>
-          <small>
-            {channel[item.channel]} · {item.customer} · {t[item.state]}
-          </small>
-          <h3>
-            {item.title} · {money(item.price)}
-          </h3>
-          <small>
-            {labels[15]} · {new Date(item.created).toLocaleString(lang)}
-          </small>
-          <p>
-            <code>{item.id}</code>
-          </p>
+          <div className="order-meta">
+            <small>
+              {channel[item.channel]} · {item.customer} · {t[item.state]}
+            </small>
+            <h3>
+              {item.title} · {money(item.price)}
+            </h3>
+            <small>
+              {labels[15]} · {new Date(item.created).toLocaleString(lang)}
+            </small>
+            <p>
+              <code>{item.id}</code>
+            </p>
+          </div>
           <button
             type="button"
             className="plain"
@@ -383,15 +387,17 @@ export function Operations({ t, lang, session }: Page) {
           {selected === item.id && <OrderDetail t={t} lang={lang} session={session} id={item.id} />}
         </article>
       ))}
-      <div className="between">
-        <button type="button" disabled={filter.page === '1'} onClick={() => turn(-1)}>
-          {t.previous}
-        </button>
-        {filter.page}
-        <button type="button" disabled={!query.data?.more} onClick={() => turn(1)}>
-          {t.next}
-        </button>
-      </div>
+      {(filter.page !== '1' || query.data?.more) && (
+        <div className="between">
+          <button type="button" disabled={filter.page === '1'} onClick={() => turn(-1)}>
+            {t.previous}
+          </button>
+          {filter.page}
+          <button type="button" disabled={!query.data?.more} onClick={() => turn(1)}>
+            {t.next}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

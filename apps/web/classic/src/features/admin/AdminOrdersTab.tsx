@@ -79,6 +79,11 @@ export function AdminOrdersTab({
   const [resendingOrderNo, setResendingOrderNo] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const resendingBusyRef = useRef(false);
+  const manualInput = useRef<HTMLTextAreaElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (manualOrderNo) manualInput.current?.focus();
+  }, [manualOrderNo]);
   const manualFulfillBusyRef = useRef(false);
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
@@ -290,7 +295,8 @@ export function AdminOrdersTab({
           </form>
           {manualOrderNo && (
             <form
-              className="my-4 grid gap-2"
+              className="my-5 grid gap-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 text-sm"
+              aria-busy={submittingDelivery}
               onSubmit={async (event) => {
                 event.preventDefault();
                 if (submittingDelivery || manualFulfillBusyRef.current) return;
@@ -319,31 +325,39 @@ export function AdminOrdersTab({
                 }
               }}
             >
-              <label htmlFor="manual-order-credentials">
-                {mt.manualDeliveryLabel} · {manualOrderNo}
+              <label className="grid gap-1 font-semibold" htmlFor="manual-order-credentials">
+                {mt.manualDeliveryLabel}
+                <span className="font-mono-num text-xs font-normal break-all text-[var(--ink-secondary)]">
+                  {manualOrderNo}
+                </span>
               </label>
               <textarea
                 id="manual-order-credentials"
+                ref={manualInput}
+                spellCheck={false}
+                readOnly={submittingDelivery}
+                autoComplete="off"
                 className="acct-input"
                 placeholder={mt.manualDeliveryPlaceholder}
                 rows={3}
                 value={manualCards}
                 onChange={(event) => setManualCards(event.target.value)}
               />
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-3 sm:justify-end">
                 <button
                   type="submit"
-                  className="acct-btn"
+                  className="acct-btn-primary min-h-10 max-sm:grow"
                   disabled={submittingDelivery || !manualCards.trim()}
                 >
                   {mt.manualDeliverySubmit}
                 </button>
                 <button
                   type="button"
-                  className="acct-btn"
+                  className="acct-btn-secondary min-h-10 max-sm:grow"
                   disabled={submittingDelivery}
                   onClick={() => {
                     if (manualFulfillBusyRef.current) return;
+                    opener.current?.focus();
                     setManualOrderNo(null);
                     setManualCards('');
                   }}
@@ -381,13 +395,19 @@ export function AdminOrdersTab({
               orders={windowedOrders}
               isSuperAdmin={isSuperAdmin}
               submittingDelivery={submittingDelivery}
+              draftOrder={manualCards.trim() ? manualOrderNo : null}
               resendingOrderNo={resendingOrderNo}
               refundLoadingOrderNo={refundQuery.isFetching ? refundOrderNo : null}
               dicts={{ ac, cm, mt, rf, ss }}
               onEditProductById={onEditProductById}
               onOpenDetail={setDetailOrderNo}
-              onOpenManualDelivery={(orderNo) => {
+              onOpenManualDelivery={(orderNo, trigger) => {
                 if (manualFulfillBusyRef.current) return;
+                if (manualOrderNo === orderNo) {
+                  manualInput.current?.focus();
+                  return;
+                }
+                opener.current = trigger;
                 setManualCards('');
                 setManualOrderNo(orderNo);
               }}

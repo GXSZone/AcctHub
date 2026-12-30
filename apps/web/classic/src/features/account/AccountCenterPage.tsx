@@ -356,10 +356,13 @@ export function AccountCenterPage({
               }
             >
               {activeSection === 'orders' && (
-                <>
-                  <CommerceTools area="account" support={(id) => startOrderTicket(id, '')} />
+                <CommerceTools
+                  area="account"
+                  primaryLabel={acc.navOrders}
+                  support={(id) => startOrderTicket(id, '')}
+                >
                   <AccountOrdersTab user={user} onStartOrderTicket={startOrderTicket} />
-                </>
+                </CommerceTools>
               )}
               {activeSection === 'recharge' && (
                 <AccountRechargeTab

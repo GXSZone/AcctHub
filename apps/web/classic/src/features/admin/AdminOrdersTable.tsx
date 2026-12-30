@@ -16,6 +16,7 @@ interface AdminOrdersTableProps {
   orders: AdminOrderRow[];
   isSuperAdmin: boolean;
   submittingDelivery: boolean;
+  draftOrder: string | null;
   resendingOrderNo: string | null;
   refundLoadingOrderNo: string | null;
   dicts: {
@@ -27,7 +28,7 @@ interface AdminOrdersTableProps {
   };
   onEditProductById?: (productId: number) => void;
   onOpenDetail: (orderNo: string) => void;
-  onOpenManualDelivery: (orderNo: string) => void;
+  onOpenManualDelivery: (orderNo: string, trigger: HTMLButtonElement) => void;
   onJumpToUpstreams: () => void;
   onResendEmail: (orderNo: string) => void;
   onOpenRefund: (orderNo: string) => void;
@@ -37,6 +38,7 @@ export function AdminOrdersTable({
   orders,
   isSuperAdmin,
   submittingDelivery,
+  draftOrder,
   resendingOrderNo,
   refundLoadingOrderNo,
   dicts,
@@ -74,7 +76,9 @@ export function AdminOrdersTable({
               className="border-b last:border-b-0"
               style={{ borderColor: 'var(--border-color)' }}
             >
-              <td className="py-2.5 pr-4 font-mono-num">{o.public_order_no || o.order_no}</td>
+              <td className="py-2.5 pr-4 font-mono-num [overflow-wrap:anywhere] min-w-32 max-w-56">
+                {o.public_order_no || o.order_no}
+              </td>
               <td className="py-2.5 pr-4">
                 {pid && onEditProductById ? (
                   <button
@@ -92,7 +96,7 @@ export function AdminOrdersTable({
                   {o.spec_name} × {o.quantity}
                 </div>
               </td>
-              <td className="py-2.5 pr-4">{o.contact_email}</td>
+              <td className="py-2.5 pr-4 [overflow-wrap:anywhere]">{o.contact_email}</td>
               <td className="py-2.5 pr-4">
                 <div className="font-mono-num text-[11px]">
                   {o.tenant_slug ? `@${o.tenant_slug} (${o.channel})` : ac.ordDirectCustomer}
@@ -147,81 +151,83 @@ export function AdminOrdersTable({
                   </div>
                 )}
               </td>
-              <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
-                <button
-                  type="button"
-                  onClick={() => onOpenDetail(o.order_no)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer"
-                  style={{
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                    backgroundColor: 'var(--accent-soft)',
-                  }}
-                >
-                  <Eye className="w-3 h-3" />
-                  {rf.ordDetailBtn}
-                </button>
-                {o.status === 'delivered' && o.public_order_no && (
-                  <span className="text-[11px]">
-                    {mt.orderMailLabel} · {orderMailStatusText(mt, o.mail_status)}
-                  </span>
-                )}
-                {o.status === 'paid' && isSuperAdmin && (
+              <td className="py-2.5 text-right">
+                <div className="flex flex-wrap gap-2 justify-end items-center min-w-36 [&>button]:min-h-8 [&>button]:whitespace-nowrap">
                   <button
                     type="button"
-                    disabled={submittingDelivery}
-                    className="acct-btn"
-                    onClick={() => onOpenManualDelivery(o.order_no)}
+                    onClick={() => onOpenDetail(o.order_no)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer"
+                    style={{
+                      borderColor: 'var(--accent)',
+                      color: 'var(--accent)',
+                      backgroundColor: 'var(--accent-soft)',
+                    }}
                   >
-                    {mt.manualDeliveryLabel}
+                    <Eye className="w-3 h-3" />
+                    {rf.ordDetailBtn}
                   </button>
-                )}
-                {(o.status === 'upstream_pending' || o.status === 'fulfillment_failed') && isSuperAdmin && (
-                  <button
-                    type="button"
-                    onClick={onJumpToUpstreams}
-                    className="px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-                  >
-                    {ac.ordHandleExcBtn}
-                  </button>
-                )}
-                {!['refunded', 'revoked'].includes(o.status) ? (
-                  <>
-                    {o.status === 'delivered' && o.public_order_no && (
-                      <button
-                        type="button"
-                        disabled={resendingOrderNo === o.order_no}
-                        onClick={() => onResendEmail(o.order_no)}
-                        className="px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
-                        style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-                      >
-                        {ac.ordResendBtn}
-                      </button>
-                    )}
-                    {['paid', 'delivered', 'fulfillment_failed'].includes(o.status) && (
-                      <button
-                        type="button"
-                        disabled={refundLoadingOrderNo === o.order_no}
-                        onClick={() => onOpenRefund(o.order_no)}
-                        className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
-                        style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                      >
-                        {ac.ordRefundBtn}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={refundLoadingOrderNo === o.order_no}
-                    onClick={() => onOpenRefund(o.order_no)}
-                    className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
-                    style={{ color: 'var(--ink-muted)' }}
-                  >
-                    {ac.ordRefundBtn}
-                  </button>
-                )}
+                  {o.status === 'delivered' && o.public_order_no && (
+                    <span className="text-[11px]">
+                      {mt.orderMailLabel} · {orderMailStatusText(mt, o.mail_status)}
+                    </span>
+                  )}
+                  {o.status === 'paid' && isSuperAdmin && (
+                    <button
+                      type="button"
+                      disabled={submittingDelivery || (draftOrder !== null && draftOrder !== o.order_no)}
+                      className="px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer bg-[var(--accent)] text-[var(--bg-canvas-light)] hover:bg-[var(--accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed"
+                      onClick={(e) => onOpenManualDelivery(o.order_no, e.currentTarget)}
+                    >
+                      {mt.manualDeliveryLabel}
+                    </button>
+                  )}
+                  {(o.status === 'upstream_pending' || o.status === 'fulfillment_failed') && isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={onJumpToUpstreams}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
+                    >
+                      {ac.ordHandleExcBtn}
+                    </button>
+                  )}
+                  {!['refunded', 'revoked'].includes(o.status) ? (
+                    <>
+                      {o.status === 'delivered' && o.public_order_no && (
+                        <button
+                          type="button"
+                          disabled={resendingOrderNo === o.order_no}
+                          onClick={() => onResendEmail(o.order_no)}
+                          className="px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
+                          style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
+                        >
+                          {ac.ordResendBtn}
+                        </button>
+                      )}
+                      {['paid', 'delivered', 'fulfillment_failed'].includes(o.status) && (
+                        <button
+                          type="button"
+                          disabled={refundLoadingOrderNo === o.order_no}
+                          onClick={() => onOpenRefund(o.order_no)}
+                          className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
+                          style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                        >
+                          {ac.ordRefundBtn}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={refundLoadingOrderNo === o.order_no}
+                      onClick={() => onOpenRefund(o.order_no)}
+                      className="px-3 py-1 rounded-lg border text-xs font-medium cursor-pointer"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {ac.ordRefundBtn}
+                    </button>
+                  )}
+                </div>
               </td>
             </tr>
           );
