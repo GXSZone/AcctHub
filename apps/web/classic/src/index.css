@@ -940,7 +940,8 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
     line-height: 1.45;
     white-space: normal;
   }
-  table[data-responsive-table] td > .flex.justify-end {
+  table[data-responsive-table] td > :is(.flex, .inline-flex):has(button) {
+    max-width: 100%;
     justify-content: flex-start;
     flex-wrap: wrap;
     min-width: 0;
