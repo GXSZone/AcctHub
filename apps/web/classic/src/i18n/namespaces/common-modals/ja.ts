@@ -153,6 +153,8 @@ export const commonModalsJa: CommonModalsDict = {
   stpSecretMissingTitle: '初期設定用のキーを設定してください',
   stpSecretMissingDesc:
     'API サービスの STORE_SETUP_SECRET に32文字以上のランダムな文字列を設定し、サービスを再起動してページを更新してください。設定後はキーを削除してください。',
+  ntcPause: 'お知らせを一時停止',
+  ntcResume: 'お知らせを再開',
   ntcPrevAria: '前のお知らせ',
   ntcNextAria: '次のお知らせ',
   ntcPopupBtn: 'お知らせポップアップ',

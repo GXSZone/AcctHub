@@ -311,7 +311,7 @@ export function ProductDetailPage({
       {/* 移动端吸底快捷结账栏（未唤起前零加载 ProductCheckoutForm，触摸/聚焦提前预热包与语种字典，关闭抽屉后实时同步已选规格总价） */}
       {!isDesktop && !mobileDrawerOpen && (
         <div
-          className="lg:hidden fixed inset-x-0 bottom-0 z-30 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3 backdrop-blur-md"
+          className="acct-purchase-bar lg:hidden fixed inset-x-0 bottom-0 z-30 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3 backdrop-blur-md"
           style={{
             borderColor: 'var(--border-color)',
             backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
@@ -319,7 +319,7 @@ export function ProductDetailPage({
         >
           <div className="min-w-0">
             <div
-              className="font-mono-num text-lg font-semibold leading-tight"
+              className="font-mono-num text-lg font-semibold leading-tight [overflow-wrap:anywhere]"
               style={{ color: 'var(--ink-primary)' }}
             >
               {fmtStartingPrice}
@@ -342,7 +342,7 @@ export function ProductDetailPage({
             onTouchStart={prefetchProductCheckoutChunk}
             onFocus={prefetchProductCheckoutChunk}
             onClick={openMobileDrawer}
-            className="min-h-10 px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 shrink-0 touch-manipulation"
+            className="min-h-11 max-w-[60%] px-3 sm:px-5 py-2.5 rounded-full text-xs font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0 touch-manipulation [overflow-wrap:anywhere]"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
             <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />

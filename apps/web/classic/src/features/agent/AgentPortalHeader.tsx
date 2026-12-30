@@ -2,12 +2,23 @@
  * 分站工作台顶部头部栏与上级代理通知横幅组件
  */
 
-import { Award, BellRing, Check, ChevronDown, ChevronUp, Copy, ExternalLink } from 'lucide-react';
+import {
+  Award,
+  BellRing,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ExternalLink,
+  Pause,
+  Play,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { discountDisplay } from '../../../shared/domain/money';
 import { fmt } from '../../i18n';
 import { useAgentI18n } from '../../i18n/namespaces/agent';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
+import { useNoticeRotation } from '../../lib/useNoticeRotation';
 import type { AgentInfo, AgentTierInfo, Announcement } from '../../types';
 
 interface AgentPortalHeaderProps {
@@ -41,8 +52,8 @@ export function AgentPortalHeader({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
-  const [noticeIndex, setNoticeIndex] = useState(0);
-  const [noticePaused, setNoticePaused] = useState(false);
+  const rotation = useNoticeRotation(upstreamNotices.length);
+  const { index: noticeIndex, setIndex: setNoticeIndex } = rotation;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -54,45 +65,6 @@ export function AgentPortalHeader({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (upstreamNotices.length <= 1 || noticePaused) return;
-    let timer: number | null = null;
-    const stopTicker = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const startTicker = () => {
-      stopTicker();
-      if (document.hidden) return;
-      timer = window.setInterval(() => {
-        if (document.hidden) {
-          stopTicker();
-          return;
-        }
-        setNoticeIndex((prev) => (prev + 1) % upstreamNotices.length);
-      }, 4200);
-    };
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        stopTicker();
-      } else {
-        startTicker();
-      }
-    };
-    startTicker();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopTicker();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [upstreamNotices.length, noticePaused]);
-
-  useEffect(() => {
-    if (noticeIndex >= upstreamNotices.length) setNoticeIndex(0);
-  }, [upstreamNotices.length, noticeIndex]);
 
   return (
     <>
@@ -212,17 +184,17 @@ export function AgentPortalHeader({
                 borderColor: 'var(--border-color)',
                 backgroundColor: 'var(--bg-surface)',
               }}
-              onMouseEnter={() => setNoticePaused(true)}
-              onMouseLeave={() => setNoticePaused(false)}
+              {...rotation.events}
             >
               <div className="relative h-7 overflow-hidden flex-1 min-w-0">
                 <div
                   className="transition-transform duration-500 ease-out"
                   style={{ transform: `translateY(-${noticeIndex * 28}px)` }}
                 >
-                  {upstreamNotices.map((n) => (
+                  {upstreamNotices.map((n, i) => (
                     <button
                       key={n.id}
+                      inert={i !== noticeIndex}
                       type="button"
                       onClick={() => onViewUpstreamNotice(n)}
                       className="h-7 w-full flex items-center justify-between gap-2 text-left text-xs font-medium cursor-pointer hover:underline underline-offset-4 bg-transparent border-0 p-0"
@@ -260,10 +232,22 @@ export function AgentPortalHeader({
                   </span>
                   <button
                     type="button"
+                    className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--bg-subtle)] motion-reduce:hidden"
+                    aria-label={rotation.stopped ? m.ntcResume : m.ntcPause}
+                    onClick={rotation.toggle}
+                  >
+                    {rotation.stopped ? (
+                      <Play className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Pause className="size-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() =>
                       setNoticeIndex((prev) => (prev - 1 + upstreamNotices.length) % upstreamNotices.length)
                     }
-                    className="w-6 h-6 rounded-md inline-flex items-center justify-center cursor-pointer"
+                    className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer"
                     style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
                     aria-label={m.ntcPrevAria}
                   >
@@ -272,7 +256,7 @@ export function AgentPortalHeader({
                   <button
                     type="button"
                     onClick={() => setNoticeIndex((prev) => (prev + 1) % upstreamNotices.length)}
-                    className="w-6 h-6 rounded-md inline-flex items-center justify-center cursor-pointer"
+                    className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer"
                     style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
                     aria-label={m.ntcNextAria}
                   >

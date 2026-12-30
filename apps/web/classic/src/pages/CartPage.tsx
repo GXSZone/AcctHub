@@ -305,11 +305,14 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
       {user && rows.length > 1 && candidates.length > 0 && (
         <section className="paper-card rounded-2xl p-4 sm:p-6 space-y-3" data-cart-plan>
           <div className="flex flex-wrap justify-between items-center gap-3">
-            <label className="inline-flex gap-2 items-center cursor-pointer">
+            <label className="inline-flex min-h-10 gap-2 items-center cursor-pointer">
               <input
                 type="checkbox"
-                className="size-4 accent-[var(--accent)]"
+                className="size-5 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-not-allowed"
                 disabled={busy}
+                ref={(input) => {
+                  if (input) input.indeterminate = checked.length > 0 && checked.length < candidates.length;
+                }}
                 checked={checked.length === candidates.length}
                 onChange={(e) =>
                   setOmitted({ key, skus: e.target.checked ? [] : candidates.map((c) => c.row.sku) })
@@ -438,7 +441,7 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
                     type="checkbox"
                     aria-label={`${t.selected} · ${title}`}
                     disabled={busy}
-                    className="size-4 accent-[var(--accent)]"
+                    className="size-5 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-not-allowed"
                     checked={!excluded.includes(row.sku)}
                     onChange={(e) =>
                       setOmitted({

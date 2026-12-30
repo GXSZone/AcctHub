@@ -46,7 +46,7 @@ export function ConfirmDialogHost() {
       style={{ maxWidth: 'min(92vw, 27rem)' }}
     >
       {pending && (
-        <div className="p-6 space-y-5">
+        <div className="p-4 sm:p-6 space-y-5 [overflow-wrap:anywhere]">
           <div className="flex items-start gap-3.5">
             <div
               className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
@@ -74,7 +74,7 @@ export function ConfirmDialogHost() {
                 <button
                   type="button"
                   onClick={() => settle(false)}
-                  className="w-7 h-7 -mt-1 -mr-1 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
+                  className="w-10 h-10 -mt-2 -mr-2 rounded-full inline-flex items-center justify-center cursor-pointer shrink-0"
                   style={{ color: 'var(--ink-muted)' }}
                   aria-label={m.dlgCloseAria}
                 >
@@ -105,13 +105,13 @@ export function ConfirmDialogHost() {
           )}
 
           <div
-            className="pt-3 border-t flex items-center justify-end gap-2"
+            className="pt-4 border-t flex flex-col-reverse min-[400px]:flex-row min-[400px]:flex-wrap min-[400px]:justify-end gap-2"
             style={{ borderColor: 'var(--border-color)' }}
           >
             <button
               type="button"
               onClick={() => settle(false)}
-              className="px-4 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-colors"
+              className="min-h-11 max-w-full px-4 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-strong)',
                 backgroundColor: 'var(--bg-canvas)',
@@ -123,7 +123,7 @@ export function ConfirmDialogHost() {
             <button
               type="button"
               onClick={() => settle(true)}
-              className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-opacity hover:opacity-90"
+              className="min-h-11 max-w-full px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-opacity hover:opacity-90"
               style={{
                 backgroundColor: isDanger ? 'var(--danger)' : 'var(--accent)',
                 color: '#FAF9F5',

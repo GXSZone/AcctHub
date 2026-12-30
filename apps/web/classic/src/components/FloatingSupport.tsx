@@ -86,14 +86,14 @@ export function FloatingSupport({
 
   return (
     <>
-      <div className="fixed bottom-5 right-5 z-20 flex flex-col items-end gap-2">
+      <div className="acct-support fixed right-4 sm:right-5 z-20 flex flex-col items-end gap-2">
         {expanded && (
           <div
             id="acct-floating-support-panel"
             role="dialog"
             aria-modal="false"
             aria-labelledby="acct-floating-support-title"
-            className="w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl p-4 paper-card space-y-3 max-h-[75vh] overflow-y-auto"
+            className="w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl p-4 paper-card space-y-3 overscroll-contain overflow-y-auto [overflow-wrap:anywhere]"
             style={{ borderColor: 'var(--border-strong)' }}
           >
             <div className="flex items-center justify-between">
@@ -107,7 +107,7 @@ export function FloatingSupport({
                   setExpanded(false);
                   triggerRef.current?.focus();
                 }}
-                className="w-6 h-6 rounded-full inline-flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 -my-2 -mr-2 shrink-0 rounded-full inline-flex items-center justify-center cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
                 aria-label={t.supCollapseAria}
               >
@@ -197,14 +197,14 @@ export function FloatingSupport({
           aria-expanded={expanded}
           aria-controls="acct-floating-support-panel"
           onClick={() => setExpanded((e) => !e)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium shadow-lg cursor-pointer transition-transform hover:scale-[1.02]"
+          className="inline-flex items-center justify-center min-h-11 max-w-full gap-2 px-3 sm:px-4 py-2.5 rounded-full text-xs font-medium shadow-lg cursor-pointer transition-transform hover:scale-[1.02]"
           style={{
             backgroundColor: 'var(--ink-primary)',
             color: 'var(--bg-canvas)',
           }}
         >
           <MessageCircle className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-          <span>{label || t.supDefaultLabel}</span>
+          <span className="max-sm:sr-only truncate">{label || t.supDefaultLabel}</span>
         </button>
       </div>
 

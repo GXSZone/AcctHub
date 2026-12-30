@@ -152,6 +152,8 @@ export const commonModalsZhTW: CommonModalsDict = {
   stpSecretMissingTitle: '請先設定初始化密碼',
   stpSecretMissingDesc:
     '請為 API 服務設定至少 32 個字元的隨機 STORE_SETUP_SECRET，重新啟動服務並重新整理頁面。初始化完成後請移除此設定。',
+  ntcPause: '暫停公告捲動',
+  ntcResume: '繼續公告捲動',
   ntcPrevAria: '上一則公告',
   ntcNextAria: '下一則公告',
   ntcPopupBtn: '播報彈窗',

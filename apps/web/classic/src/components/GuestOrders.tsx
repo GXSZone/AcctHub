@@ -26,9 +26,8 @@ import { orderActionLabels } from './OrderActions';
 import { OrderProgress } from './OrderProgress';
 
 const post = (body: object) => ({ method: 'POST', body: JSON.stringify(body) });
-const button =
-  'px-4 py-2 rounded-xl border border-[var(--border-color)] text-sm font-medium cursor-pointer disabled:opacity-50';
-const primary = { background: 'var(--accent)', color: '#fff', borderColor: 'transparent' };
+const button = 'acct-btn-secondary min-h-11';
+const primary = 'acct-btn-primary min-h-11';
 const order = z.object({
   id: z.uuid(),
   title: z.string(),
@@ -162,7 +161,7 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
                 onChange={(e) => setCode(e.target.value)}
                 autoComplete="one-time-code"
               />
-              <button type="submit" className={button} style={primary} disabled={busy}>
+              <button type="submit" className={primary} disabled={busy}>
                 {code ? w.link : w.send}
               </button>
             </form>
@@ -173,7 +172,7 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
               {w.explain}
             </p>
             <form
-              className="grid gap-3 sm:grid-cols-2"
+              className="grid items-end gap-4 sm:grid-cols-2"
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (busy) return;
@@ -211,26 +210,38 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
                 }
               }}
             >
-              <input
-                required
-                name="email"
-                type="email"
-                className="acct-input min-w-0"
-                aria-label={w.email}
-                placeholder={w.email}
-              />
-              <input required name="id" className="acct-input min-w-0" aria-label={w.id} placeholder={w.id} />
-              <input
-                required
-                name="password"
-                minLength={8}
-                maxLength={128}
-                type="password"
-                className="acct-input min-w-0"
-                aria-label={w.password}
-                placeholder={w.password}
-              />
-              <button disabled={busy} type="submit" className={button} style={primary}>
+              <label className="grid min-w-0 gap-1.5 text-sm">
+                {w.email}
+                <input
+                  required
+                  name="email"
+                  autoComplete="email"
+                  type="email"
+                  className="acct-input min-w-0"
+                />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-sm">
+                {w.id}
+                <input
+                  required
+                  name="id"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className="acct-input min-w-0"
+                />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-sm">
+                {w.password}
+                <input
+                  required
+                  name="password"
+                  minLength={8}
+                  maxLength={128}
+                  type="password"
+                  className="acct-input min-w-0"
+                />
+              </label>
+              <button disabled={busy} type="submit" className={primary}>
                 {w.find}
               </button>
             </form>
@@ -468,8 +479,7 @@ function Receipt({ entry, forget }: { entry: GuestReceipt; forget?: () => void }
                 type="button"
                 data-guest-action={action}
                 key={action}
-                className={button}
-                style={action === 'claim' ? primary : undefined}
+                className={action === 'claim' ? primary : button}
                 disabled={busy}
                 onClick={() =>
                   void run(async () => {
@@ -497,13 +507,7 @@ function Receipt({ entry, forget }: { entry: GuestReceipt; forget?: () => void }
               </button>
             ))}
         {row?.state === 'claimed' && (
-          <button
-            type="button"
-            disabled={busy}
-            className={button}
-            style={primary}
-            onClick={() => void run(reveal)}
-          >
+          <button type="button" disabled={busy} className={primary} onClick={() => void run(reveal)}>
             {w.reveal}
           </button>
         )}
@@ -657,14 +661,18 @@ function Receipt({ entry, forget }: { entry: GuestReceipt; forget?: () => void }
               value={message}
               onChange={(e) => setMessage(e.target.value)}
             />
-            <button className={button} type="submit" disabled={!message.trim() || busy}>
+            <button className={primary} type="submit" disabled={!message.trim() || busy}>
               {w.support}
             </button>
           </form>
         </details>
       )}
       {forget && (
-        <button type="button" className="text-xs underline cursor-pointer" onClick={forget}>
+        <button
+          type="button"
+          className="min-h-10 text-xs underline underline-offset-4 cursor-pointer"
+          onClick={forget}
+        >
           {w.forget}
         </button>
       )}

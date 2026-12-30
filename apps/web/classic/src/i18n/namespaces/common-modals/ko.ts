@@ -155,6 +155,8 @@ export const commonModalsKo: CommonModalsDict = {
   stpSecretMissingTitle: '초기화 키를 설정하세요',
   stpSecretMissingDesc:
     'API 서비스의 STORE_SETUP_SECRET에 32자 이상의 무작위 값을 설정하세요. 서비스를 다시 시작하고 페이지를 새로 고치세요. 설정 후 키를 제거하세요.',
+  ntcPause: '공지 자동 전환 일시 정지',
+  ntcResume: '공지 자동 전환 재개',
   ntcPrevAria: '이전 공지',
   ntcNextAria: '다음 공지',
   ntcPopupBtn: '공지 팝업',

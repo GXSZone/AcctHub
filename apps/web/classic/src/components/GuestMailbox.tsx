@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { api } from '../../../shop';
 import type { GuestReceipt } from '../api/guest-checkout';
@@ -27,6 +27,17 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
   const [message, setMessage] = useState('');
   const [lookup, setLookup] = useState<Lookup>();
   const [selected, setSelected] = useState(0);
+  const panel = useRef<HTMLDetailsElement>(null);
+  const nextFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (busy || !nextFocus.current) return;
+    if (
+      panel.current?.open &&
+      (document.activeElement === document.body || panel.current.contains(document.activeElement))
+    )
+      panel.current.querySelector<HTMLElement>(nextFocus.current)?.focus();
+    nextFocus.current = null;
+  }, [busy]);
   const current = lookup?.items[selected];
   const data = { slug, email: email.trim().toLowerCase(), lang: locale };
 
@@ -58,9 +69,11 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
           setMessage(w.sent);
         }
         setSent(true);
+        nextFocus.current = 'input[autocomplete="one-time-code"]';
       } else if (action === 'end' && lookup) {
         setLookup(undefined);
         setEmail('');
+        nextFocus.current = 'input[type=email]';
         await api(ok, '', path, post({ ...data, access: lookup.access, close: true }));
       } else {
         const start = Date.now();
@@ -82,6 +95,7 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
               : previous
           );
         } else {
+          nextFocus.current = page.items.length ? 'select' : '[data-end-lookup]';
           setSelected(0);
           setSent(false);
           setCode('');
@@ -96,14 +110,19 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
   }
 
   return (
-    <details data-guest-mailbox="" className="border-t border-[var(--border-color)] pt-4 space-y-3">
-      <summary className="cursor-pointer text-sm font-semibold">{w.mailbox}</summary>
+    <details
+      ref={panel}
+      data-guest-mailbox=""
+      className="border-t border-[var(--border-color)] pt-4 space-y-3"
+    >
+      <summary className="cursor-pointer py-2 text-sm font-semibold">{w.mailbox}</summary>
       <p className="text-sm leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
         {w.mailHint}
       </p>
       {!lookup && (
         <form
-          className="grid gap-3 sm:grid-cols-2"
+          aria-busy={busy}
+          className="grid gap-4 sm:grid-cols-2"
           onSubmit={(e) => {
             e.preventDefault();
             void submit(sent ? 'check' : 'send');
@@ -132,6 +151,9 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
               {w.code}
               <input
                 autoComplete="one-time-code"
+                autoCapitalize="none"
+                spellCheck={false}
+                dir="ltr"
                 className="acct-input min-w-0"
                 required
                 value={code}
@@ -140,13 +162,13 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
               />
             </label>
           )}
-          <button type="submit" disabled={busy} className="acct-btn-primary self-end">
+          <button type="submit" disabled={busy} className="acct-btn-primary min-h-11 self-end">
             {sent ? w.find : w.sendOrder}
           </button>
           {sent && (
             <button
               type="button"
-              className="acct-btn-secondary"
+              className="acct-btn-secondary min-h-11"
               disabled={busy}
               onClick={() => void submit('send')}
             >
@@ -184,7 +206,7 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
             {lookup.more && (
               <button
                 disabled={busy}
-                className="acct-btn-secondary"
+                className="acct-btn-secondary min-h-11"
                 type="button"
                 onClick={() => void submit('more')}
               >
@@ -193,8 +215,9 @@ export function GuestMailbox({ slug, render }: { slug: string; render: (entry: G
             )}
             <button
               disabled={busy}
-              className="acct-btn-secondary"
+              className="acct-btn-secondary min-h-11"
               type="button"
+              data-end-lookup
               onClick={() => void submit('end')}
             >
               {w.endLookup}

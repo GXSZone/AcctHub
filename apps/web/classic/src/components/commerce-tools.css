@@ -16,6 +16,13 @@
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+.acct-commerce form {
+  align-items: end;
+}
+.acct-commerce label {
+  min-width: 0;
+  max-width: 100%;
+}
 .acct-commerce .between {
   justify-content: space-between;
 }
@@ -46,6 +53,12 @@
 }
 .acct-commerce :where(input[type="checkbox"], input[type="radio"]) {
   display: inline-block;
+  width: 1.125rem;
+  height: 1.125rem;
+  padding: 0;
+  margin-top: 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
   margin-right: 0.4rem;
 }
 .acct-commerce button {
@@ -53,16 +66,19 @@
   font-weight: 500;
   margin: 0.25rem 0.4rem 0.25rem 0;
 }
+.acct-commerce :is(.buttons, .inline, form) > button {
+  margin: 0;
+}
 .acct-commerce button:enabled:hover,
 .acct-commerce button[type="submit"],
 .acct-commerce button[aria-pressed="true"] {
-  color: white;
+  color: var(--bg-canvas-light);
   background: var(--accent);
   border-color: transparent;
 }
 .acct-commerce :disabled {
   opacity: 0.55;
-  cursor: default;
+  cursor: not-allowed;
 }
 .acct-commerce :where(td, th) {
   padding: 0.65rem;

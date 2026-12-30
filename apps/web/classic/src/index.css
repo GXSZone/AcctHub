@@ -233,7 +233,7 @@ body {
    原生 <dialog> 顶层样式与平滑进出场动画
    ========================================================================== */
 
-body:has(dialog.acct-mobile-drawer:modal) {
+body:has(dialog:modal) {
   overflow: hidden;
 }
 dialog.acct-mobile-drawer {
@@ -293,6 +293,7 @@ dialog.acct-dialog.acct-drawer {
 }
 
 dialog.acct-dialog:modal {
+  overflow-wrap: anywhere;
   overscroll-behavior: contain;
 }
 
@@ -693,6 +694,7 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
 }
 
 .acct-marquee-track {
+  padding-right: 2.5rem;
   display: flex;
   width: max-content;
   align-items: center;
@@ -700,12 +702,22 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
   animation: acct-marquee-scroll 28s linear infinite;
 }
 
+.acct-marquee-track[data-stopped="true"],
 .acct-marquee-wrap:hover .acct-marquee-track,
 .acct-marquee-wrap:focus-within .acct-marquee-track {
   animation-play-state: paused;
 }
 
+.acct-marquee-wrap:has(:focus-visible) {
+  overflow-x: auto;
+}
+.acct-marquee-wrap:has(:focus-visible) .acct-marquee-track {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
+  .acct-marquee-wrap {
+    overflow-x: auto;
+  }
   .acct-marquee-track {
     animation: none;
   }
@@ -826,5 +838,43 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
+  }
+}
+
+/* 悬浮操作避开安全区、商品购买栏及双行导航。 */
+.acct-support {
+  --support-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  bottom: var(--support-bottom);
+  max-width: calc(100vw - 2.5rem);
+}
+#acct-floating-support-panel {
+  max-height: min(75dvh, calc(100dvh - var(--support-bottom) - 4.5rem));
+}
+.acct-toasts {
+  top: min(5rem, 15dvh);
+  max-height: 70dvh;
+  overscroll-behavior: contain;
+  width: min(24rem, calc(100vw - 2rem));
+}
+@media (max-width: 1023px) {
+  body:has(.acct-purchase-bar) .acct-support {
+    --support-bottom: calc(6.5rem + env(safe-area-inset-bottom));
+  }
+  body:has(.acct-purchase-bar) :where(a[href], button, input, textarea, select, summary, [tabindex]) {
+    scroll-margin-bottom: calc(7rem + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 639px) {
+  .acct-toasts {
+    top: min(7.5rem, 20dvh);
+  }
+  :where(a[href], button, input, textarea, select, summary, [tabindex]) {
+    scroll-margin-top: 8rem;
+  }
+  :is(.acct-btn-primary, .acct-btn-secondary, .acct-commerce button) {
+    min-height: 2.75rem;
+  }
+  :is(.acct-input, .acct-commerce :is(input, textarea, select)):not([type="checkbox"], [type="radio"]) {
+    font-size: 1rem;
   }
 }

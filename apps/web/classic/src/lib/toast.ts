@@ -24,7 +24,28 @@ type ToastListener = (items: ToastItem[]) => void;
 const MAX_TOASTS = 4;
 const listeners = new Set<ToastListener>();
 let items: ToastItem[] = [];
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const timers = new Map<
+  string,
+  { handle?: ReturnType<typeof setTimeout>; remaining: number; started: number }
+>();
+
+function stopTimer(id: string) {
+  clearTimeout(timers.get(id)?.handle);
+  timers.delete(id);
+}
+
+export function pauseToast(id: string, paused: boolean) {
+  const timer = timers.get(id);
+  if (!timer) return;
+  if (paused && timer.handle !== undefined) {
+    clearTimeout(timer.handle);
+    timer.handle = undefined;
+    timer.remaining = Math.max(1000, timer.remaining - (Date.now() - timer.started));
+  } else if (!paused && timer.handle === undefined) {
+    timer.started = Date.now();
+    timer.handle = setTimeout(() => dismissToast(id), timer.remaining);
+  }
+}
 
 function emit() {
   const snapshot = items.slice();
@@ -34,11 +55,7 @@ function emit() {
 }
 
 export function dismissToast(id: string) {
-  const timer = timers.get(id);
-  if (timer) {
-    clearTimeout(timer);
-    timers.delete(id);
-  }
+  stopTimer(id);
   const next = items.filter((item) => item.id !== id);
   if (next.length !== items.length) {
     items = next;
@@ -50,11 +67,7 @@ export function clearErrorToasts() {
   let changed = false;
   items = items.filter((item) => {
     if (item.tone !== 'error') return true;
-    const timer = timers.get(item.id);
-    if (timer) {
-      clearTimeout(timer);
-      timers.delete(item.id);
-    }
+    stopTimer(item.id);
     changed = true;
     return false;
   });
@@ -72,11 +85,7 @@ export function pushToast(
   // 若存在完全相同内容与类型的气泡，先移除旧条目以刷新计时
   for (const existing of items) {
     if (existing.message === text && existing.tone === tone) {
-      const oldTimer = timers.get(existing.id);
-      if (oldTimer) {
-        clearTimeout(oldTimer);
-        timers.delete(existing.id);
-      }
+      stopTimer(existing.id);
     }
   }
   const deduped = items.filter((existing) => !(existing.message === text && existing.tone === tone));
@@ -97,11 +106,7 @@ export function pushToast(
   while (trimmed.length > MAX_TOASTS) {
     const dropped = trimmed.shift();
     if (dropped) {
-      const droppedTimer = timers.get(dropped.id);
-      if (droppedTimer) {
-        clearTimeout(droppedTimer);
-        timers.delete(dropped.id);
-      }
+      stopTimer(dropped.id);
     }
   }
   items = trimmed;
@@ -109,12 +114,8 @@ export function pushToast(
 
   const duration = options?.durationMs ?? (tone === 'error' || tone === 'warning' ? 5000 : 3500);
   if (duration > 0 && typeof window !== 'undefined') {
-    timers.set(
-      id,
-      setTimeout(() => {
-        dismissToast(id);
-      }, duration)
-    );
+    timers.set(id, { remaining: duration, started: 0 });
+    pauseToast(id, false);
   }
 }
 

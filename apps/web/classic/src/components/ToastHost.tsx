@@ -8,6 +8,7 @@ import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import {
   dismissToast,
+  pauseToast,
   subscribeToasts,
   type ToastAction,
   type ToastItem,
@@ -21,7 +22,7 @@ function ToastActionButton({ action, onTrigger }: { action: ToastAction; onTrigg
       <a
         href={action.to}
         onClick={onTrigger}
-        className="mt-1.5 inline-flex items-center text-[11px] font-semibold underline underline-offset-2"
+        className="mt-1 inline-flex min-h-8 items-center text-[11px] font-semibold underline underline-offset-2"
         style={{ color: 'var(--accent)' }}
       >
         {action.label}
@@ -40,7 +41,7 @@ function RouterToastActionButton({ action, onTrigger }: { action: ToastAction; o
         onTrigger();
         navigate(action.to);
       }}
-      className="mt-1.5 inline-flex items-center text-[11px] font-semibold underline underline-offset-2 cursor-pointer"
+      className="mt-1 inline-flex min-h-8 items-center text-[11px] font-semibold underline underline-offset-2 cursor-pointer"
       style={{ color: 'var(--accent)' }}
     >
       {action.label}
@@ -103,7 +104,10 @@ export function ToastHost() {
     try {
       if (items.length > 0) {
         // 每次气泡变更时重排进 top-layer 末尾，确保始终悬浮于原生 <dialog.showModal()> 之上
-        if (el.matches(':popover-open')) el.hidePopover();
+        if (el.matches(':popover-open')) {
+          if (el.contains(document.activeElement)) return;
+          el.hidePopover();
+        }
         el.showPopover();
       } else if (el.matches(':popover-open')) {
         el.hidePopover();
@@ -117,13 +121,13 @@ export function ToastHost() {
     <div
       ref={hostRef}
       popover="manual"
-      className="fixed top-20 right-4 left-4 sm:left-auto sm:right-6 bottom-auto z-[95] flex flex-col gap-2.5 sm:w-[24rem] pointer-events-none"
+      className="acct-toasts fixed right-4 left-4 sm:left-auto sm:right-6 bottom-auto z-[95] flex flex-col gap-2.5 sm:w-[24rem] pointer-events-none"
       style={{
         margin: 0,
         padding: 0,
         border: 'none',
         backgroundColor: 'transparent',
-        overflow: 'visible',
+        overflow: 'auto',
       }}
       aria-live="polite"
       aria-atomic="false"
@@ -133,8 +137,15 @@ export function ToastHost() {
         return (
           <div
             key={item.id}
+            onPointerEnter={() => pauseToast(item.id, true)}
+            onPointerLeave={(e) => pauseToast(item.id, e.currentTarget.matches(':focus-within'))}
+            onFocusCapture={() => pauseToast(item.id, true)}
+            onBlurCapture={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget))
+                pauseToast(item.id, e.currentTarget.matches(':hover'));
+            }}
             role={item.tone === 'error' && item.alertRole ? 'alert' : 'status'}
-            className="pointer-events-auto rounded-2xl border px-4 py-3 shadow-lg flex items-start gap-2.5 text-xs leading-relaxed backdrop-blur-sm transition-all"
+            className="pointer-events-auto shrink-0 rounded-2xl border px-4 py-3 shadow-lg flex items-start gap-2.5 text-xs leading-relaxed backdrop-blur-sm transition-all"
             style={{
               backgroundColor: bg,
               borderColor: border,
@@ -143,7 +154,7 @@ export function ToastHost() {
             }}
           >
             <Icon className="w-4 h-4 shrink-0 mt-0.5" style={{ color: fg }} aria-hidden="true" />
-            <div className="flex-1 min-w-0 font-medium break-words">
+            <div className="flex-1 min-w-0 font-medium [overflow-wrap:anywhere]">
               <div>{item.message}</div>
               {item.action && (
                 <ToastActionButton action={item.action} onTrigger={() => dismissToast(item.id)} />
@@ -152,7 +163,7 @@ export function ToastHost() {
             <button
               type="button"
               onClick={() => dismissToast(item.id)}
-              className="w-5 h-5 -mr-1 -mt-0.5 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer opacity-60 hover:opacity-100"
+              className="w-9 h-9 -mr-2 -my-2 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer opacity-60 hover:opacity-100"
               style={{ color: 'var(--ink-muted)' }}
               aria-label={m.toastCloseAria}
             >

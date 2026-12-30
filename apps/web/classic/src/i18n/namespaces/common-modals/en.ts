@@ -154,6 +154,8 @@ export const commonModalsEn: CommonModalsDict = {
   stpSecretMissingTitle: 'Configure the setup secret',
   stpSecretMissingDesc:
     'Set STORE_SETUP_SECRET on the API service to a random value of at least 32 characters. Restart the service and refresh this page. Remove the setting after setup.',
+  ntcPause: 'Pause announcements',
+  ntcResume: 'Resume announcements',
   ntcPrevAria: 'Previous notice',
   ntcNextAria: 'Next notice',
   ntcPopupBtn: 'Notice Popup',

@@ -150,6 +150,8 @@ export const commonModalsZhCN = {
   stpSecretMissingTitle: '请先设置初始化口令',
   stpSecretMissingDesc:
     '请为 API 服务设置至少 32 个字符的随机 STORE_SETUP_SECRET，重启服务并刷新页面。初始化完成后请移除此配置。',
+  ntcPause: '暂停公告滚动',
+  ntcResume: '继续公告滚动',
   ntcPrevAria: '上一条公告',
   ntcNextAria: '下一条公告',
   ntcPopupBtn: '播报弹窗',

@@ -78,13 +78,14 @@ export function AgentSeoThemeBox({
               </button>
             )}
           </div>
-          <div className="flex items-center gap-1.5 mt-1.5">
+          <div className="flex flex-wrap items-center gap-2 mt-2">
             {ACCENT_PRESETS.map((hex) => (
               <button
                 key={hex}
                 type="button"
                 onClick={() => onChange({ theme_accent: hex })}
-                className="w-4 h-4 rounded-full border cursor-pointer"
+                aria-pressed={themeAccent.toUpperCase() === hex}
+                className="size-7 rounded-full border-2 cursor-pointer aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-[var(--ink-primary)]"
                 style={{
                   backgroundColor: hex,
                   borderColor: themeAccent.toUpperCase() === hex ? 'var(--ink-primary)' : 'transparent',

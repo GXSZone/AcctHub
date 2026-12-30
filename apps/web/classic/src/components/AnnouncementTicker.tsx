@@ -1,8 +1,9 @@
-import { BellRing, ChevronDown, ChevronUp, Megaphone } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { BellRing, ChevronDown, ChevronUp, Megaphone, Pause, Play } from 'lucide-react';
+import { useMemo } from 'react';
 import { resolveLocalizedField } from '../../shared/domain/i18n';
 import { useI18n } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { useNoticeRotation } from '../lib/useNoticeRotation';
 import type { Announcement } from '../types';
 
 interface AnnouncementTickerProps {
@@ -63,39 +64,8 @@ export function AnnouncementTicker({
     return list;
   }, [announcements, extraBannerText, locale]);
 
-  const [index, setIndex] = useState(0);
-  const [paused, setPaused] = useState(false);
-
-  useEffect(() => {
-    if (mode === 'marquee' || entries.length <= 1 || paused) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stopTicker = () => {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    const startTicker = () => {
-      if (timer !== null || document.hidden) return;
-      timer = setInterval(() => {
-        setIndex((prev) => (prev + 1) % entries.length);
-      }, 4200);
-    };
-    const handleVisibilityChange = () => {
-      if (document.hidden) stopTicker();
-      else startTicker();
-    };
-    startTicker();
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopTicker();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [entries.length, mode, paused]);
-
-  useEffect(() => {
-    if (index >= entries.length) setIndex(0);
-  }, [entries.length, index]);
+  const rotation = useNoticeRotation(entries.length, mode === 'marquee');
+  const { index, setIndex } = rotation;
 
   if (entries.length === 0) return null;
 
@@ -118,8 +88,7 @@ export function AnnouncementTicker({
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-color)',
       }}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
+      {...rotation.events}
     >
       {/* 左侧图标与滚动内容 */}
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -132,10 +101,12 @@ export function AnnouncementTicker({
 
         {mode === 'marquee' ? (
           <div className="acct-marquee-wrap overflow-hidden flex-1 min-w-0 mask-fade">
-            <div className="acct-marquee-track">
+            <div className="acct-marquee-track" data-stopped={rotation.stopped}>
               {[...entries, ...entries].map((entry, idx) => (
                 <button
                   key={`${entry.id}-${idx}`}
+                  aria-hidden={idx >= entries.length}
+                  tabIndex={idx >= entries.length ? -1 : 0}
                   type="button"
                   onClick={() => handleItemClick(entry)}
                   className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer hover:underline underline-offset-4 bg-transparent border-0 p-0 text-xs"
@@ -156,9 +127,10 @@ export function AnnouncementTicker({
               className="transition-transform duration-500 ease-out"
               style={{ transform: `translateY(-${index * 24}px)` }}
             >
-              {entries.map((entry) => (
+              {entries.map((entry, i) => (
                 <button
                   key={entry.id}
+                  inert={i !== index}
                   type="button"
                   onClick={() => handleItemClick(entry)}
                   className="h-6 w-full flex items-center gap-2 text-left cursor-pointer hover:underline underline-offset-4 bg-transparent border-0 p-0 text-xs"
@@ -178,6 +150,20 @@ export function AnnouncementTicker({
 
       {/* 右侧控制区 */}
       <div className="flex items-center gap-2 shrink-0">
+        {(mode === 'marquee' || entries.length > 1) && (
+          <button
+            type="button"
+            className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--bg-subtle)] motion-reduce:hidden"
+            aria-label={rotation.stopped ? m.ntcResume : m.ntcPause}
+            onClick={rotation.toggle}
+          >
+            {rotation.stopped ? (
+              <Play className="size-3.5" aria-hidden="true" />
+            ) : (
+              <Pause className="size-3.5" aria-hidden="true" />
+            )}
+          </button>
+        )}
         {mode !== 'marquee' && entries.length > 1 && (
           <div
             className="hidden sm:inline-flex items-center gap-1 pr-2 border-r"
@@ -189,7 +175,7 @@ export function AnnouncementTicker({
             <button
               type="button"
               onClick={() => setIndex((prev) => (prev - 1 + entries.length) % entries.length)}
-              className="w-5 h-5 rounded-md inline-flex items-center justify-center cursor-pointer"
+              className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
               aria-label={m.ntcPrevAria}
             >
@@ -198,7 +184,7 @@ export function AnnouncementTicker({
             <button
               type="button"
               onClick={() => setIndex((prev) => (prev + 1) % entries.length)}
-              className="w-5 h-5 rounded-md inline-flex items-center justify-center cursor-pointer"
+              className="size-8 rounded-md inline-flex items-center justify-center cursor-pointer"
               style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
               aria-label={m.ntcNextAria}
             >
