@@ -66,6 +66,7 @@ export async function financeReconciliation(
     pending_orders: snapshot.pending,
     refunded_orders: count('refunded'),
     gross_gmv: yuan(total.sales),
+    fee_income: yuan(total.feeIncome),
     total_recognized_revenue: amount(
       BigInt(total.sales) + BigInt(total.feeIncome) + BigInt(total.tierIncome)
     ),

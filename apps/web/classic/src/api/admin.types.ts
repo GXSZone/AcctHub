@@ -34,8 +34,6 @@ export interface FinanceReconciliationResponse {
     coupon_discount_total: number;
     promo_discount_total?: number;
     upstream_cost_total: number;
-    local_product_cost_total?: number;
-    refund_sunk_upstream_cost?: number;
     unrecovered_commission_receivable?: number;
     unrecovered_commission_count?: number;
     agent_commission_total: number;
@@ -45,7 +43,7 @@ export interface FinanceReconciliationResponse {
     agent_upgrade_total?: number;
     agent_upgrade_parent_share?: number;
     agent_upgrade_platform_net?: number;
-    withdrawal_fee_income?: number;
+    fee_income: number;
     pending_withdrawals: number;
     paid_withdrawals: number;
     paid_withdrawals_net?: number;

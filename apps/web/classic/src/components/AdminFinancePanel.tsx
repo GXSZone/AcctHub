@@ -8,6 +8,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useState } from 'react';
+import { FinanceTrend } from '../../../FinanceTrend';
 import { FINANCE_INTEGRITY_CHECK_KEYS } from '../../shared/domain/order-finance';
 import { adminApi } from '../api/admin.api';
 import { fmt, useI18n } from '../i18n';
@@ -133,9 +134,11 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
     }
   };
 
+  const [page, setPage] = useState(0);
   if (loading && !data) {
     return (
       <div
+        role="status"
         className="py-20 flex flex-col items-center justify-center gap-2 text-xs"
         style={{ color: 'var(--ink-muted)' }}
       >
@@ -159,16 +162,15 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
   const upgradeTotal = s?.agent_upgrade_total ?? 0;
   const upgradeParentShare = s?.agent_upgrade_parent_share ?? 0;
   const upgradePlatformNet = s?.agent_upgrade_platform_net ?? 0;
-  const wdFeeIncome = s?.withdrawal_fee_income ?? 0;
-  const localCost = s?.local_product_cost_total ?? 0;
-  const sunkUpstream = s?.refund_sunk_upstream_cost ?? 0;
-  const lossTotal = Number((localCost + sunkUpstream).toFixed(2));
-
+  const feeIncome = s?.fee_income ?? 0;
+  const daily = data?.daily ?? [];
+  const lastPage = Math.max(0, Math.ceil(daily.length / 15) - 1);
+  const current = Math.min(page, lastPage);
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 finance-main">
       {/* 顶部时间窗口切换与导出操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {[
             { val: 7, label: ao.finDays7 },
             { val: 30, label: ao.finDays30 },
@@ -178,7 +180,11 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
             <button
               key={opt.val}
               type="button"
-              onClick={() => setDays(opt.val)}
+              aria-pressed={days === opt.val}
+              onClick={() => {
+                setDays(opt.val);
+                setPage(0);
+              }}
               className="px-3 py-1.5 rounded-full text-xs font-medium border cursor-pointer"
               style={{
                 backgroundColor: days === opt.val ? 'var(--accent-soft)' : 'var(--bg-surface)',
@@ -191,7 +197,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void financeQuery.refetch()}
@@ -205,7 +211,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
           <button
             type="button"
             onClick={() => void handleExportCsv()}
-            disabled={exporting}
+            disabled={exporting || !financeQuery.isSuccess || loading}
             className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
             style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
           >
@@ -219,93 +225,89 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
         </div>
       </div>
 
-      {/* 一、营收与综合利润核算（含商品、代理开户费与提现手续费） */}
+      {financeQuery.isError && (
+        <p role="alert" className="text-sm text-[var(--danger)]">
+          {ao.finLoadError}
+        </p>
+      )}
       {s && (
-        <div className="space-y-3">
-          <div className="text-xs font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-            {ao.finSecRevenueTitle}
+        <div className="space-y-4">
+          <div className="finance-hero paper-card">
+            <div className="finance-lead">
+              <h3>{ao.finCardCompProfitLabel}</h3>
+              <strong data-negative={compNetProfit < 0}>¥{compNetProfit.toFixed(2)}</strong>
+              <dl>
+                {[
+                  [ao.finCardTotalRevLabel, totalRecognizedRev],
+                  [labels[11], s.upstream_cost_total],
+                  [ao.finCardCommLabel, s.agent_commission_total],
+                ].map(([name, value]) => (
+                  <div key={name}>
+                    <dt>{name}</dt>
+                    <dd>¥{Number(value).toFixed(2)}</dd>
+                  </div>
+                ))}
+              </dl>
+              <small>{ao.finCardCompProfitSub}</small>
+            </div>
+            <FinanceTrend
+              key={days}
+              title={ao.finDailyTitle}
+              profit={ao.finDailyColProfit}
+              sales={ao.finDailyColGmv}
+              points={daily
+                .map((d) => ({ day: d.day, sales: d.gmv.toFixed(2), profit: d.net_profit.toFixed(2) }))
+                .reverse()}
+            />
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          <h3 className="font-editorial font-semibold">{ao.finSecRevenueTitle}</h3>
+          <div className="finance-breakdown">
             {[
               {
-                label: ao.finCardTotalRevLabel,
-                value: `¥${totalRecognizedRev.toFixed(2)}`,
-                sub: fmt(ao.finCardTotalRevSub, {
-                  gmv: s.gross_gmv.toFixed(2),
-                  upgrade: upgradeTotal.toFixed(2),
-                  wdFee: wdFeeIncome.toFixed(2),
-                }),
-                accent: false,
-              },
-              {
-                label: ao.finCardCompProfitLabel,
-                value: `¥${compNetProfit.toFixed(2)}`,
-                sub: fmt(ao.finCardCompProfitSub, {
-                  ordNet: s.platform_net_profit.toFixed(2),
-                  upgNet: upgradePlatformNet.toFixed(2),
-                  wdFee: wdFeeIncome.toFixed(2),
-                  loss: lossTotal.toFixed(2),
-                }),
-                accent: true,
+                label: ao.finDailyColGmv,
+                value: s.gross_gmv,
+                sub: fmt(ao.finCardGmvSub, { paid: s.paid_orders, pending: s.pending_orders }),
               },
               {
                 label: ao.finCardUpgradeLabel,
-                value: `¥${upgradeTotal.toFixed(2)}`,
+                value: upgradeTotal,
                 sub: fmt(ao.finCardUpgradeSub, {
                   count: s.agent_upgrade_count ?? 0,
                   parent: upgradeParentShare.toFixed(2),
                   net: upgradePlatformNet.toFixed(2),
                 }),
-                accent: false,
               },
               {
-                label: ao.finCardCommLabel,
-                value: `¥${s.agent_commission_total.toFixed(2)}`,
-                sub: fmt(ao.finCardWdFeeSub, {
-                  paidNet: (s.paid_withdrawals_net ?? s.paid_withdrawals).toFixed(2),
-                  fee: wdFeeIncome.toFixed(2),
-                  pending: s.pending_withdrawals.toFixed(2),
+                label: ao.finCardWdFeeLabel,
+                value: feeIncome,
+                sub: fmt(ao.finCardCommSub, {
+                  paid: (s.paid_withdrawals ?? 0).toFixed(2),
+                  pending: (s.pending_withdrawals ?? 0).toFixed(2),
                 }),
-                accent: false,
-              },
-              {
-                label: labels[11],
-                value: `¥${(s.upstream_cost_total + localCost).toFixed(2)}`,
-                sub: labels[12],
-                accent: false,
               },
               {
                 label: ao.finCardLossLabel,
-                value: `¥${s.refunded_amount.toFixed(2)}`,
+                value: s.unrecovered_commission_receivable ?? 0,
                 sub: fmt(labels[14], {
                   recv: (s.unrecovered_commission_receivable ?? 0).toFixed(2),
                   cnt: s.unrecovered_commission_count ?? 0,
                 }),
-                accent: false,
               },
             ].map((card) => (
-              <div key={card.label} className="paper-card rounded-2xl p-4 space-y-1">
-                <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                  {card.label}
-                </div>
-                <div
-                  className="text-2xl font-bold font-mono-num"
-                  style={{ color: card.accent ? 'var(--accent)' : 'var(--ink-primary)' }}
-                >
-                  {card.value}
-                </div>
-                <div className="text-[11px] leading-snug" style={{ color: 'var(--ink-secondary)' }}>
-                  {card.sub}
-                </div>
+              <div key={card.label}>
+                <span>{card.label}</span>
+                <strong>¥{card.value.toFixed(2)}</strong>
+                <small>{card.sub}</small>
               </div>
             ))}
           </div>
-
-          {/* 二、外部现金实收与站内资金池负债对账 */}
-          <div className="text-xs font-semibold pt-2" style={{ color: 'var(--ink-secondary)' }}>
-            {ao.finSecCashPoolTitle}
-          </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <small className="text-[var(--ink-secondary)]">{labels[12]}</small>
+        </div>
+      )}
+      {s && (
+        <div className="space-y-3">
+          <div className="font-editorial font-semibold">{ao.finSecCashPoolTitle}</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {[
               {
                 label: ao.finCardCashInLabel,
@@ -377,9 +379,9 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
           </span>
         </div>
 
-        {!loading && !currentChecks && (
+        {!financeQuery.isError && !loading && !currentChecks && (
           <p role="alert" className="text-xs" style={{ color: 'var(--danger)' }}>
-            {financeQuery.isError ? ao.finLoadError : ao.finIntegrityIncomplete}
+            {ao.finIntegrityIncomplete}
           </p>
         )}
 
@@ -412,7 +414,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
         <div className="paper-card rounded-2xl p-5 space-y-3">
           <h3 className="font-editorial text-base font-semibold flex items-center gap-2">
             <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            {ao.finDailyTitle}
+            {ao.finDetails}
           </h3>
           <div className="overflow-x-auto">
             <table data-responsive-table className="w-full text-xs">
@@ -437,7 +439,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                     </td>
                   </tr>
                 ) : (
-                  (data?.daily || []).slice(0, 15).map((row) => (
+                  daily.slice(current * 15, (current + 1) * 15).map((row) => (
                     <tr key={row.day} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                       <td data-label={ao.finDailyColDay} className="py-2 pr-2 font-mono-num">
                         {row.day}
@@ -471,6 +473,19 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
               </tbody>
             </table>
           </div>
+          {lastPage > 0 && (
+            <div className="finance-row finance-switch">
+              <button type="button" disabled={!current} onClick={() => setPage(current - 1)}>
+                {ao.finPrev}
+              </button>
+              <span aria-live="polite">
+                {current + 1} / {lastPage + 1}
+              </span>
+              <button type="button" disabled={current >= lastPage} onClick={() => setPage(current + 1)}>
+                {ao.finNext}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="paper-card rounded-2xl p-5 space-y-3">
