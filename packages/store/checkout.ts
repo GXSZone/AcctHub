@@ -54,12 +54,14 @@ export async function lockedCheckout(tx: Db, { tenant, buyer }: Actor, input: Bu
   if (input.form) await captureForm(tx, { tenant, buyer }, input, true);
   return hold;
 }
-export async function currentCheckout(tx: Db, { tenant, buyer }: Actor) {
-  const [row] =
-    await tx.execute(sql`select collector,request_id as "requestId",sku,title,kind,list_price::text as retail,discount::text,case when cart_head is null then price::text else (select sum(i.price)::text from checkouts i where (i.tenant,i.buyer,i.cart_head)=(h.tenant,h.buyer,h.request_id)) end as "expectedCents",
-    coalesce((select cents from ledger_balances where tenant=h.tenant::text and account='held_wallet:'||h.buyer),0)::text as "walletHeld",instant,coupon,nullif(promo_cents,0)::text as "promoCents",warranty_days as "warrantyDays",expires_at as "expiresAt",
+export function pendingCheckout({ tenant, buyer }: Actor) {
+  return sql`select collector,request_id as "requestId",sku,title,kind,list_price::text as retail,discount::text,case when cart_head is null then price::text else (select sum(i.price)::text from checkouts i where (i.tenant,i.buyer,i.cart_head)=(h.tenant,h.buyer,h.request_id)) end as "expectedCents",
+    coalesce((select cents from ledger_balances where tenant=h.tenant::text and account='held_wallet:'||h.buyer),0)::text as "walletHeld",instant,coupon,nullif(promo_cents,0)::text as "promoCents",warranty_days as "warrantyDays",expires_at::text as "expiresAt",
     greatest(0,ceil(extract(epoch from expires_at-clock_timestamp())))::int as "secondsLeft"
-    from checkouts h where (cart_head is null or cart_head=request_id) and tenant=${tenant} and buyer=${buyer} and state='pending' and expires_at>clock_timestamp()`);
+    from checkouts h where (cart_head is null or cart_head=request_id) and tenant=${tenant} and buyer=${buyer} and state='pending' and expires_at>clock_timestamp()`;
+}
+export async function currentCheckout(tx: Db, actor: Actor) {
+  const [row] = await tx.execute(sql`${pendingCheckout(actor)}`);
   return row ?? null;
 }
 
