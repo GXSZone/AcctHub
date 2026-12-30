@@ -54,7 +54,8 @@ export const saleFilters = filters.extend({
   size: z.coerce.number().int().min(1).max(100).default(50),
 });
 // 独立分页投影。列表与计数取同一快照，禁止向订单列表下发卡密和完整邮箱。
-export async function sales(db: Db, tenant: string, input: z.infer<typeof saleFilters>) {
+export async function sales(db: Db, actor: Actor, input: z.infer<typeof saleFilters>) {
+  const { tenant } = actor;
   const { q, state: status, provider, page, size } = input;
   const match = !q
     ? sql`true`
@@ -71,6 +72,11 @@ export async function sales(db: Db, tenant: string, input: z.infer<typeof saleFi
       const items =
         await tx.execute(sql`select ${summary},p.sku,p.coupon,p.discount::text,p.promo_cents::text as promo,p.warranty_days as days,
  ${phase} as phase,${method} as provider,
+ case when ${actor.role === 'admin' && !actor.duty} and ${phase}='reserved' and p.channel='store'
+ and p.buyer<>${actor.buyer} and p.bundle_id is null and p.group_id is null then
+ case when p.kind<>'card' then 'original'
+ when exists(select 1 from stock_cards c join inventory_batches b on (b.tenant,b.sku,b.id)=(c.tenant,c.sku,c.batch_id)
+ where c.tenant=p.tenant and c.order_id=p.id and (b.expires_at is null or b.expires_at>now())) then 'card' end end as "manualDelivery",
  (select coalesce(sum(cents),0)::text from commission_plan where tenant=p.tenant and purchase=p.id) as commission
  ${scope} order by p.created_at desc,p.id desc limit ${size} offset ${(page - 1) * size}`);
       return { total: count.total, items, page, size };

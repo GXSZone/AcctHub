@@ -3,14 +3,6 @@ import type { useCommerceI18n } from '../../i18n/namespaces/commerce';
 import type { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import type { useSaasI18n } from '../../i18n/namespaces/saas';
 
-/** 判断人工发货请求完成时是否仍指向当前激活的订单，防止慢请求收尾误清切换后的新目标表单 */
-export function shouldClearCompletedManualTarget(
-  currentOrderNo: string | null,
-  completedOrderNo: string
-): boolean {
-  return currentOrderNo !== null && currentOrderNo === completedOrderNo;
-}
-
 /** 计算服务端分页钳位后的安全页码：当末页记录被审批/删除导致总页数缩减时自动回退至有效末页 */
 export function resolveClampedServerPage(params: {
   page: number;

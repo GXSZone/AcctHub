@@ -4,6 +4,7 @@
 
 import { Ban, CheckCircle2, Loader2, Send, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
@@ -18,6 +19,7 @@ import {
 
 interface AdminOrderDetailDrawerProps {
   orderNo: string | null;
+  manualFocus?: boolean;
   onClose: () => void;
   onChanged?: () => Promise<void>;
   showToast: (msg: string) => void;
@@ -25,6 +27,7 @@ interface AdminOrderDetailDrawerProps {
 
 export function AdminOrderDetailDrawer({
   orderNo,
+  manualFocus,
   onClose,
   onChanged,
   showToast,
@@ -91,11 +94,18 @@ export function AdminOrderDetailDrawer({
     return attachDialogLightDismissFallback(dlg, onClose, () => !busyRef.current);
   }, [orderNo, onClose]);
 
+  const manualSection = useRef<HTMLDivElement>(null);
+  const delivery = detailQuery.data?.order.manualDelivery;
+  useEffect(() => {
+    if (manualFocus && delivery) {
+      manualSection.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea,input')?.focus();
+    }
+  }, [manualFocus, delivery]);
   if (!orderNo) return null;
 
   const order = detailQuery.data?.order;
   const intent = detailQuery.data?.payment_intent;
-  const canManualConfirm = order && order.status === 'paid';
+  const invalidCode = /[\r\n\0]/.test(manualPayload.trim());
 
   const handleBanIp = async (ip: string) => {
     if (busy || busyRef.current) return;
@@ -139,15 +149,28 @@ export function AdminOrderDetailDrawer({
     const reqSeq = orderScopeSeqRef.current;
     busyRef.current = true;
     try {
-      const res = await manualConfirmMutation.mutateAsync({
+      if (
+        !delivery ||
+        invalidCode ||
+        !(await openConfirm({
+          title: rf.ordManualConfirmTitle,
+          description: manualPayload.trim() ? rf.ordManualReplace : rf.ordManualOriginal,
+          detail: orderNo,
+          confirmLabel: rf.ordManualConfirmBtn,
+          tone: 'accent',
+        }))
+      )
+        return;
+      if (!mountedRef.current || orderScopeSeqRef.current !== reqSeq) return;
+      await manualConfirmMutation.mutateAsync({
         orderNo,
-        manualPayload,
+        manualPayload: delivery === 'card' ? manualPayload.trim() : '',
         note: manualNote.trim(),
       });
       if (!mountedRef.current || orderScopeSeqRef.current !== reqSeq) return;
       setManualPayload('');
       setManualNote('');
-      showToast(fmt(rf.ordManualConfirmToast, { status: res.status }));
+      showToast(rf.ordManualConfirmToast);
       await onChanged?.();
     } catch (err) {
       if (!mountedRef.current || orderScopeSeqRef.current !== reqSeq) return;
@@ -320,24 +343,40 @@ export function AdminOrderDetailDrawer({
                 </button>
               )}
 
-              {canManualConfirm && (
+              {delivery && (
                 <div
+                  ref={manualSection}
+                  data-delivery-panel
                   className="p-4 rounded-xl border space-y-2.5"
                   style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)' }}
                 >
                   <div className="font-semibold">{rf.ordManualConfirmTitle}</div>
                   <p className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                    {rf.ordManualConfirmHint}
+                    {delivery === 'card' ? rf.ordManualConfirmHint : rf.ordManualOriginal}
                   </p>
-                  <textarea
-                    aria-label={rf.ordManualPayloadPlaceholder}
-                    rows={3}
-                    value={manualPayload}
-                    onChange={(e) => setManualPayload(e.target.value)}
-                    placeholder={rf.ordManualPayloadPlaceholder}
-                    className="acct-input font-mono-num text-xs"
-                  />
+                  {delivery === 'card' && (
+                    <textarea
+                      maxLength={2048}
+                      readOnly={busy}
+                      aria-invalid={invalidCode}
+                      spellCheck={false}
+                      autoComplete="off"
+                      aria-label={rf.ordManualPayloadPlaceholder}
+                      rows={3}
+                      value={manualPayload}
+                      onChange={(e) => setManualPayload(e.target.value)}
+                      placeholder={rf.ordManualPayloadPlaceholder}
+                      className="acct-input font-mono-num text-xs"
+                    />
+                  )}
+                  {invalidCode && (
+                    <p role="alert" className="text-xs text-[var(--danger)]">
+                      {rf.ordManualSingle}
+                    </p>
+                  )}
                   <input
+                    maxLength={500}
+                    readOnly={busy}
                     aria-label={rf.ordManualNotePlaceholder}
                     type="text"
                     value={manualNote}
@@ -347,10 +386,10 @@ export function AdminOrderDetailDrawer({
                   />
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || invalidCode}
+                    data-confirm-delivery
                     onClick={() => void handleManualConfirm()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
+                    className="acct-btn-primary min-h-10"
                   >
                     {busy ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -76,6 +76,7 @@ export interface AdminRiskOverviewResponse {
 }
 
 export interface AdminOrderSearchItem {
+  manualDelivery?: 'card' | 'original' | null;
   id: number;
   order_no: string;
   public_order_no: string | null;

@@ -14,12 +14,11 @@ import { useSaasI18n } from '../../i18n/namespaces/saas';
 import {
   useAdminOrderRefundQuery,
   useAdminOrdersQuery,
-  useManualFulfillOrderMutation,
   useResendAdminOrderEmailMutation,
 } from '../../queries/admin-ops.queries';
 import { AdminOrdersTable } from './AdminOrdersTable';
 import type { AdminOrderRow } from './admin.types';
-import { resolveClampedServerPage, shouldClearCompletedManualTarget } from './admin-order-status';
+import { resolveClampedServerPage } from './admin-order-status';
 
 const LazyAdminCashflowTables = lazy(() =>
   import('./AdminCashflowTables').then((m) => ({ default: m.AdminCashflowTables }))
@@ -71,20 +70,15 @@ export function AdminOrdersTab({
   const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
   const [payFilter, setPayFilter] = useState('all');
   const [detailOrderNo, setDetailOrderNo] = useState<string | null>(null);
-  const [manualOrderNo, setManualOrderNo] = useState<string | null>(null);
-  const manualOrderNoRef = useRef<string | null>(manualOrderNo);
-  manualOrderNoRef.current = manualOrderNo;
-  const [manualCards, setManualCards] = useState('');
+  const [manualTarget, setManualTarget] = useState<string | null>(null);
+  const closeDetail = useCallback(() => {
+    setDetailOrderNo(null);
+    setManualTarget(null);
+  }, []);
   const [refundOrderNo, setRefundOrderNo] = useState<string | null>(null);
   const [resendingOrderNo, setResendingOrderNo] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const resendingBusyRef = useRef(false);
-  const manualInput = useRef<HTMLTextAreaElement>(null);
-  const opener = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (manualOrderNo) manualInput.current?.focus();
-  }, [manualOrderNo]);
-  const manualFulfillBusyRef = useRef(false);
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
 
@@ -93,21 +87,14 @@ export function AdminOrdersTab({
     return () => {
       mountedRef.current = false;
       resendingBusyRef.current = false;
-      manualFulfillBusyRef.current = false;
     };
   }, []);
 
   const refundQuery = useAdminOrderRefundQuery(refundOrderNo);
-  const manualFulfillMutation = useManualFulfillOrderMutation();
   const resendEmailMutation = useResendAdminOrderEmailMutation();
-  const submittingDelivery = manualFulfillMutation.isPending;
 
   const resetTransientOrderPanels = useCallback(() => {
     setRefundOrderNo(null);
-    if (!manualFulfillBusyRef.current) {
-      setManualOrderNo(null);
-      setManualCards('');
-    }
   }, []);
 
   useEffect(() => {
@@ -293,80 +280,6 @@ export function AdminOrdersTab({
               </button>
             )}
           </form>
-          {manualOrderNo && (
-            <form
-              className="my-5 grid gap-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 sm:p-5 text-sm"
-              aria-busy={submittingDelivery}
-              onSubmit={async (event) => {
-                event.preventDefault();
-                if (submittingDelivery || manualFulfillBusyRef.current) return;
-                const targetOrderNo = manualOrderNo;
-                manualFulfillBusyRef.current = true;
-                try {
-                  const result = await manualFulfillMutation.mutateAsync({
-                    orderNo: targetOrderNo,
-                    payload: { cards_text: manualCards },
-                  });
-                  if (!mountedRef.current) return;
-                  if (shouldClearCompletedManualTarget(manualOrderNoRef.current, targetOrderNo)) {
-                    manualOrderNoRef.current = null;
-                    setManualOrderNo(null);
-                    setManualCards('');
-                  }
-                  onStorefrontUpdated?.();
-                  await onReload?.();
-                  if (!mountedRef.current) return;
-                  showToast(`${mt.manualDeliveryCompleted} · ${orderMailStatusText(mt, result.mail_status)}`);
-                } catch (error) {
-                  if (!mountedRef.current) return;
-                  showToast(error instanceof Error ? error.message : ac.ordStatusException);
-                } finally {
-                  manualFulfillBusyRef.current = false;
-                }
-              }}
-            >
-              <label className="grid gap-1 font-semibold" htmlFor="manual-order-credentials">
-                {mt.manualDeliveryLabel}
-                <span className="font-mono-num text-xs font-normal break-all text-[var(--ink-secondary)]">
-                  {manualOrderNo}
-                </span>
-              </label>
-              <textarea
-                id="manual-order-credentials"
-                ref={manualInput}
-                spellCheck={false}
-                readOnly={submittingDelivery}
-                autoComplete="off"
-                className="acct-input"
-                placeholder={mt.manualDeliveryPlaceholder}
-                rows={3}
-                value={manualCards}
-                onChange={(event) => setManualCards(event.target.value)}
-              />
-              <div className="flex flex-wrap gap-3 sm:justify-end">
-                <button
-                  type="submit"
-                  className="acct-btn-primary min-h-10 max-sm:grow"
-                  disabled={submittingDelivery || !manualCards.trim()}
-                >
-                  {mt.manualDeliverySubmit}
-                </button>
-                <button
-                  type="button"
-                  className="acct-btn-secondary min-h-10 max-sm:grow"
-                  disabled={submittingDelivery}
-                  onClick={() => {
-                    if (manualFulfillBusyRef.current) return;
-                    opener.current?.focus();
-                    setManualOrderNo(null);
-                    setManualCards('');
-                  }}
-                >
-                  {mt.manualDeliveryCancel}
-                </button>
-              </div>
-            </form>
-          )}
           {refundOrderNo && refundQuery.data && (
             <Suspense fallback={null}>
               <LazyAdminRefundPanel
@@ -394,22 +307,14 @@ export function AdminOrdersTab({
             <AdminOrdersTable
               orders={windowedOrders}
               isSuperAdmin={isSuperAdmin}
-              submittingDelivery={submittingDelivery}
-              draftOrder={manualCards.trim() ? manualOrderNo : null}
               resendingOrderNo={resendingOrderNo}
               refundLoadingOrderNo={refundQuery.isFetching ? refundOrderNo : null}
               dicts={{ ac, cm, mt, rf, ss }}
               onEditProductById={onEditProductById}
               onOpenDetail={setDetailOrderNo}
-              onOpenManualDelivery={(orderNo, trigger) => {
-                if (manualFulfillBusyRef.current) return;
-                if (manualOrderNo === orderNo) {
-                  manualInput.current?.focus();
-                  return;
-                }
-                opener.current = trigger;
-                setManualCards('');
-                setManualOrderNo(orderNo);
+              onOpenManualDelivery={(id) => {
+                setManualTarget(id);
+                setDetailOrderNo(id);
               }}
               onJumpToUpstreams={onJumpToUpstreams}
               onResendEmail={(orderNo) => {
@@ -465,7 +370,8 @@ export function AdminOrdersTab({
         <Suspense fallback={null}>
           <LazyAdminOrderDetailDrawer
             orderNo={detailOrderNo}
-            onClose={() => setDetailOrderNo(null)}
+            manualFocus={manualTarget === detailOrderNo}
+            onClose={closeDetail}
             onChanged={async () => {
               onStorefrontUpdated?.();
               await onReload?.();

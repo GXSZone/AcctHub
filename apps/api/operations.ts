@@ -27,7 +27,7 @@ export function installOperations(app: Hono<{ Variables: { actor: Actor } }>, db
     if (actor.role !== 'admin') return c.json({ code: 'FORBIDDEN' }, 403);
     const input = saleFilters.safeParse(c.req.query());
     if (!input.success) return c.json({ code: 'INVALID' }, 400);
-    return c.json(await sales(db, actor.tenant, input.data));
+    return c.json(await sales(db, actor, input.data));
   });
   app.get('/api/manage/orders', async (c) => {
     const actor = c.get('actor');

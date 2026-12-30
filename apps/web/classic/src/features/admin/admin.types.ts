@@ -96,6 +96,7 @@ export function toProductPayload(draft: EditableProduct): Record<string, unknown
 }
 
 export interface AdminOrderRow {
+  manualDelivery?: 'card' | 'original' | null;
   id?: number;
   order_no: string;
   public_order_no?: string | null;

@@ -15,8 +15,6 @@ import { resolveAdminOrderStatusMeta } from './admin-order-status';
 interface AdminOrdersTableProps {
   orders: AdminOrderRow[];
   isSuperAdmin: boolean;
-  submittingDelivery: boolean;
-  draftOrder: string | null;
   resendingOrderNo: string | null;
   refundLoadingOrderNo: string | null;
   dicts: {
@@ -28,7 +26,7 @@ interface AdminOrdersTableProps {
   };
   onEditProductById?: (productId: number) => void;
   onOpenDetail: (orderNo: string) => void;
-  onOpenManualDelivery: (orderNo: string, trigger: HTMLButtonElement) => void;
+  onOpenManualDelivery: (orderNo: string) => void;
   onJumpToUpstreams: () => void;
   onResendEmail: (orderNo: string) => void;
   onOpenRefund: (orderNo: string) => void;
@@ -37,8 +35,6 @@ interface AdminOrdersTableProps {
 export function AdminOrdersTable({
   orders,
   isSuperAdmin,
-  submittingDelivery,
-  draftOrder,
   resendingOrderNo,
   refundLoadingOrderNo,
   dicts,
@@ -171,12 +167,12 @@ export function AdminOrdersTable({
                       {mt.orderMailLabel} · {orderMailStatusText(mt, o.mail_status)}
                     </span>
                   )}
-                  {o.status === 'paid' && isSuperAdmin && (
+                  {o.manualDelivery && isSuperAdmin && (
                     <button
                       type="button"
-                      disabled={submittingDelivery || (draftOrder !== null && draftOrder !== o.order_no)}
                       className="px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer bg-[var(--accent)] text-[var(--bg-canvas-light)] hover:bg-[var(--accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed"
-                      onClick={(e) => onOpenManualDelivery(o.order_no, e.currentTarget)}
+                      data-manual-delivery
+                      onClick={() => onOpenManualDelivery(o.order_no)}
                     >
                       {mt.manualDeliveryLabel}
                     </button>

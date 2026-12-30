@@ -32,6 +32,7 @@ const sale = z.object({
   created: z.string(),
   title: z.string(),
   channel: z.string(),
+  manualDelivery: z.enum(['card', 'original']).nullable(),
   phase: z.enum(['review', 'reserved', 'claimed', 'refunded', 'revoked', 'forming']),
   provider: z.enum(['balance', 'alipay', 'epay', 'stripe', 'usdt']),
 });
@@ -57,6 +58,7 @@ function row(value: z.infer<typeof sale>): AdminOrderSearchItem {
     payment_method: providers[value.provider],
     channel: value.channel,
     status: phases[value.phase],
+    manualDelivery: value.manualDelivery,
     risk_flag: value.phase === 'review' ? 'review' : '',
     risk_note: '',
     fulfillment_source: '',
