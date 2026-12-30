@@ -102,7 +102,7 @@ export function AdminOrderDetailDrawer({
   }, [orderNo, onClose]);
 
   const manualSection = useRef<HTMLDivElement>(null);
-  const delivery = detailQuery.data?.order.manualDelivery;
+  const delivery = manualConfirmMutation.isSuccess ? null : detailQuery.data?.order.manualDelivery;
   useEffect(() => {
     if (manualFocus && delivery) {
       manualSection.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea,input')?.focus();
@@ -178,6 +178,9 @@ export function AdminOrderDetailDrawer({
       if (!mountedRef.current || orderScopeSeqRef.current !== reqSeq) return;
       setManualPayload('');
       setManualNote('');
+      // 交付已完成，概览刷新不再阻止关闭或占用焦点。
+      busyRef.current = false;
+      dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
       showToast(rf.ordManualConfirmToast);
       await onChanged?.();
     } catch (err) {
