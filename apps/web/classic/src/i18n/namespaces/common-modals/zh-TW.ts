@@ -110,14 +110,14 @@ export const commonModalsZhTW: CommonModalsDict = {
   cshCheckErr: '查單失敗',
 
   supDefaultLabel: '線上客服',
-  supDefaultNote: '每日 09:00–23:30 人工在線，質保期內異常極速處理。',
+  supDefaultNote: '詢問訂單時請提供訂單編號，請勿傳送密碼或完整卡密。',
   supCollapseAria: '收起客服卡片',
   supZoomHint: '點擊放大查看',
   supImgAlt: '客服圖片',
   supModalDefaultTitle: '掃碼聯繫客服',
   supModalCloseAria: '關閉 QR Code 預覽',
   supPrimaryLink: '前往一對一客服通道',
-  supFallbackLink: '前往一對一通道',
+  supFallbackLink: '開啟說明中心',
 
   dlgCloseAria: '關閉確認彈窗',
   dlgDefaultCancel: '取消',

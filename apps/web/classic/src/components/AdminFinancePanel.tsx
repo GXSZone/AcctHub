@@ -249,6 +249,9 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                 ))}
               </dl>
               <small>{ao.finCardCompProfitSub}</small>
+              <small>
+                {labels[11]} · {labels[12]}
+              </small>
             </div>
             <FinanceTrend
               key={days}
@@ -280,10 +283,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
               {
                 label: ao.finCardWdFeeLabel,
                 value: feeIncome,
-                sub: fmt(ao.finCardCommSub, {
-                  paid: (s.paid_withdrawals ?? 0).toFixed(2),
-                  pending: (s.pending_withdrawals ?? 0).toFixed(2),
-                }),
+                sub: ao.finFeeNote,
               },
               {
                 label: ao.finCardLossLabel,
@@ -301,7 +301,6 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
               </div>
             ))}
           </div>
-          <small className="text-[var(--ink-secondary)]">{labels[12]}</small>
         </div>
       )}
       {s && (
@@ -410,7 +409,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
       </div>
 
       {/* 按日财务明细与分站租户贡献表 */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 gap-5">
         <div className="paper-card rounded-2xl p-5 space-y-3">
           <h3 className="font-editorial text-base font-semibold flex items-center gap-2">
             <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -427,6 +426,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                   <th className="py-2 px-2">{ao.finDailyColOrders}</th>
                   <th className="py-2 px-2">{ao.finDailyColGmv}</th>
                   <th className="py-2 px-2">{ao.finDailyColUpgrade}</th>
+                  <th className="py-2 px-2">{ao.finCardWdFeeLabel}</th>
                   <th className="py-2 px-2">{ao.finDailyColOut}</th>
                   <th className="py-2 pl-2 text-right">{ao.finDailyColProfit}</th>
                 </tr>
@@ -434,7 +434,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
               <tbody>
                 {(data?.daily || []).length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center" style={{ color: 'var(--ink-muted)' }}>
+                    <td colSpan={7} className="py-8 text-center" style={{ color: 'var(--ink-muted)' }}>
                       {ao.finDailyEmpty}
                     </td>
                   </tr>
@@ -453,6 +453,9 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                       <td data-label={ao.finDailyColUpgrade} className="py-2 px-2 font-mono-num">
                         ¥{(row.upgrade_total ?? 0).toFixed(2)}
                       </td>
+                      <td data-label={ao.finCardWdFeeLabel} className="py-2 px-2 font-mono-num">
+                        ¥{row.fee_income.toFixed(2)}
+                      </td>
                       <td
                         data-label={ao.finDailyColOut}
                         className="py-2 px-2 font-mono-num"
@@ -463,7 +466,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                       <td
                         data-label={ao.finDailyColProfit}
                         className="py-2 pl-2 text-right font-mono-num font-semibold"
-                        style={{ color: 'var(--accent)' }}
+                        style={{ color: row.net_profit < 0 ? 'var(--danger)' : 'var(--accent)' }}
                       >
                         ¥{row.net_profit.toFixed(2)}
                       </td>

@@ -79,7 +79,7 @@ export function FloatingSupport({
       }
     }
     if (out.length === 0 && mediaList.length === 0) {
-      out.push({ label: t.supFallbackLink, url: 'https://t.me/accthub_concierge' });
+      out.push({ label: t.supFallbackLink, url: '/help' });
     }
     return out;
   }, [url, extraLinks, mediaList.length, t.supFallbackLink, t.supPrimaryLink]);

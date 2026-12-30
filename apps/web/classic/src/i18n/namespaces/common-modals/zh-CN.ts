@@ -108,14 +108,14 @@ export const commonModalsZhCN = {
   cshCheckErr: '查单失败',
 
   supDefaultLabel: '在线客服',
-  supDefaultNote: '每日 09:00–23:30 人工在线，质保期内异常极速处理。',
+  supDefaultNote: '咨询订单时请提供订单号，请勿发送密码或完整卡密。',
   supCollapseAria: '收起客服卡片',
   supZoomHint: '点击放大查看',
   supImgAlt: '客服图片',
   supModalDefaultTitle: '扫码联系客服',
   supModalCloseAria: '关闭二维码预览',
   supPrimaryLink: '前往一对一客服通道',
-  supFallbackLink: '前往一对一通道',
+  supFallbackLink: '打开帮助中心',
 
   dlgCloseAria: '关闭确认弹窗',
   dlgDefaultCancel: '取消',

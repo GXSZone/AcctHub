@@ -110,14 +110,14 @@ export const commonModalsEn: CommonModalsDict = {
   cshCheckErr: 'Check failed',
 
   supDefaultLabel: 'Live Support',
-  supDefaultNote: 'Online daily 09:00–23:30 · Fast after-sales resolution within warranty.',
+  supDefaultNote: 'For order support, share the order number only. Never send passwords or full codes.',
   supCollapseAria: 'Minimize support card',
   supZoomHint: 'Click to enlarge',
   supImgAlt: 'Support QR',
   supModalDefaultTitle: 'Scan to Contact Support',
   supModalCloseAria: 'Close QR preview',
   supPrimaryLink: 'Open 1-on-1 Support Chat',
-  supFallbackLink: 'Open Support Channel',
+  supFallbackLink: 'Open help center',
 
   dlgCloseAria: 'Close confirmation',
   dlgDefaultCancel: 'Cancel',

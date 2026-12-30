@@ -110,14 +110,14 @@ export const commonModalsJa: CommonModalsDict = {
   cshCheckErr: '照会に失敗しました',
 
   supDefaultLabel: 'サポート',
-  supDefaultNote: '毎日 09:00–23:30 対応 · 保証期間内の不具合は迅速に交換対応します。',
+  supDefaultNote: 'お問い合わせには注文番号をご用意ください。パスワードやコード全文は送らないでください。',
   supCollapseAria: 'サポートカードを閉じる',
   supZoomHint: 'クリックで拡大',
   supImgAlt: 'サポート画像',
   supModalDefaultTitle: 'QR スキャンでお問い合わせ',
   supModalCloseAria: 'プレビューを閉じる',
   supPrimaryLink: '1対1 サポートへ進む',
-  supFallbackLink: 'サポートチャンネルへ',
+  supFallbackLink: 'ヘルプを開く',
 
   dlgCloseAria: '確認ダイアログを閉じる',
   dlgDefaultCancel: 'キャンセル',

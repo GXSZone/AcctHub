@@ -64,6 +64,7 @@ export interface FinanceReconciliationResponse {
     gmv: number;
     upgrade_total?: number;
     upgrade_platform_net?: number;
+    fee_income: number;
     total_revenue?: number;
     upstream_cost: number;
     commission: number;

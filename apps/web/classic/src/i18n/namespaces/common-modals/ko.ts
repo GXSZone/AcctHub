@@ -111,14 +111,14 @@ export const commonModalsKo: CommonModalsDict = {
   cshCheckErr: '결제 확인 실패',
 
   supDefaultLabel: '고객 지원',
-  supDefaultNote: '매일 09:00–23:30 상담 운영 · 보증 기간 내 이상 시 신속 교체 처리.',
+  supDefaultNote: '주문 번호만 알려 주세요. 비밀번호나 전체 코드는 보내지 마세요.',
   supCollapseAria: '고객 지원 카드 접기',
   supZoomHint: '클릭하여 크게 보기',
   supImgAlt: '고객 지원 이미지',
   supModalDefaultTitle: 'QR 스캔으로 고객센터 연결',
   supModalCloseAria: 'QR 미리보기 닫기',
   supPrimaryLink: '1:1 고객센터 채팅 바로가기',
-  supFallbackLink: '1:1 문의 채널 이동',
+  supFallbackLink: '도움말 열기',
 
   dlgCloseAria: '확인창 닫기',
   dlgDefaultCancel: '취소',

@@ -443,13 +443,15 @@ function AppShell() {
               }}
             />
           )}
-          <FloatingSupport
-            label={bootstrap?.settings?.support_label}
-            url={bootstrap?.settings?.support_url}
-            note={bootstrap?.settings?.support_note}
-            mediaJson={bootstrap?.settings?.support_media_json}
-            linksJson={bootstrap?.settings?.support_links_json}
-          />
+          {!/^\/admin(?:\/|$)/i.test(pathname) && (
+            <FloatingSupport
+              label={bootstrap?.settings?.support_label}
+              url={bootstrap?.settings?.support_url}
+              note={bootstrap?.settings?.support_note}
+              mediaJson={bootstrap?.settings?.support_media_json}
+              linksJson={bootstrap?.settings?.support_links_json}
+            />
+          )}
         </Suspense>
         {confirmHostMounted && (
           <Suspense fallback={null}>
