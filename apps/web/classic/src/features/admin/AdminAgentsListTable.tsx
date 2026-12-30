@@ -90,7 +90,7 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
       <h2 className="font-editorial text-xl font-semibold">{aa.agentsSectionTitle}</h2>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
+        <table data-responsive-table className="w-full text-xs text-left">
           <thead>
             <tr
               className="border-b whitespace-nowrap"
@@ -146,7 +146,7 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
                       : undefined,
                   }}
                 >
-                  <td className="py-3 pr-4">
+                  <td data-label={aa.agentsColBrand} className="py-3 pr-4">
                     <div className="font-semibold flex items-center gap-1.5 whitespace-nowrap">
                       <span
                         className="text-[10px] font-mono-num px-1.5 py-0.5 rounded shrink-0"
@@ -170,7 +170,7 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
                     </div>
                   </td>
 
-                  <td className="py-3 pr-4 whitespace-nowrap">
+                  <td data-label={copy.used} className="py-3 pr-4 whitespace-nowrap">
                     <div className="space-y-2">
                       <label className="inline-flex items-center gap-2 text-xs" title={copy.quotaHint}>
                         <span style={{ color: 'var(--ink-muted)' }}>{copy.quota}</span>
@@ -267,7 +267,7 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
                   </td>
 
                   {/* 低调中性样式单列权限覆写：全局关闭时禁用置灰，避免 UI 跳动 */}
-                  <td className="py-3 pr-4 whitespace-nowrap">
+                  <td data-label={aa.agentsColCapabilities} className="py-3 pr-4 whitespace-nowrap">
                     <div className="flex flex-col gap-1.5">
                       <label
                         className={`inline-flex items-center gap-1.5 text-[11px] ${ownPayGlobalOn ? '' : 'opacity-45'}`}
@@ -353,7 +353,7 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
                     </div>
                   </td>
 
-                  <td className="py-3 pr-4 whitespace-nowrap">
+                  <td data-label={aa.agentsColTier} className="py-3 pr-4 whitespace-nowrap">
                     <div className="flex items-center gap-1.5">
                       <select
                         aria-label={aa.agentsColTier}
@@ -385,18 +385,21 @@ export const AdminAgentsListTable = memo(function AdminAgentsListTable({
                     </div>
                   </td>
 
-                  <td className="py-3 pr-4 font-mono-num font-semibold whitespace-nowrap">
+                  <td
+                    data-label={aa.agentsColFee}
+                    className="py-3 pr-4 font-mono-num font-semibold whitespace-nowrap"
+                  >
                     ¥{Number(a.total_recharged || 0).toFixed(0)}
                   </td>
 
-                  <td className="py-3 pr-4 font-mono-num whitespace-nowrap">
+                  <td data-label={aa.agentsColRevenue} className="py-3 pr-4 font-mono-num whitespace-nowrap">
                     ¥{a.total_revenue} /{' '}
                     <span className="font-semibold" style={{ color: 'var(--success)' }}>
                       ¥{a.total_commission}
                     </span>
                   </td>
 
-                  <td className="py-3 text-right whitespace-nowrap">
+                  <td data-label={aa.agentsColActions} className="py-3 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"

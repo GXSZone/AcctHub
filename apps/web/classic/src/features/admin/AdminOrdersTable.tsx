@@ -48,7 +48,7 @@ export function AdminOrdersTable({
   const { ac, cm, mt, rf, ss } = dicts;
 
   return (
-    <table className="w-full text-xs text-left">
+    <table data-responsive-table className="w-full text-xs text-left">
       <thead>
         <tr className="border-b" style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}>
           <th className="py-2 pr-4">{ac.ordColNo}</th>
@@ -72,10 +72,13 @@ export function AdminOrdersTable({
               className="border-b last:border-b-0"
               style={{ borderColor: 'var(--border-color)' }}
             >
-              <td className="py-2.5 pr-4 font-mono-num [overflow-wrap:anywhere] min-w-32 max-w-56">
+              <td
+                data-label={ac.ordColNo}
+                className="py-2.5 pr-4 font-mono-num [overflow-wrap:anywhere] min-w-32 max-w-56"
+              >
                 {o.public_order_no || o.order_no}
               </td>
-              <td className="py-2.5 pr-4">
+              <td data-label={ac.ordColProd} className="py-2.5 pr-4">
                 {pid && onEditProductById ? (
                   <button
                     type="button"
@@ -92,8 +95,10 @@ export function AdminOrdersTable({
                   {o.spec_name} × {o.quantity}
                 </div>
               </td>
-              <td className="py-2.5 pr-4 [overflow-wrap:anywhere]">{o.contact_email}</td>
-              <td className="py-2.5 pr-4">
+              <td data-label={ac.ordColEmail} className="py-2.5 pr-4 [overflow-wrap:anywhere]">
+                {o.contact_email}
+              </td>
+              <td data-label={ac.ordColSourceStatus} className="py-2.5 pr-4">
                 <div className="font-mono-num text-[11px]">
                   {o.tenant_slug ? `@${o.tenant_slug} (${o.channel})` : ac.ordDirectCustomer}
                 </div>
@@ -130,7 +135,7 @@ export function AdminOrdersTable({
                   </div>
                 )}
               </td>
-              <td className="py-2.5 pr-4 font-mono-num">
+              <td data-label={ac.ordColPaidProfit} className="py-2.5 pr-4 font-mono-num">
                 <div className="font-semibold">¥{Number(o.total_amount).toFixed(2)}</div>
                 <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                   {fmt(ac.ordCommission, { amount: Number(o.commission_amount || 0).toFixed(2) })}
@@ -147,7 +152,7 @@ export function AdminOrdersTable({
                   </div>
                 )}
               </td>
-              <td className="py-2.5 text-right">
+              <td data-label={ac.ordColActions} className="py-2.5 text-right">
                 <div className="flex flex-wrap gap-2 justify-end items-center min-w-36 [&>button]:min-h-8 [&>button]:whitespace-nowrap">
                   <button
                     type="button"

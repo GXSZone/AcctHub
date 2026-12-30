@@ -355,7 +355,7 @@ export const UpstreamSourcesTab = memo(function UpstreamSourcesTab({
             </button>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -375,11 +375,21 @@ export const UpstreamSourcesTab = memo(function UpstreamSourcesTab({
                     className="border-b last:border-b-0"
                     style={{ borderColor: 'var(--border-color)' }}
                   >
-                    <td className="py-2 pr-3 font-mono-num">{row.upstream_item_id}</td>
-                    <td className="py-2 pr-3 font-medium">{row.raw_title}</td>
-                    <td className="py-2 pr-3 font-mono-num">¥{row.raw_price}</td>
-                    <td className="py-2 pr-3 font-mono-num">{row.raw_stock}</td>
-                    <td className="py-2">{row.raw_status}</td>
+                    <td data-label={au.previewColId} className="py-2 pr-3 font-mono-num">
+                      {row.upstream_item_id}
+                    </td>
+                    <td data-label={au.previewColTitle} className="py-2 pr-3 font-medium">
+                      {row.raw_title}
+                    </td>
+                    <td data-label={au.previewColCost} className="py-2 pr-3 font-mono-num">
+                      ¥{row.raw_price}
+                    </td>
+                    <td data-label={au.previewColStock} className="py-2 pr-3 font-mono-num">
+                      {row.raw_stock}
+                    </td>
+                    <td data-label={au.previewColStatus} className="py-2">
+                      {row.raw_status}
+                    </td>
                   </tr>
                 ))}
               </tbody>

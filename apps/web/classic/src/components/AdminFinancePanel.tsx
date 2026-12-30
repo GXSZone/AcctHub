@@ -415,7 +415,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
             {ao.finDailyTitle}
           </h3>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table data-responsive-table className="w-full text-xs">
               <thead>
                 <tr
                   className="border-b text-left"
@@ -439,14 +439,27 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                 ) : (
                   (data?.daily || []).slice(0, 15).map((row) => (
                     <tr key={row.day} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                      <td className="py-2 pr-2 font-mono-num">{row.day}</td>
-                      <td className="py-2 px-2 font-mono-num">{row.order_count}</td>
-                      <td className="py-2 px-2 font-mono-num">¥{row.gmv.toFixed(2)}</td>
-                      <td className="py-2 px-2 font-mono-num">¥{(row.upgrade_total ?? 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 font-mono-num" style={{ color: 'var(--ink-secondary)' }}>
+                      <td data-label={ao.finDailyColDay} className="py-2 pr-2 font-mono-num">
+                        {row.day}
+                      </td>
+                      <td data-label={ao.finDailyColOrders} className="py-2 px-2 font-mono-num">
+                        {row.order_count}
+                      </td>
+                      <td data-label={ao.finDailyColGmv} className="py-2 px-2 font-mono-num">
+                        ¥{row.gmv.toFixed(2)}
+                      </td>
+                      <td data-label={ao.finDailyColUpgrade} className="py-2 px-2 font-mono-num">
+                        ¥{(row.upgrade_total ?? 0).toFixed(2)}
+                      </td>
+                      <td
+                        data-label={ao.finDailyColOut}
+                        className="py-2 px-2 font-mono-num"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
                         ¥{(row.commission + row.upstream_cost).toFixed(2)}
                       </td>
                       <td
+                        data-label={ao.finDailyColProfit}
                         className="py-2 pl-2 text-right font-mono-num font-semibold"
                         style={{ color: 'var(--accent)' }}
                       >
@@ -463,7 +476,7 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
         <div className="paper-card rounded-2xl p-5 space-y-3">
           <h3 className="font-editorial text-base font-semibold">{ao.finTenantTitle}</h3>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table data-responsive-table className="w-full text-xs">
               <thead>
                 <tr
                   className="border-b text-left"
@@ -490,18 +503,27 @@ export function AdminFinancePanel({ showToast }: { showToast: (msg: string) => v
                       className="border-b"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2 pr-2">
+                      <td data-label={ao.finTenantColSite} className="py-2 pr-2">
                         <div className="font-medium">{row.brand_name}</div>
                         <div className="text-[10px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
                           @{row.tenant_slug}
                         </div>
                       </td>
-                      <td className="py-2 px-2 font-mono-num">{row.order_count}</td>
-                      <td className="py-2 px-2 font-mono-num">¥{row.gmv.toFixed(2)}</td>
-                      <td className="py-2 px-2 font-mono-num" style={{ color: 'var(--ink-secondary)' }}>
+                      <td data-label={ao.finTenantColOrders} className="py-2 px-2 font-mono-num">
+                        {row.order_count}
+                      </td>
+                      <td data-label={ao.finTenantColGmv} className="py-2 px-2 font-mono-num">
+                        ¥{row.gmv.toFixed(2)}
+                      </td>
+                      <td
+                        data-label={ao.finTenantColComm}
+                        className="py-2 px-2 font-mono-num"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
                         ¥{row.commission.toFixed(2)}
                       </td>
                       <td
+                        data-label={ao.finTenantColProfit}
                         className="py-2 pl-2 text-right font-mono-num font-semibold"
                         style={{ color: 'var(--accent)' }}
                       >

@@ -40,7 +40,7 @@ export function MailDeliveryLogsTable({ logs, isAgent }: MailDeliveryLogsTablePr
         </p>
       ) : (
         <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border-color)' }}>
-          <table className="w-full text-xs text-left">
+          <table data-responsive-table className="w-full text-xs text-left">
             <thead>
               <tr
                 className="border-b"
@@ -64,7 +64,7 @@ export function MailDeliveryLogsTable({ logs, isAgent }: MailDeliveryLogsTablePr
                   className="border-b last:border-b-0"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  <td className="py-2 px-3 whitespace-nowrap">
+                  <td data-label={mt.colScene} className="py-2 px-3 whitespace-nowrap">
                     <span className="font-medium">{sceneLabels[lg.scene] || lg.scene}</span>
                     {lg.order_no && (
                       <span
@@ -75,14 +75,17 @@ export function MailDeliveryLogsTable({ logs, isAgent }: MailDeliveryLogsTablePr
                       </span>
                     )}
                   </td>
-                  <td className="py-2 px-3 font-mono-num">{lg.to_email}</td>
+                  <td data-label={mt.colRecipient} className="py-2 px-3 font-mono-num">
+                    {lg.to_email}
+                  </td>
                   <td
+                    data-label={mt.colProvider}
                     className="py-2 px-3 font-mono-num uppercase text-[11px]"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
                     {lg.provider}
                   </td>
-                  <td className="py-2 px-3">
+                  <td data-label={mt.colStatus} className="py-2 px-3">
                     {lg.status === 'sent' ? (
                       <span
                         className="inline-flex items-center gap-1 font-medium"
@@ -105,6 +108,7 @@ export function MailDeliveryLogsTable({ logs, isAgent }: MailDeliveryLogsTablePr
                     )}
                   </td>
                   <td
+                    data-label={mt.colTime}
                     className="py-2 px-3 text-right font-mono-num text-[11px] whitespace-nowrap"
                     style={{ color: 'var(--ink-muted)' }}
                   >

@@ -183,7 +183,7 @@ export function AgentWithdrawalSection({
           </p>
         ) : (
           <div className="overflow-x-auto max-h-[260px] overflow-y-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -205,7 +205,7 @@ export function AgentWithdrawalSection({
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2.5 pr-3 font-mono-num">
+                      <td data-label={ag.ovColAmount} className="py-2.5 pr-3 font-mono-num">
                         <div className="font-semibold">¥{Number(w.amount).toFixed(2)}</div>
                         {fee > 0 && (
                           <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
@@ -213,7 +213,7 @@ export function AgentWithdrawalSection({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3">
+                      <td data-label={ag.ovColChannelAccount} className="py-2.5 pr-3">
                         <div className="font-mono-num">{w.account_info}</div>
                         <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                           {w.channel === 'gateway'
@@ -224,7 +224,7 @@ export function AgentWithdrawalSection({
                           {w.account_name ? ` · ${w.account_name}` : ''}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <td data-label={ag.ovColStatus} className="py-2.5 pr-3 whitespace-nowrap">
                         <span
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                           style={{
@@ -249,7 +249,11 @@ export function AgentWithdrawalSection({
                               : ag.ovWdStatusPending}
                         </span>
                       </td>
-                      <td className="py-2.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      <td
+                        data-label={ag.ovColNoteTime}
+                        className="py-2.5 text-[11px]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
                         {w.admin_note || w.created_at}
                       </td>
                     </tr>

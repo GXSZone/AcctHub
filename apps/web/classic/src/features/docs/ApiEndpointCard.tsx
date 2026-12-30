@@ -109,7 +109,7 @@ export function ApiEndpointCard({
         <div>
           <div className="text-xs font-semibold mb-2">{d.paramsTitle}</div>
           <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border-color)' }}>
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--ink-muted)' }}>
                   <th className="py-2 px-3">{d.thName}</th>
@@ -122,19 +122,27 @@ export function ApiEndpointCard({
               <tbody>
                 {ep.params.map((p) => (
                   <tr key={p.name} className="border-t" style={{ borderColor: 'var(--border-color)' }}>
-                    <td className="py-2 px-3 font-mono-num font-semibold">{p.name}</td>
-                    <td className="py-2 px-3 font-mono-num">{p.in}</td>
-                    <td className="py-2 px-3 font-mono-num" style={{ color: 'var(--ink-muted)' }}>
+                    <td data-label={d.thName} className="py-2 px-3 font-mono-num font-semibold">
+                      {p.name}
+                    </td>
+                    <td data-label={d.thIn} className="py-2 px-3 font-mono-num">
+                      {p.in}
+                    </td>
+                    <td
+                      data-label={d.thType}
+                      className="py-2 px-3 font-mono-num"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
                       {p.type}
                     </td>
-                    <td className="py-2 px-3">
+                    <td data-label={d.thRequired} className="py-2 px-3">
                       {p.required ? (
                         <span style={{ color: 'var(--accent)' }}>{d.yes}</span>
                       ) : (
                         <span style={{ color: 'var(--ink-muted)' }}>{d.no}</span>
                       )}
                     </td>
-                    <td className="py-2 px-3" style={{ color: 'var(--ink-secondary)' }}>
+                    <td data-label={d.thDesc} className="py-2 px-3" style={{ color: 'var(--ink-secondary)' }}>
                       {p.desc}
                     </td>
                   </tr>

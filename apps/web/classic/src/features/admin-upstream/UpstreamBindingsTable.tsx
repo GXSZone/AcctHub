@@ -103,7 +103,7 @@ export function UpstreamBindingsTable({
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table data-responsive-table className="w-full text-xs text-left">
             <thead>
               <tr
                 className="border-b"
@@ -124,7 +124,7 @@ export function UpstreamBindingsTable({
                   className="border-b last:border-b-0"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colLocalSku} className="py-2.5 pr-3">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-semibold max-w-[180px] truncate">
                         {b.product_title || fmt(au.fallbackProductTitle, { id: b.product_id })}
@@ -166,14 +166,14 @@ export function UpstreamBindingsTable({
                       />
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colSourceCode} className="py-2.5 pr-3">
                     <div className="font-medium">{b.source_name}</div>
                     <div className="text-[11px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
                       {b.upstream_item_id}
                       {b.upstream_spec_id ? ` / ${b.upstream_spec_id}` : ''}
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colModeStrategy} className="py-2.5 pr-3">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <select
                         aria-label={au.bindModeLabel}
@@ -218,7 +218,7 @@ export function UpstreamBindingsTable({
                       </select>
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3 font-mono-num">
+                  <td data-label={au.colCostStock} className="py-2.5 pr-3 font-mono-num">
                     <div className="font-semibold">¥{Number(b.cached_cost).toFixed(2)}</div>
                     <div
                       className="text-[11px]"
@@ -227,7 +227,7 @@ export function UpstreamBindingsTable({
                       {b.cached_stock < 0 ? '—' : fmt(au.cachedStockLabel, { stock: b.cached_stock })}
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colStatus} className="py-2.5 pr-3">
                     {b.circuit_broken_reason ? (
                       <div className="space-y-1">
                         <span
@@ -284,7 +284,7 @@ export function UpstreamBindingsTable({
                       </button>
                     )}
                   </td>
-                  <td className="py-2.5 text-right whitespace-nowrap">
+                  <td data-label={au.colPullOps} className="py-2.5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
                       <input
                         type="number"

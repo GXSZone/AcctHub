@@ -46,7 +46,10 @@ export const riskControlKo: RiskControlDict = {
   riskEventsEmpty: '최근 리스크 알림 기록이 없습니다',
   riskMailCountTag: '메일 알림 {count}통',
 
-  ordSearchPlaceholder: '주문번호 / 이메일 / 구매자 IP / 상품명 검색...',
+  ordAmount: '결제 금액',
+  ordRetry: '다시 시도',
+  ordFailed: '주문 상세 정보를 불러올 수 없습니다',
+  ordSearchPlaceholder: '주문번호, 이메일 또는 상품명',
   ordFilterAllStatus: '전체 상태',
   ordFilterRiskReview: '리스크 심사 대기',
   ordFilterDelivered: '발권 완료',
@@ -75,7 +78,7 @@ export const riskControlKo: RiskControlDict = {
   ordManualConfirmHint:
     '결제 완료 후 수령 전인 일반 주문만 가능합니다. 비워 두면 기존 재고가 사용되며 새 코드를 입력하면 기존 재고가 반환됩니다.',
   ordManualPayloadPlaceholder: '새 코드 한 개 입력 (선택)',
-  ordManualNotePlaceholder: '처리 메모 (예: 입금 확인 완료)',
+  ordManualNotePlaceholder: '처리 메모 (선택)',
   ordManualConfirmBtn: '전달 확인',
   ordManualConfirmToast: '전달 완료',
   ordStatusRiskReview: '리스크 심사 대기',

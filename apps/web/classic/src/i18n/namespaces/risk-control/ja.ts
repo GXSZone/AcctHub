@@ -46,7 +46,10 @@ export const riskControlJa: RiskControlDict = {
   riskEventsEmpty: '最近のアラート履歴はありません',
   riskMailCountTag: 'メール通知 {count} 通',
 
-  ordSearchPlaceholder: '注文番号 / メール / 購入者IP / 商品名で検索...',
+  ordAmount: '支払額',
+  ordRetry: '再試行',
+  ordFailed: '注文の詳細を読み込めませんでした',
+  ordSearchPlaceholder: '注文番号、メールまたは商品名',
   ordFilterAllStatus: 'すべてのステータス',
   ordFilterRiskReview: 'リスク審査待ち',
   ordFilterDelivered: '納品済み',
@@ -75,7 +78,7 @@ export const riskControlJa: RiskControlDict = {
   ordManualConfirmHint:
     '支払い済みで未受取の通常注文が対象です。空欄なら確保済みの在庫を使用し、新しいコードを入力すると元の在庫を戻します。',
   ordManualPayloadPlaceholder: '新しいコードを1件入力（任意）',
-  ordManualNotePlaceholder: '対応メモ（例：着金確認済み）',
+  ordManualNotePlaceholder: '対応メモ（任意）',
   ordManualConfirmBtn: '引き渡しを確定',
   ordManualConfirmToast: '引き渡しが完了しました',
   ordStatusRiskReview: 'リスク審査待ち',

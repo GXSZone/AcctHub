@@ -878,3 +878,76 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
     font-size: 1rem;
   }
 }
+
+/* 固定高度的筛选框需要给文字留出行高，尤其是移动端原生下拉列表。 */
+:is(input, select).acct-input:is(.h-8, .h-9, .h-10) {
+  padding-block: 0;
+}
+@media (max-width: 639px) {
+  :is(input, select).acct-input:is(.h-8, .h-9, .h-10) {
+    min-height: 2.75rem;
+    max-width: 100%;
+  }
+  form:has(> select.acct-input) > :is(input.acct-input, select.acct-input) {
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  form:has(> select.acct-input) > button {
+    min-height: 2.75rem;
+    justify-content: center;
+    flex-grow: 1;
+  }
+}
+
+/* 窄屏复用同一份表格数据与操作，列名随语言同步，不复制表单或按钮。 */
+@media (max-width: 767px) {
+  table[data-responsive-table],
+  table[data-responsive-table] > tbody {
+    display: block;
+    width: 100%;
+  }
+  table[data-responsive-table] > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  table[data-responsive-table] > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+    padding-block: 1rem;
+  }
+  table[data-responsive-table] > tbody > tr > td {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  table[data-responsive-table] td[data-label]::before {
+    content: attr(data-label) / "";
+    display: block;
+    margin-bottom: 0.2rem;
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-weight: 500;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    white-space: normal;
+  }
+  table[data-responsive-table] td > .flex.justify-end {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  table[data-responsive-table] td button {
+    white-space: normal;
+    max-width: 100%;
+    min-height: 2.25rem;
+  }
+}

@@ -129,7 +129,7 @@ export function UpstreamLedgerTab({
             {au.ledgerEmpty}
           </p>
         ) : (
-          <table className="w-full text-xs text-left">
+          <table data-responsive-table className="w-full text-xs text-left">
             <thead>
               <tr
                 className="border-b"
@@ -150,7 +150,7 @@ export function UpstreamLedgerTab({
                   className="border-b last:border-b-0"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  <td className="py-2.5 pr-3 whitespace-nowrap">
+                  <td data-label={au.colTimePurpose} className="py-2.5 pr-3 whitespace-nowrap">
                     <div className="font-mono-num text-[11px]">{u.created_at}</div>
                     <span
                       className="text-[10px] px-1.5 py-0.5 rounded"
@@ -165,22 +165,22 @@ export function UpstreamLedgerTab({
                             : au.purposeDirect}
                     </span>
                   </td>
-                  <td className="py-2.5 pr-3 font-mono-num">
+                  <td data-label={au.colLocalOrderKey} className="py-2.5 pr-3 font-mono-num">
                     <div className="font-semibold">{u.local_order_no || '—'}</div>
                     <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
                       {u.idempotency_out_trade_no}
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colSourceUpNo} className="py-2.5 pr-3">
                     <div className="font-medium">{u.source_name}</div>
                     <div className="text-[11px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
                       {u.upstream_order_no || '—'}
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3 font-mono-num">
+                  <td data-label={au.colCostQty} className="py-2.5 pr-3 font-mono-num">
                     ¥{Number(u.upstream_cost).toFixed(2)} × {u.quantity}
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={au.colLedgerStatus} className="py-2.5 pr-3">
                     <span
                       className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                       style={{
@@ -210,7 +210,7 @@ export function UpstreamLedgerTab({
                       </div>
                     )}
                   </td>
-                  <td className="py-2.5 text-right whitespace-nowrap">
+                  <td data-label={au.colLedgerOps} className="py-2.5 text-right whitespace-nowrap">
                     {(u.status === 'pending' || u.status === 'timeout_unknown') && (
                       <button
                         type="button"

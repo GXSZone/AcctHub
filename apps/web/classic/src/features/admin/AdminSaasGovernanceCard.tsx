@@ -251,7 +251,7 @@ export function AdminSaasGovernanceCard({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -273,13 +273,13 @@ export function AdminSaasGovernanceCard({
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-3 pr-4">
+                      <td data-label={ss.adminDomColHost} className="py-3 pr-4">
                         <div className="font-mono-num font-semibold">{d.hostname}</div>
                         <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                           {d.agent_brand || '-'} (@{d.agent_slug || d.agent_id})
                         </div>
                       </td>
-                      <td className="py-3 pr-4">
+                      <td data-label={ss.adminDomColMode} className="py-3 pr-4">
                         <span
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                           style={{
@@ -306,7 +306,7 @@ export function AdminSaasGovernanceCard({
                           {d.auth_mode} · SSL: {d.ssl_status}
                         </div>
                       </td>
-                      <td className="py-3 pr-4">
+                      <td data-label={ss.adminDomColExpiry} className="py-3 pr-4">
                         <div className="flex items-center gap-1.5">
                           <input
                             aria-label={ss.adminDomSetExpiryBtn}
@@ -328,7 +328,10 @@ export function AdminSaasGovernanceCard({
                           </button>
                         </div>
                       </td>
-                      <td className="py-3 text-right whitespace-nowrap space-x-1.5">
+                      <td
+                        data-label={ss.adminDomColActions}
+                        className="py-3 text-right whitespace-nowrap space-x-1.5"
+                      >
                         {d.status !== 'active' && (
                           <button
                             type="button"

@@ -318,7 +318,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b whitespace-nowrap"
@@ -341,7 +341,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                       className="border-b last:border-b-0 align-middle"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-3 pr-4">
+                      <td data-label={ao.memColMember} className="py-3 pr-4">
                         <div className="font-semibold flex items-center gap-1.5">
                           <span>{m.display_name}</span>
                           {isBlacklisted && (
@@ -361,7 +361,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                           {m.email}
                         </div>
                       </td>
-                      <td className="py-3 pr-4 whitespace-nowrap">
+                      <td data-label={ao.memColRoleSite} className="py-3 pr-4 whitespace-nowrap">
                         <span
                           className="inline-block px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                           style={{
@@ -390,7 +390,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                           {m.agent_slug ? ` · @${m.agent_slug}` : ''}
                         </div>
                       </td>
-                      <td className="py-3 pr-4 font-mono-num whitespace-nowrap">
+                      <td data-label={ao.memColBalance} className="py-3 pr-4 font-mono-num whitespace-nowrap">
                         <div className="font-semibold" style={{ color: 'var(--success)' }}>
                           ¥{m.balance.toFixed(2)}
                         </div>
@@ -400,7 +400,7 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                           </div>
                         )}
                       </td>
-                      <td className="py-3 pr-4 font-mono-num whitespace-nowrap">
+                      <td data-label={ao.memColOrders} className="py-3 pr-4 font-mono-num whitespace-nowrap">
                         <div>
                           ¥{m.total_spent.toFixed(2)}{' '}
                           <span style={{ color: 'var(--ink-muted)' }}>({m.order_count})</span>
@@ -412,12 +412,13 @@ export function AdminMembersTab({ showToast }: AdminMembersTabProps) {
                         )}
                       </td>
                       <td
+                        data-label={ao.memColCreated}
                         className="py-3 pr-4 font-mono-num text-[11px] whitespace-nowrap"
                         style={{ color: 'var(--ink-muted)' }}
                       >
                         {m.created_at}
                       </td>
-                      <td className="py-3 text-right whitespace-nowrap">
+                      <td data-label={ao.memColActions} className="py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           {m.role !== 'admin' && (
                             <button

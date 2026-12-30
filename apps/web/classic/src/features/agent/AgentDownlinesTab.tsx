@@ -90,7 +90,7 @@ export function AgentDownlinesTab({
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table data-responsive-table className="w-full text-xs text-left">
             <thead>
               <tr
                 className="border-b"
@@ -121,7 +121,7 @@ export function AgentDownlinesTab({
                         : undefined,
                     }}
                   >
-                    <td className="py-3 pr-4">
+                    <td data-label={ag.dlColStore} className="py-3 pr-4">
                       <div className="font-semibold flex items-center gap-1.5 flex-wrap">
                         <span>{sa.brand_name}</span>
                         <span className="font-mono-num text-[11px]" style={{ color: 'var(--accent)' }}>
@@ -143,7 +143,7 @@ export function AgentDownlinesTab({
                         })}
                       </div>
                     </td>
-                    <td className="py-3 pr-4">
+                    <td data-label={ag.dlColTier} className="py-3 pr-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <select
                           aria-label={`${sa.brand_name || sa.slug} - ${ag.dlColTier}`}
@@ -177,13 +177,16 @@ export function AgentDownlinesTab({
                         )}
                       </div>
                     </td>
-                    <td className="py-3 pr-4 font-mono-num">
+                    <td data-label={ag.dlColMetrics} className="py-3 pr-4 font-mono-num">
                       <div>¥{Number(sa.total_revenue || 0).toFixed(2)}</div>
                       <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                         {fmt(ag.dlSubCount, { count: sa.sub_count || 0 })}
                       </div>
                     </td>
-                    <td className="py-3 text-right whitespace-nowrap space-x-1.5">
+                    <td
+                      data-label={ag.dlColActions}
+                      className="py-3 text-right whitespace-nowrap space-x-1.5"
+                    >
                       <button
                         type="button"
                         disabled={isSaving || (!isDirty && !isJustSaved)}

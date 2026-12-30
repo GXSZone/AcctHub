@@ -166,7 +166,7 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
+        <table data-responsive-table className="w-full text-xs text-left">
           <thead>
             <tr
               className="border-b"
@@ -207,7 +207,7 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
                       : undefined,
                   }}
                 >
-                  <td className="py-2.5 pr-3">
+                  <td data-label={ag.tiersColName} className="py-2.5 pr-3">
                     <input
                       value={d.name}
                       onChange={(e) =>
@@ -217,7 +217,7 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
                       aria-label={`${t.name} ${ag.tiersNewNameLabel}`}
                     />
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td data-label={ag.tiersColFee} className="py-2.5 pr-3">
                     <input
                       type="number"
                       min={10}
@@ -232,7 +232,10 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
                       aria-label={`${t.name} ${ag.tiersNewFeeLabel}`}
                     />
                   </td>
-                  <td className="py-2.5 pr-3">
+                  <td
+                    data-label={fmt(ag.tiersColDiscount, { floor: myDiscountFloor })}
+                    className="py-2.5 pr-3"
+                  >
                     <div className="inline-flex items-center gap-2">
                       <input
                         type="number"
@@ -261,7 +264,7 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
                       </span>
                     </div>
                   </td>
-                  <td className="py-2.5 pr-3 font-mono-num font-semibold">
+                  <td data-label={ag.tiersColSpread} className="py-2.5 pr-3 font-mono-num font-semibold">
                     {belowFloor ? (
                       <span className="inline-flex items-center gap-1" style={{ color: 'var(--danger)' }}>
                         <AlertTriangle className="w-3.5 h-3.5" />
@@ -273,7 +276,10 @@ export function AgentTiersTab({ myDownlineTiers, myDiscountFloor, onToast, onErr
                       </span>
                     )}
                   </td>
-                  <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
+                  <td
+                    data-label={ag.tiersColActions}
+                    className="py-2.5 text-right whitespace-nowrap space-x-1.5"
+                  >
                     <button
                       type="button"
                       disabled={belowFloor || isSaving || (!isDirty && !isJustSaved)}

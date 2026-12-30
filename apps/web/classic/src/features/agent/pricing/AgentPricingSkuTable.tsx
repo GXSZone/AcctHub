@@ -28,7 +28,7 @@ export function AgentPricingSkuTable({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs text-left border-collapse">
+      <table data-responsive-table className="w-full text-xs text-left border-collapse">
         <thead>
           <tr
             className="border-b text-[11px]"
@@ -71,7 +71,7 @@ export function AgentPricingSkuTable({
                       : 'transparent',
                 }}
               >
-                <td className="py-2.5 pl-10 pr-2">
+                <td data-label={ap.prodColPick} className="py-2.5 pl-10 pr-2">
                   <input
                     type="checkbox"
                     checked={checked}
@@ -79,7 +79,7 @@ export function AgentPricingSkuTable({
                     aria-label={fmt(ap.prodPickSkuAria, { prodTitle: p.title, specName: s.spec_name })}
                   />
                 </td>
-                <td className="py-2.5 pr-3">
+                <td data-label={ap.prodColSku} className="py-2.5 pr-3">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
                       {s.spec_name}
@@ -103,15 +103,19 @@ export function AgentPricingSkuTable({
                   </div>
                 </td>
                 <td
+                  data-label={ap.prodColGuidePrice}
                   className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap"
                   style={{ color: 'var(--ink-muted)' }}
                 >
                   ¥{s.main_price.toFixed(2)}
                 </td>
-                <td className="py-2.5 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap">
+                <td
+                  data-label={ap.prodColCostFloor}
+                  className="py-2.5 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap"
+                >
                   ¥{s.cost_price.toFixed(2)}
                 </td>
-                <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                <td data-label={ap.prodColRetailPrice} className="py-2.5 px-2.5 text-right whitespace-nowrap">
                   <input
                     type="number"
                     step="0.1"
@@ -132,6 +136,7 @@ export function AgentPricingSkuTable({
                   />
                 </td>
                 <td
+                  data-label={ap.prodColUnitProfit}
                   className="py-2.5 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap"
                   style={{ color: isBelowCost ? 'var(--danger)' : 'var(--success)' }}
                 >
@@ -144,7 +149,10 @@ export function AgentPricingSkuTable({
                     </span>
                   )}
                 </td>
-                <td className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">
+                <td
+                  data-label={ap.prodColActions}
+                  className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap"
+                >
                   <div className="inline-flex items-center justify-end gap-1">
                     <button
                       type="button"

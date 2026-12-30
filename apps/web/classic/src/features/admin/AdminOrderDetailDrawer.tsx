@@ -7,8 +7,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { fmt } from '../../i18n';
 import { useAdminAgentsI18n } from '../../i18n/namespaces/admin-agents';
+import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
+import { useCommerceI18n } from '../../i18n/namespaces/commerce';
 import { useCommonModalsI18n } from '../../i18n/namespaces/common-modals';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
+import { useSaasI18n } from '../../i18n/namespaces/saas';
 import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../../lib/uiHelpers';
 import {
   useAddIpBlacklistMutation,
@@ -16,6 +19,7 @@ import {
   useApproveRiskOrderMutation,
   useManualConfirmOrderMutation,
 } from '../../queries/admin-ops.queries';
+import { resolveAdminOrderStatusMeta } from './admin-order-status';
 
 interface AdminOrderDetailDrawerProps {
   orderNo: string | null;
@@ -32,6 +36,9 @@ export function AdminOrderDetailDrawer({
   onChanged,
   showToast,
 }: AdminOrderDetailDrawerProps) {
+  const ac = useAdminCoreI18n(),
+    cm = useCommerceI18n(),
+    ss = useSaasI18n();
   const rf = useRiskControlI18n();
   const aa = useAdminAgentsI18n();
   const m = useCommonModalsI18n();
@@ -104,6 +111,7 @@ export function AdminOrderDetailDrawer({
   if (!orderNo) return null;
 
   const order = detailQuery.data?.order;
+  const status = order && resolveAdminOrderStatusMeta(order.status, { ac, cm, ss, rf });
   const intent = detailQuery.data?.payment_intent;
   const invalidCode = /[\r\n\0]/.test(manualPayload.trim());
 
@@ -191,7 +199,7 @@ export function AdminOrderDetailDrawer({
     >
       <div className="w-full max-h-[88vh] flex flex-col overflow-hidden text-xs">
         <div
-          className="px-6 py-4 border-b flex items-center justify-between gap-2 shrink-0"
+          className="px-4 sm:px-6 py-4 border-b flex items-center justify-between gap-2 shrink-0"
           style={{ borderColor: 'var(--border-color)' }}
         >
           <div>
@@ -207,15 +215,22 @@ export function AdminOrderDetailDrawer({
             disabled={busy}
             onClick={handleClose}
             aria-label={m.closeBtnAria}
-            className="p-1.5 rounded-lg cursor-pointer disabled:opacity-50"
+            className="p-3 -mr-2 rounded-lg cursor-pointer disabled:opacity-50"
             style={{ color: 'var(--ink-muted)' }}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1 space-y-4">
-          {detailQuery.isLoading || !order ? (
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+          {detailQuery.isError ? (
+            <div role="alert" className="grid justify-items-start gap-3">
+              <span>{rf.ordFailed}</span>
+              <button type="button" className="acct-btn-secondary" onClick={() => void detailQuery.refetch()}>
+                {rf.ordRetry}
+              </button>
+            </div>
+          ) : detailQuery.isLoading || !order ? (
             <div className="py-12 flex justify-center">
               <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--accent)' }} />
             </div>
@@ -243,13 +258,13 @@ export function AdminOrderDetailDrawer({
                 style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
               >
                 <div>
-                  <span style={{ color: 'var(--ink-muted)' }}>SKU: </span>
+                  <span style={{ color: 'var(--ink-muted)' }}>{ac.ordColProd} · </span>
                   <strong>
-                    {order.product_title} ({order.spec_name} × {order.quantity})
+                    {order.product_title} {order.spec_name} × {order.quantity}
                   </strong>
                 </div>
                 <div className="font-mono-num">
-                  <span style={{ color: 'var(--ink-muted)' }}>Amount / Status: </span>
+                  <span style={{ color: 'var(--ink-muted)' }}>{rf.ordAmount} · </span>
                   <strong>¥{Number(order.total_amount).toFixed(2)}</strong>
                   {order.payment_fee_amount > 0 && (
                     <span className="ml-1.5" style={{ color: 'var(--warning)' }}>
@@ -258,31 +273,33 @@ export function AdminOrderDetailDrawer({
                   )}
                   <span
                     className="ml-2 px-2 py-0.5 rounded-full"
-                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    style={{ backgroundColor: status?.bg, color: status?.color }}
                   >
-                    {order.status}
+                    {status?.label}
                   </span>
                 </div>
                 <div className="font-mono-num">
-                  <span style={{ color: 'var(--ink-muted)' }}>Email: </span>
+                  <span style={{ color: 'var(--ink-muted)' }}>{ac.ordColEmail} · </span>
                   {order.contact_email}
                 </div>
-                <div className="flex items-center gap-2 font-mono-num">
-                  <span style={{ color: 'var(--ink-muted)' }}>{rf.ordDetailBuyerIp}: </span>
-                  <span>{order.buyer_ip || '-'}</span>
-                  {order.buyer_ip && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleBanIp(order.buyer_ip)}
-                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg border cursor-pointer"
-                      style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                    >
-                      <Ban className="w-3 h-3" />
-                      {rf.ordDetailBanIpBtn}
-                    </button>
-                  )}
-                </div>
+                {order.buyer_ip && (
+                  <div className="flex items-center gap-2 font-mono-num">
+                    <span style={{ color: 'var(--ink-muted)' }}>{rf.ordDetailBuyerIp}: </span>
+                    <span>{order.buyer_ip || '-'}</span>
+                    {order.buyer_ip && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleBanIp(order.buyer_ip)}
+                        className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg border cursor-pointer"
+                        style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                      >
+                        <Ban className="w-3 h-3" />
+                        {rf.ordDetailBanIpBtn}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {intent && (
                   <div
                     className="sm:col-span-2 font-mono-num text-[11px]"
@@ -311,24 +328,17 @@ export function AdminOrderDetailDrawer({
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <div className="font-semibold">{rf.ordDetailDeliveredCards}</div>
-                {order.delivered_payload ? (
+              {order.delivered_payload && (
+                <div className="space-y-1.5">
+                  <div className="font-semibold">{rf.ordDetailDeliveredCards}</div>
                   <pre
                     className="p-3 rounded-xl border font-mono-num text-[11.5px] whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
                     style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
                   >
                     {order.delivered_payload}
                   </pre>
-                ) : (
-                  <div
-                    className="p-3 rounded-xl border"
-                    style={{ borderColor: 'var(--border-color)', color: 'var(--ink-muted)' }}
-                  >
-                    {rf.ordDetailNoCards}
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {order.status === 'risk_review' && (
                 <button

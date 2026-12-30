@@ -261,7 +261,7 @@ export function AgentStoreOrdersTab({ onRefreshUser }: { onRefreshUser?: () => v
       ) : (
         <div className="space-y-3">
           <div className="overflow-x-auto">
-            <table className="w-full text-left">
+            <table data-responsive-table className="w-full text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -290,8 +290,10 @@ export function AgentStoreOrdersTab({ onRefreshUser }: { onRefreshUser?: () => v
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2.5 pr-4 font-mono-num">{o.public_order_no || o.order_no}</td>
-                      <td className="py-2.5 pr-4">
+                      <td data-label={rf.agentOrderColNo} className="py-2.5 pr-4 font-mono-num">
+                        {o.public_order_no || o.order_no}
+                      </td>
+                      <td data-label={rf.agentOrderColProduct} className="py-2.5 pr-4">
                         <div className="font-medium flex items-center gap-1.5 flex-wrap">
                           <span>{o.product_title}</span>
                           {o.is_private_product && (
@@ -315,8 +317,13 @@ export function AgentStoreOrdersTab({ onRefreshUser }: { onRefreshUser?: () => v
                           {o.spec_name} × {o.quantity}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-4 font-mono-num">{o.contact_email}</td>
-                      <td className="py-2.5 pr-4 font-mono-num font-semibold">
+                      <td data-label={rf.agentOrderColEmail} className="py-2.5 pr-4 font-mono-num">
+                        {o.contact_email}
+                      </td>
+                      <td
+                        data-label={rf.agentOrderColAmount}
+                        className="py-2.5 pr-4 font-mono-num font-semibold"
+                      >
                         ¥{Number(o.total_amount).toFixed(2)}
                         {o.payment_fee_amount > 0 && (
                           <span className="ml-1 text-[10px]" style={{ color: 'var(--ink-muted)' }}>
@@ -324,7 +331,7 @@ export function AgentStoreOrdersTab({ onRefreshUser }: { onRefreshUser?: () => v
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 pr-4">
+                      <td data-label={rf.agentOrderColStatus} className="py-2.5 pr-4">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium"
@@ -369,7 +376,11 @@ export function AgentStoreOrdersTab({ onRefreshUser }: { onRefreshUser?: () => v
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 text-right font-mono-num" style={{ color: 'var(--ink-muted)' }}>
+                      <td
+                        data-label={rf.agentOrderColTime}
+                        className="py-2.5 text-right font-mono-num"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
                         {o.created_at}
                       </td>
                     </tr>
@@ -467,7 +478,7 @@ export function AgentStoreMembersTab() {
       ) : (
         <div className="space-y-3">
           <div className="overflow-x-auto">
-            <table className="w-full text-left">
+            <table data-responsive-table className="w-full text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -486,14 +497,20 @@ export function AgentStoreMembersTab() {
                     className="border-b last:border-b-0"
                     style={{ borderColor: 'var(--border-color)' }}
                   >
-                    <td className="py-2.5 pr-4 font-semibold">
+                    <td data-label={rf.agentMemberColId} className="py-2.5 pr-4 font-semibold">
                       #{m.id} · {m.display_name}
                     </td>
-                    <td className="py-2.5 pr-4 font-mono-num">{m.email}</td>
-                    <td className="py-2.5 pr-4 font-mono-num">
+                    <td data-label={rf.agentMemberColEmail} className="py-2.5 pr-4 font-mono-num">
+                      {m.email}
+                    </td>
+                    <td data-label={rf.agentMemberColOrders} className="py-2.5 pr-4 font-mono-num">
                       {m.order_count} / ¥{m.total_spent.toFixed(2)}
                     </td>
-                    <td className="py-2.5 text-right font-mono-num" style={{ color: 'var(--ink-muted)' }}>
+                    <td
+                      data-label={rf.agentMemberColJoined}
+                      className="py-2.5 text-right font-mono-num"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
                       {m.created_at}
                     </td>
                   </tr>

@@ -28,7 +28,7 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
       );
     }
     return (
-      <table className="w-full text-xs text-left">
+      <table data-responsive-table className="w-full text-xs text-left">
         <thead>
           <tr
             className="border-b whitespace-nowrap"
@@ -49,7 +49,7 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
               className="border-b last:border-b-0"
               style={{ borderColor: 'var(--border-color)' }}
             >
-              <td className="py-2.5 pr-4">
+              <td data-label={ac.ordUpgColMember} className="py-2.5 pr-4">
                 <div className="font-medium">
                   {u.agent_brand || u.user_name}
                   {u.agent_slug && (
@@ -62,10 +62,16 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
                   {u.user_email} · {u.parent_slug ? `@${u.parent_slug}` : ac.ordUpgDirectTag}
                 </div>
               </td>
-              <td className="py-2.5 pr-4 font-medium">{u.unlocked_tier_name}</td>
-              <td className="py-2.5 pr-4 font-mono-num text-[11px]">{u.payment_method}</td>
-              <td className="py-2.5 pr-4 font-mono-num font-semibold">¥{u.amount.toFixed(2)}</td>
-              <td className="py-2.5 pr-4 font-mono-num text-[11px]">
+              <td data-label={ac.ordUpgColTier} className="py-2.5 pr-4 font-medium">
+                {u.unlocked_tier_name}
+              </td>
+              <td data-label={ac.ordUpgColPay} className="py-2.5 pr-4 font-mono-num text-[11px]">
+                {u.payment_method}
+              </td>
+              <td data-label={ac.ordUpgColAmount} className="py-2.5 pr-4 font-mono-num font-semibold">
+                ¥{u.amount.toFixed(2)}
+              </td>
+              <td data-label={ac.ordUpgColSplit} className="py-2.5 pr-4 font-mono-num text-[11px]">
                 <span style={{ color: 'var(--ink-muted)' }}>¥{u.parent_share.toFixed(2)}</span>
                 {' / '}
                 <span className="font-semibold" style={{ color: 'var(--success)' }}>
@@ -73,6 +79,7 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
                 </span>
               </td>
               <td
+                data-label={ac.ordUpgColTime}
                 className="py-2.5 text-right font-mono-num text-[11px] whitespace-nowrap"
                 style={{ color: 'var(--ink-muted)' }}
               >
@@ -94,7 +101,7 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
     );
   }
   return (
-    <table className="w-full text-xs text-left">
+    <table data-responsive-table className="w-full text-xs text-left">
       <thead>
         <tr
           className="border-b whitespace-nowrap"
@@ -111,9 +118,13 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
       <tbody>
         {list.map((r) => (
           <tr key={r.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--border-color)' }}>
-            <td className="py-2.5 pr-4 font-mono-num">{r.ref_no}</td>
-            <td className="py-2.5 pr-4">{r.user_email}</td>
-            <td className="py-2.5 pr-4">
+            <td data-label={ac.ordRchColRef} className="py-2.5 pr-4 font-mono-num">
+              {r.ref_no}
+            </td>
+            <td data-label={ac.ordRchColMember} className="py-2.5 pr-4">
+              {r.user_email}
+            </td>
+            <td data-label={ac.ordRchColSource} className="py-2.5 pr-4">
               <span
                 className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                 style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
@@ -126,11 +137,18 @@ export function AdminCashflowTables({ mode }: { mode: 'upgrades' | 'recharges' }
                 </div>
               )}
             </td>
-            <td className="py-2.5 pr-4 font-mono-num font-semibold" style={{ color: 'var(--success)' }}>
+            <td
+              data-label={ac.ordRchColAmount}
+              className="py-2.5 pr-4 font-mono-num font-semibold"
+              style={{ color: 'var(--success)' }}
+            >
               +¥{r.amount.toFixed(2)}
             </td>
-            <td className="py-2.5 pr-4 font-mono-num text-[11px]">{r.status}</td>
+            <td data-label={ac.ordRchColStatus} className="py-2.5 pr-4 font-mono-num text-[11px]">
+              {r.status}
+            </td>
             <td
+              data-label={ac.ordRchColTime}
               className="py-2.5 text-right font-mono-num text-[11px] whitespace-nowrap"
               style={{ color: 'var(--ink-muted)' }}
             >

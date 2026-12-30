@@ -210,7 +210,7 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -228,13 +228,17 @@ export function AccountSecurityTab({ user, onRefreshUser, onToast, onError }: Ac
                     className="border-b last:border-b-0"
                     style={{ borderColor: 'var(--border-color)' }}
                   >
-                    <td className="py-2 pr-4 font-mono-num whitespace-nowrap">
+                    <td data-label={acc.secLogColTime} className="py-2 pr-4 font-mono-num whitespace-nowrap">
                       {log.issued.toLocaleString()}
                     </td>
-                    <td className="py-2 pr-4 font-mono-num whitespace-nowrap">
+                    <td data-label={acc.secExpires} className="py-2 pr-4 font-mono-num whitespace-nowrap">
                       {log.expires.toLocaleString()}
                     </td>
-                    <td className="py-2 truncate max-w-md" style={{ color: 'var(--ink-muted)' }}>
+                    <td
+                      data-label={acc.secAction}
+                      className="py-2 truncate max-w-md"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
                       {log.current ? (
                         <span data-current-session>{acc.secCurrent}</span>
                       ) : (

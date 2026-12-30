@@ -198,7 +198,7 @@ export const UpstreamItemsTable = memo(function UpstreamItemsTable({
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -221,7 +221,7 @@ export const UpstreamItemsTable = memo(function UpstreamItemsTable({
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2.5 pr-3 max-w-md">
+                      <td data-label={au.colUpItemSpecs} className="py-2.5 pr-3 max-w-md">
                         <div className="font-semibold flex items-center gap-1.5 flex-wrap">
                           <span>{item.raw_title}</span>
                           {item.raw_specs && item.raw_specs.length > 0 && (
@@ -256,13 +256,16 @@ export const UpstreamItemsTable = memo(function UpstreamItemsTable({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono-num whitespace-nowrap">
+                      <td
+                        data-label={au.colCostToPrice}
+                        className="py-2.5 pr-3 font-mono-num whitespace-nowrap"
+                      >
                         <div>
                           {fmt(au.costPrefix, { price: item.raw_price })}
                           <strong style={{ color: 'var(--accent)' }}>¥{item.local_price ?? estSell}</strong>
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono-num whitespace-nowrap">
+                      <td data-label={au.colUpStock} className="py-2.5 pr-3 font-mono-num whitespace-nowrap">
                         {isOos ? (
                           <span className="inline-flex items-center gap-1" style={{ color: 'var(--danger)' }}>
                             <PackageX className="w-3.5 h-3.5" /> {au.stockOut}
@@ -271,7 +274,7 @@ export const UpstreamItemsTable = memo(function UpstreamItemsTable({
                           <span style={{ color: 'var(--success)' }}>{item.raw_stock}</span>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <td data-label={au.colProtectionLock} className="py-2.5 pr-3 whitespace-nowrap">
                         <button
                           type="button"
                           disabled={true}
@@ -299,7 +302,7 @@ export const UpstreamItemsTable = memo(function UpstreamItemsTable({
                           {item.lock_local_price ? au.lockedBadge : au.followPriceBadge}
                         </button>
                       </td>
-                      <td className="py-2.5 text-right whitespace-nowrap space-x-1">
+                      <td data-label={au.colAction} className="py-2.5 text-right whitespace-nowrap space-x-1">
                         <button
                           type="button"
                           onClick={() => onInspectItem(item)}

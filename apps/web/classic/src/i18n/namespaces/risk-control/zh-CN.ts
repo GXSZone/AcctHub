@@ -46,7 +46,10 @@ export const riskControlZhCN = {
   riskMailCountTag: '邮件告警 {count} 封',
 
   // 订单高级搜索、详情抽屉、风控放行与人工发货/补单
-  ordSearchPlaceholder: '搜索单号 / 邮箱 / 买家 IP / 商品名...',
+  ordAmount: '实付',
+  ordRetry: '重新加载',
+  ordFailed: '暂时无法加载订单详情',
+  ordSearchPlaceholder: '订单号、邮箱或商品名',
   ordFilterAllStatus: '全部状态',
   ordFilterRiskReview: '风控待审',
   ordFilterDelivered: '已交付',
@@ -74,7 +77,7 @@ export const riskControlZhCN = {
   ordManualSingle: '每次只能交付一条卡密，请移除换行。',
   ordManualConfirmHint: '仅能确认已付款且未领取的普通订单。留空使用原库存，填写卡密则原卡退回库存。',
   ordManualPayloadPlaceholder: '可选，输入一条新卡密',
-  ordManualNotePlaceholder: '处理备注（如：已核实支付宝到账补单）',
+  ordManualNotePlaceholder: '处理备注（选填）',
   ordManualConfirmBtn: '确认交付',
   ordManualConfirmToast: '订单已交付',
   ordStatusRiskReview: '风控待审',

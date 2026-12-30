@@ -136,7 +136,7 @@ export function AccountBillingTab() {
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table data-responsive-table className="w-full text-xs text-left">
               <thead>
                 <tr
                   className="border-b"
@@ -158,10 +158,14 @@ export function AccountBillingTab() {
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2.5 pr-4 whitespace-nowrap font-medium" style={{ color: meta.color }}>
+                      <td
+                        data-label={acc.billingColType}
+                        className="py-2.5 pr-4 whitespace-nowrap font-medium"
+                        style={{ color: meta.color }}
+                      >
                         {meta.label}
                       </td>
-                      <td className="py-2.5 pr-4">
+                      <td data-label={acc.billingColNote} className="py-2.5 pr-4">
                         <div>{tx.note}</div>
                         {tx.ref_no && (
                           <div className="text-[10.5px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
@@ -170,6 +174,7 @@ export function AccountBillingTab() {
                         )}
                       </td>
                       <td
+                        data-label={acc.billingColAmount}
                         className="py-2.5 pr-4 text-right font-mono-num font-semibold whitespace-nowrap"
                         style={{ color: tx.amount >= 0 ? 'var(--success)' : 'var(--danger)' }}
                       >
@@ -177,10 +182,14 @@ export function AccountBillingTab() {
                           ? `+¥${Number(tx.amount).toFixed(2)}`
                           : `-¥${Math.abs(Number(tx.amount)).toFixed(2)}`}
                       </td>
-                      <td className="py-2.5 pr-4 text-right font-mono-num whitespace-nowrap">
+                      <td
+                        data-label={acc.billingColBalance}
+                        className="py-2.5 pr-4 text-right font-mono-num whitespace-nowrap"
+                      >
                         ¥{Number(tx.balance_after).toFixed(2)}
                       </td>
                       <td
+                        data-label={acc.billingColTime}
                         className="py-2.5 text-right font-mono-num text-[11px] whitespace-nowrap"
                         style={{ color: 'var(--ink-muted)' }}
                       >
@@ -203,7 +212,7 @@ export function AccountBillingTab() {
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table data-responsive-table className="w-full text-xs text-left">
             <thead>
               <tr
                 className="border-b"
@@ -223,19 +232,20 @@ export function AccountBillingTab() {
                   className="border-b last:border-b-0"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  <td className="py-2.5 pr-4">
+                  <td data-label={acc.billingDirectColOrder} className="py-2.5 pr-4">
                     <div className="font-medium">{order.product_title}</div>
                     <div className="text-[10.5px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
                       {order.order_no} · {order.spec_name} × {order.quantity}
                     </div>
                   </td>
                   <td
+                    data-label={acc.billingDirectColMethod}
                     className="py-2.5 pr-4 whitespace-nowrap font-mono-num"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
                     {order.payment_method || acc.payMethodOnline}
                   </td>
-                  <td className="py-2.5 pr-4 whitespace-nowrap">
+                  <td data-label={acc.billingDirectColStatus} className="py-2.5 pr-4 whitespace-nowrap">
                     <span
                       className="text-[10.5px] font-medium px-2 py-0.5 rounded-full"
                       style={{
@@ -269,12 +279,14 @@ export function AccountBillingTab() {
                     </span>
                   </td>
                   <td
+                    data-label={acc.billingDirectColAmount}
                     className="py-2.5 pr-4 text-right font-mono-num font-semibold whitespace-nowrap"
                     style={{ color: order.status === 'refunded' ? 'var(--ink-muted)' : 'var(--danger)' }}
                   >
                     -¥{Number(order.total_amount).toFixed(2)}
                   </td>
                   <td
+                    data-label={acc.billingColTime}
                     className="py-2.5 text-right font-mono-num text-[11px] whitespace-nowrap"
                     style={{ color: 'var(--ink-muted)' }}
                   >

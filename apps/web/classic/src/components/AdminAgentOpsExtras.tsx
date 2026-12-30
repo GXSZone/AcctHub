@@ -373,7 +373,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
             </p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table data-responsive-table className="w-full text-xs text-left">
                 <thead>
                   <tr
                     className="border-b"
@@ -393,7 +393,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
                       className="border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-color)' }}
                     >
-                      <td className="py-2.5 pr-4">
+                      <td data-label={aa.wdColStore} className="py-2.5 pr-4">
                         <div className="font-semibold">
                           {w.agent_brand || fmt(aa.wdAgentFallback, { id: w.agent_id })}
                         </div>
@@ -402,7 +402,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
                           {w.owner_email}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-4 font-mono-num">
+                      <td data-label={aa.wdColAmount} className="py-2.5 pr-4 font-mono-num">
                         <div className="font-bold text-sm">¥{Number(w.amount).toFixed(2)}</div>
                         {Number(w.fee_amount || 0) > 0 && (
                           <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
@@ -414,7 +414,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-4">
+                      <td data-label={aa.wdColChannel} className="py-2.5 pr-4">
                         <div className="font-mono-num">{w.account_info}</div>
                         <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                           {w.channel === 'gateway'
@@ -425,7 +425,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
                           {w.account_name ? ` · ${w.account_name}` : ''}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-4 whitespace-nowrap">
+                      <td data-label={aa.wdColStatus} className="py-2.5 pr-4 whitespace-nowrap">
                         <span
                           className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
                           style={{
@@ -452,7 +452,7 @@ export function AdminAgentOpsExtras({ saasConfig, withdrawals, section = 'all', 
                                 : wd[8]}
                         </span>
                       </td>
-                      <td className="py-2.5 text-right whitespace-nowrap">
+                      <td data-label={aa.wdColActions} className="py-2.5 text-right whitespace-nowrap">
                         {['approved', 'pending'].includes(w.status) && w.admin_note !== 'unknown' ? (
                           <div className="inline-flex items-center gap-1.5">
                             {w.status === 'approved' && w.channel !== 'gateway' && (

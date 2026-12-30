@@ -148,7 +148,7 @@ export function AdminProductsTab({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
+        <table data-responsive-table className="w-full text-xs text-left">
           <thead>
             <tr
               className="border-b"
@@ -176,7 +176,7 @@ export function AdminProductsTab({
                   className="border-b last:border-b-0"
                   style={{ borderColor: 'var(--border-color)' }}
                 >
-                  <td className="py-3.5 pl-5 pr-4 max-w-md">
+                  <td data-label={act.prodColTitleCat} className="py-3.5 pl-5 pr-4 max-w-md">
                     <div className="flex items-center gap-3 min-w-0">
                       <BrandBadge icon={p.icon_key} accentColor={p.accent_color} size="sm" />
                       <div className="min-w-0">
@@ -208,7 +208,7 @@ export function AdminProductsTab({
                       </div>
                     </div>
                   </td>
-                  <td className="py-3.5 pr-4 whitespace-nowrap">
+                  <td data-label={act.prodColPriceSpecs} className="py-3.5 pr-4 whitespace-nowrap">
                     <div className="flex items-center gap-1.5">
                       <span className="font-mono-num font-semibold text-sm">¥{p.base_price}</span>
                       {cost > 0 &&
@@ -235,7 +235,7 @@ export function AdminProductsTab({
                       {fmt(act.prodSpecsMeta, { count: p.specs.length })}
                     </div>
                   </td>
-                  <td className="py-3.5 pr-4 whitespace-nowrap font-mono-num">
+                  <td data-label={act.prodColStock} className="py-3.5 pr-4 whitespace-nowrap font-mono-num">
                     <div>
                       {p.stock_mode === 'cards'
                         ? fmt(act.prodStockCards, { count: p.available_cards })
@@ -260,7 +260,7 @@ export function AdminProductsTab({
                       </div>
                     )}
                   </td>
-                  <td className="py-3.5 pr-4 whitespace-nowrap">
+                  <td data-label={act.prodColStatus} className="py-3.5 pr-4 whitespace-nowrap">
                     <button
                       type="button"
                       disabled={busyProductId === p.id}
@@ -320,7 +320,7 @@ export function AdminProductsTab({
                       {p.is_active ? act.prodActiveLabel : act.prodInactiveLabel}
                     </button>
                   </td>
-                  <td className="py-3.5 pr-5 text-right whitespace-nowrap">
+                  <td data-label={act.prodColActions} className="py-3.5 pr-5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"

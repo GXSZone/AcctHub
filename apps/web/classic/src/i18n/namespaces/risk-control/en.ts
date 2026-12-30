@@ -47,7 +47,10 @@ export const riskControlEn: RiskControlDict = {
   riskEventsEmpty: 'No risk incidents recorded',
   riskMailCountTag: '{count} alert mail(s)',
 
-  ordSearchPlaceholder: 'Search order no, email, buyer IP, product...',
+  ordAmount: 'Paid',
+  ordRetry: 'Retry',
+  ordFailed: 'Order details could not be loaded',
+  ordSearchPlaceholder: 'Order number, email or product',
   ordFilterAllStatus: 'All Statuses',
   ordFilterRiskReview: 'Risk Review',
   ordFilterDelivered: 'Delivered',
@@ -76,7 +79,7 @@ export const riskControlEn: RiskControlDict = {
   ordManualConfirmHint:
     'Only paid, unclaimed individual orders qualify. Leave blank to use the reserved item. A new code returns the original to stock.',
   ordManualPayloadPlaceholder: 'Optional new code (one only)',
-  ordManualNotePlaceholder: 'Operator note (e.g. verified bank/gateway receipt)',
+  ordManualNotePlaceholder: 'Note (optional)',
   ordManualConfirmBtn: 'Confirm delivery',
   ordManualConfirmToast: 'Order delivered',
   ordStatusRiskReview: 'Risk Review',
