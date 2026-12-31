@@ -105,6 +105,8 @@ export const storefrontJa: StorefrontDict = {
   catFilterLabel: '絞込:',
   catTrySmartMatch: '迷ったら AI マッチを試す',
   catSyncingStock: 'エッジノードから最新在庫を同期中...',
+  catLoadError: '商品を読み込めませんでした。接続を確認してください。',
+  catRetry: '再読み込み',
   catEmptyTitle: '条件に一致する商品がありません',
   catEmptyDesc: '絞り込み条件をクリアするか、管理画面から商品を追加してください。',
   catViewAllBtn: 'すべてのプランを見る',

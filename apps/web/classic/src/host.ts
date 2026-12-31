@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 import type { Method, Receipt, RechargeInput } from './api/recharge.api';
-import type { BootstrapPayload, PaymentIntentInfo } from './types';
+import type { BootstrapPayload, PaymentIntentInfo, Product } from './types';
 
 // 仅由受信构建入口安装。订单、支付金额、角色与交付结果始终由服务端判定。
 export interface HostedCheckout {
@@ -17,6 +17,7 @@ export interface HostedCheckout {
   }>;
 }
 interface StorefrontHost {
+  initialProducts?: (category: 'all' | 'featured') => Product[] | undefined;
   Banner?: ComponentType<{ lang: string; session: string; exit: () => void }>;
   Login?: ComponentType<{ signIn: (authenticate: () => Promise<string>) => void }>;
   orderCode?: (request: { slug: string; email: string; lang: string }) => Promise<string>;

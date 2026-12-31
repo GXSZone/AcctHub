@@ -106,6 +106,8 @@ export const storefrontEn: StorefrontDict = {
   catFilterLabel: 'Filter:',
   catTrySmartMatch: 'Not sure? Try AI Match',
   catSyncingStock: 'Syncing live inventory from edge nodes...',
+  catLoadError: 'Products could not be loaded. Check your connection and try again.',
+  catRetry: 'Retry',
   catEmptyTitle: 'No products match the current filter',
   catEmptyDesc: 'Clear filters or add new items to this category in Admin Console.',
   catViewAllBtn: 'Browse All Seats',

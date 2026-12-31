@@ -105,6 +105,8 @@ export const storefrontKo: StorefrontDict = {
   catFilterLabel: '필터:',
   catTrySmartMatch: '선택이 어렵다면 AI 매칭을 사용해 보세요',
   catSyncingStock: '엣지 노드에서 실시간 재고를 동기화 중...',
+  catLoadError: '상품을 불러올 수 없습니다. 네트워크 연결을 확인해 주세요.',
+  catRetry: '다시 시도',
   catEmptyTitle: '현재 필터와 일치하는 상품이 없습니다',
   catEmptyDesc: '필터 조건을 초기화하거나 관리자 콘솔에서 새 상품을 등록하세요.',
   catViewAllBtn: '전체 상품 보기',

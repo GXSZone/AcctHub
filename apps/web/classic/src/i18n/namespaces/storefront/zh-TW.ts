@@ -103,6 +103,8 @@ export const storefrontZhTW: StorefrontDict = {
   catFilterLabel: '篩選:',
   catTrySmartMatch: '不確定怎麼選？試試意圖匹配',
   catSyncingStock: '正在從邊緣節點同步即時庫存...',
+  catLoadError: '暫時無法載入商品，請檢查網路後重試。',
+  catRetry: '重新載入',
   catEmptyTitle: '目前篩選下暫無在售商品',
   catEmptyDesc: '你可以清空篩選條件，或在後台為該分類新增商品。',
   catViewAllBtn: '查看全部席位',

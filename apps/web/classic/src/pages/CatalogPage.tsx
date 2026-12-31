@@ -392,6 +392,18 @@ export function CatalogPage({
                 <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
                 <span className="text-xs">{sf.catSyncingStock}</span>
               </div>
+            ) : productsQuery.isError && !productsQuery.data ? (
+              <div className="py-20 px-6 text-center" role="alert">
+                <p className="font-editorial text-xl font-medium">{sf.catLoadError}</p>
+                <button
+                  type="button"
+                  className="mt-4 px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
+                  onClick={() => void productsQuery.refetch()}
+                >
+                  {sf.catRetry}
+                </button>
+              </div>
             ) : products.length === 0 ? (
               <div className="py-20 px-6 text-center">
                 <p className="font-editorial text-xl font-medium">{sf.catEmptyTitle}</p>

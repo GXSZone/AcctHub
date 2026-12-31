@@ -20,6 +20,7 @@ import {
 } from '../api/http';
 import { storefrontApi } from '../api/storefront.api';
 import { queryClient as sessionClient } from '../app/query-client';
+import { host as storefrontHost } from '../host';
 import type { UserProfile } from '../types';
 import { queryKeys } from './query-keys';
 
@@ -41,6 +42,14 @@ export function useProductsQuery(params: { category?: string; q?: string; tag?: 
   return useQuery({
     queryKey: queryKeys.products(params),
     queryFn: () => storefrontApi.listProducts(params),
+    // 初始目录只用于匿名的未筛选列表，立即重新获取库存与购买资格。
+    initialData: () => {
+      const { category, tag, q } = params;
+      if (tag || q || getAuthToken() || (category !== 'featured' && category !== 'all')) return;
+      const items = storefrontHost.initialProducts?.(category);
+      return items ? { items } : undefined;
+    },
+    initialDataUpdatedAt: 0,
   });
 }
 

@@ -101,6 +101,8 @@ export const storefrontZhCN = {
   catFilterLabel: '筛选:',
   catTrySmartMatch: '不确定怎么选？试试意图匹配',
   catSyncingStock: '正在从边缘节点同步实时库存...',
+  catLoadError: '暂时无法加载商品，请检查网络后重试。',
+  catRetry: '重新加载',
   catEmptyTitle: '当前筛选下暂无在售商品',
   catEmptyDesc: '你可以清空筛选条件，或在后台为该分类添加新商品。',
   catViewAllBtn: '查看全部席位',
