@@ -8,6 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { resolveLocalizedField } from '../../../shared/domain/i18n';
 import { formatYuanPrice } from '../../../shared/domain/money';
+import { storefrontApi } from '../../api/storefront.api';
 import { invalidateOuterStorefrontQueries } from '../../app/query-client';
 import { CartLink } from '../../components/CartLink';
 import { MobileDrawer } from '../../components/MobileDrawer';
@@ -18,6 +19,7 @@ import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { cartKey, updateCart } from '../../lib/cart';
 import { useDisplayCurrency } from '../../lib/currency';
 import { prefetchProductCheckoutChunk } from '../../lib/routePrefetch';
+import { shopPath } from '../../lib/shop-path';
 import { useProductQuery, useProductsQuery } from '../../queries/storefront.queries';
 import type { BootstrapPayload, OrderRecord, PaymentIntentInfo, UserProfile } from '../../types';
 import { notifyOrderCompletionToast } from './orderCompletionToast';
@@ -78,7 +80,7 @@ function Alternatives({ category, id }: { category: string; id: number }) {
           <Link
             key={p.id}
             className="rounded-xl px-3 py-2 bg-[var(--bg-subtle)] hover:text-[var(--accent)] break-words max-w-full"
-            to={`/item/${p.slug || p.id}`}
+            to={shopPath(`/item/${p.slug || p.id}`)}
           >
             {p.title} · {formatMoney(p.price)}
           </Link>
@@ -149,19 +151,37 @@ export function ProductDetailPage({
   const product = productQuery.data?.product ?? null;
   const accessLocked = Boolean(productQuery.data?.access_locked);
   const openGroupBuys = productQuery.data?.open_group_buys ?? [];
+  // 只记录真正展示给买家的详情。管理端读取、预加载和目录刷新都不能制造访问量。
+  const store = bootstrap?.tenant.slug;
+  const sku = !productQuery.isError && !accessLocked ? product?.slug : undefined;
+  const viewed = useRef('');
+  useEffect(() => {
+    if (!store || !sku || navigator.doNotTrack === '1') return;
+    const key = `${store}/${sku}`;
+    const report = () => {
+      if (document.visibilityState !== 'visible' || viewed.current === key) return;
+      viewed.current = key;
+      void storefrontApi.recordView(store, sku).catch(() => undefined);
+    };
+    const frame = requestAnimationFrame(report);
+    document.addEventListener('visibilitychange', report);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', report);
+    };
+  }, [store, sku]);
 
   const [activePaymentIntent, setActivePaymentIntent] = useState<PaymentIntentInfo | null>(null);
   const [paidResetSignal, setPaidResetSignal] = useState(0);
 
-  const refetchProduct = productQuery.refetch;
   const handleDelivered = useCallback(
     (_order: OrderRecord, balance?: number) => {
       if (typeof balance === 'number') onBalanceChange(balance);
       setMobileDrawerOpen(false);
       onRefreshUser();
-      void refetchProduct();
+      void invalidateOuterStorefrontQueries({ catalog: true, bootstrap: true });
     },
-    [onBalanceChange, onRefreshUser, refetchProduct]
+    [onBalanceChange, onRefreshUser]
   );
 
   const handleRequirePayment = useCallback((intent: PaymentIntentInfo) => {
@@ -183,18 +203,34 @@ export function ProductDetailPage({
   }
 
   if (productQuery.isError || !product) {
-    const errText = productQuery.error instanceof Error ? productQuery.error.message : sf.productNotFound;
+    const retry = productQuery.isError && productQuery.error?.message !== 'NOT_FOUND';
     return (
       <main className="max-w-3xl mx-auto px-4 py-20 text-center">
-        <h1 className="font-editorial text-2xl font-semibold">{errText}</h1>
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 mt-4 px-4 py-2 rounded-full text-xs font-medium no-underline"
-          style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-        >
-          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          {t.backToCatalog}
-        </Link>
+        <div role="alert">
+          <h1 className="font-editorial text-2xl font-semibold">
+            {retry ? sf.catLoadError : sf.productNotFound}
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3 mt-5">
+          {retry && (
+            <button
+              type="button"
+              disabled={productQuery.isFetching}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium bg-[var(--accent)] text-[var(--bg-canvas-light)] hover:bg-[var(--accent-hover)] cursor-pointer"
+              onClick={() => void invalidateOuterStorefrontQueries({ catalog: true, bootstrap: true })}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              {sf.catRetry}
+            </button>
+          )}
+          <Link
+            to={shopPath('/')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-sm font-medium no-underline border border-[var(--border-color)] bg-[var(--bg-surface)] hover:text-[var(--accent)]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            {t.backToCatalog}
+          </Link>
+        </div>
       </main>
     );
   }
@@ -233,7 +269,7 @@ export function ProductDetailPage({
       >
         <div className="flex items-center gap-2 flex-wrap">
           <Link
-            to="/"
+            to={shopPath('/')}
             className="inline-flex items-center gap-1.5 font-medium hover:underline no-underline"
             style={{ color: 'var(--ink-secondary)' }}
           >
@@ -425,9 +461,8 @@ export function ProductDetailPage({
               onRefreshUser();
               void Promise.all([
                 queryClient.invalidateQueries({ queryKey: ['account'] }),
-                invalidateOuterStorefrontQueries({ me: true, catalog: true, bootstrap: false }),
+                invalidateOuterStorefrontQueries({ catalog: true }),
               ]);
-              void productQuery.refetch();
             }}
           />
         </Suspense>

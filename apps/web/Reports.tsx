@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { z } from 'zod';
+import { csvRow } from './csv';
 import { Export } from './Export';
 import { FinanceTrend } from './FinanceTrend';
 import type { Props } from './fields';
@@ -150,9 +151,7 @@ function decimal(s: string) {
 
 function exportReport(name: string, rows: string[][]) {
   // 仅有固定词典、校验过的日期与金额，仍按文本导出公式起始符。
-  const csv = rows
-    .map((row) => row.map((s) => `"${/^[=+@\t\r-]/.test(s) ? "'" : ''}${s.replaceAll('"', '""')}"`).join(','))
-    .join('\r\n');
+  const csv = rows.map(csvRow).join('\r\n');
   const link = document.createElement('a');
   link.download = name;
   link.href = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));

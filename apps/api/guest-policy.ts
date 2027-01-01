@@ -3,11 +3,13 @@ import type { Hono } from 'hono';
 import { mappedSlug, slugSchema } from '../../packages/sites/index.ts';
 import { guestPolicy, guestSettings, setGuestPolicy } from '../../packages/store/guest-policy.ts';
 import type { Actor } from '../../packages/store/index.ts';
-import { createCheckoutMethods } from './guest-methods.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
-export function installPublicGuestPolicy(app: App, db: PostgresJsDatabase) {
-  const checkoutMethods = createCheckoutMethods();
+export function installPublicGuestPolicy(
+  app: App,
+  db: PostgresJsDatabase,
+  checkoutMethods: (tenant: string) => Promise<string[]>
+) {
   app.get('/api/guest/policy', async (c) => {
     c.header('Cache-Control', 'no-store');
     const slug = slugSchema.safeParse(c.req.query('slug'));
@@ -19,7 +21,7 @@ export function installPublicGuestPolicy(app: App, db: PostgresJsDatabase) {
     return c.json({
       enabled: !data.restricted && data.enabled,
       overrides: data.restricted ? {} : data.overrides,
-      methods: data.restricted ? [] : checkoutMethods(data.tenant),
+      methods: data.restricted ? [] : await checkoutMethods(data.tenant),
     });
   });
 }

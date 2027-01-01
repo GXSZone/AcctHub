@@ -1,6 +1,7 @@
 import { LayoutGrid, LayoutList, Loader2, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveLocalizedField } from '../../shared/domain/i18n';
+import { invalidateOuterStorefrontQueries } from '../app/query-client';
 
 const AnnouncementTicker = lazy(() =>
   import('../components/AnnouncementTicker').then((m) => ({ default: m.AnnouncementTicker }))
@@ -399,7 +400,7 @@ export function CatalogPage({
                   type="button"
                   className="mt-4 px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
                   style={{ backgroundColor: 'var(--accent)', color: '#FAF9F5' }}
-                  onClick={() => void productsQuery.refetch()}
+                  onClick={() => void invalidateOuterStorefrontQueries({ catalog: true, bootstrap: true })}
                 >
                   {sf.catRetry}
                 </button>

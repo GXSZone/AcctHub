@@ -80,13 +80,12 @@ async function withdraw(
 ) {
   return db.transaction(async (tx) => {
     const item = await product(tx, tenant, sku);
-    const [batch] = await tx.execute<{ actor: string | null; closed: boolean; expired: boolean }>(sql`
-      select actor,closed_at is not null as closed,expires_at<=clock_timestamp() as expired
+    const [batch] = await tx.execute<{ closed: boolean; expired: boolean }>(sql`
+      select closed_at is not null as closed,expires_at<=clock_timestamp() as expired
       from inventory_batches where tenant=${tenant} and sku=${sku} and id=${id} for update`);
     if (!batch) throw new Conflict('NOT_FOUND');
     if (batch.closed || (!manual && !batch.expired)) return;
-    const buyer = manual?.buyer ?? batch.actor;
-    if (!buyer) throw new Conflict('INVALID');
+    const buyer = manual?.buyer ?? null;
     const [stock] = await tx.execute<{ remaining: number; reserved: boolean }>(sql`
       select count(*) filter(where c.order_id is null)::integer as remaining,coalesce(bool_or(p.state='reserved'),false) as reserved
       from stock_cards c left join purchases p on p.tenant=c.tenant and p.id=c.order_id
@@ -96,7 +95,7 @@ async function withdraw(
       if (manual) throw new Conflict('CONFLICT');
       return;
     }
-    await tx.execute(sql`update inventory_batches set closed_at=clock_timestamp(),closed_by=${buyer},
+    await tx.execute(sql`update inventory_batches set closed_at=clock_timestamp(),closed_by=${buyer},close_source=${manual ? 'manual' : 'expiry'},next_expiry_check=null,
       reason=${manual?.reason ?? '到期自动退出库存'},withdrawn=${stock.remaining}
       where tenant=${tenant} and sku=${sku} and id=${id}`);
     const [after] =
@@ -108,12 +107,23 @@ async function withdraw(
 export async function expireBatches(db: Db) {
   const rows = await db.execute<{ tenant: string; sku: string; id: string }>(sql`
     select b.tenant,b.sku,b.id from inventory_batches b join offers o using(tenant,sku)
-    where b.closed_at is null and b.expires_at<=statement_timestamp()
+    where b.closed_at is null and b.expires_at<=statement_timestamp() and (b.next_expiry_check is null or b.next_expiry_check<=statement_timestamp())
     and not exists(select 1 from stock_cards c join purchases p on p.tenant=c.tenant and p.id=c.order_id
       where c.tenant=b.tenant and c.sku=b.sku and c.batch_id=b.id and p.state='reserved')
     and o.available>=(select count(*) from stock_cards c where c.tenant=b.tenant and c.sku=b.sku and c.batch_id=b.id and c.order_id is null and c.corrupted_at is null and c.removed_at is null)
     order by b.expires_at,b.id limit 50`);
-  for (const row of rows) await withdraw(db, row.tenant, row.sku, row.id);
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      await withdraw(db, row.tenant, row.sku, row.id);
+    } catch {
+      failed++;
+      await db.execute(sql`update inventory_batches set expiry_failures=expiry_failures+1,
+       next_expiry_check=clock_timestamp()+interval '1 minute'*least(60,expiry_failures+1)
+       where tenant=${row.tenant} and sku=${row.sku} and id=${row.id} and closed_at is null`);
+    }
+  }
+  if (failed) throw new Error(`有 ${failed} 个过期批次未退出，已安排重试`);
 }
 export async function manageSupply(db: Db, actor: Actor, input: Command) {
   const { tenant } = actor;
@@ -130,8 +140,8 @@ export async function manageSupply(db: Db, actor: Actor, input: Command) {
       // 从现有商品创建模板草稿。新 SKU 使用本次请求号，丢失回执后重复提交不会重复创建。
       const [copied] =
         await tx.execute<Product>(sql`insert into offers(tenant,sku,title,price,cost,available,published,kind,
-        category,description,tags,instant,warranty_days,service_days,reorder_at)
-        select tenant,${input.requestId},${input.title},price,cost,0,false,kind,category,description,tags,instant,warranty_days,service_days,reorder_at
+        category,subtitle,summary,risk_notice,description,tags,instant,warranty_days,service_days,reorder_at)
+        select tenant,${input.requestId},${input.title},price,cost,0,false,kind,category,subtitle,summary,risk_notice,description,tags,instant,warranty_days,service_days,reorder_at
         from offers where tenant=${tenant} and sku=${original.sku}
         on conflict(tenant,sku) do nothing returning ${fields}`);
       if (!copied) throw new Conflict('DUPLICATE');
@@ -230,7 +240,7 @@ export async function supplyReport(
       with recent as (select * from inventory_batches where tenant=${tenant}
         order by acquired_at desc,id,sku limit 31 offset ${batchPage * 30})
       select b.sku,b.id,o.title,b.source,b.acquired_at as "acquiredAt",b.expires_at as "expiresAt",b.closed_at as "closedAt",
-        b.quantity,b.unit_cost::text as "unitCost",b.reason,b.withdrawn,b.upstream_request as "upstreamRequest",
+        b.quantity,b.unit_cost::text as "unitCost",b.reason,b.withdrawn,b.close_source as "closedBy",b.expiry_failures as "expiryFailures",b.next_expiry_check as "nextCheck",b.upstream_request as "upstreamRequest",
         q.bad,q.reserved,q.delivered,q.remaining
       from recent b join offers o using(tenant,sku)
       cross join lateral (select count(*) filter(where c.corrupted_at is not null)::integer as bad,

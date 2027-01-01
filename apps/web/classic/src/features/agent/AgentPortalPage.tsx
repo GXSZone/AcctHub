@@ -51,6 +51,9 @@ import { useAgentTierPay } from './useAgentTierPay';
 const AdminNoticeCenter = lazy(() =>
   import('../admin-notice/AdminNoticeCenter').then((m) => ({ default: m.AdminNoticeCenter }))
 );
+const CommerceTools = lazy(() =>
+  import('../../components/CommerceTools').then((m) => ({ default: m.CommerceTools }))
+);
 const AgentApiTab = lazy(() => import('./AgentApiTab').then((m) => ({ default: m.AgentApiTab })));
 const AgentBrandDomainTab = lazy(() =>
   import('./AgentBrandDomainTab').then((m) => ({ default: m.AgentBrandDomainTab }))
@@ -509,13 +512,20 @@ export function AgentPortalPage({
                 )}
 
                 {activeTab === 'api' && (
-                  <AgentApiTab
-                    agent={agent}
-                    myDiscountFloor={myDiscountFloor}
-                    apiBaseOrigin={window.location.origin}
-                    onToast={showToast}
-                    onError={showError}
-                  />
+                  <CommerceTools
+                    area="agentApi"
+                    primaryLabel={currentNav.label}
+                    enabled={user?.role === 'agent'}
+                    support={() => setActiveTab('tickets')}
+                  >
+                    <AgentApiTab
+                      agent={agent}
+                      myDiscountFloor={myDiscountFloor}
+                      apiBaseOrigin={window.location.origin}
+                      onToast={showToast}
+                      onError={showError}
+                    />
+                  </CommerceTools>
                 )}
               </Suspense>
             )}

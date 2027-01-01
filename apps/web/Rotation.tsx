@@ -54,6 +54,7 @@ const names: Record<string, string[]> = {
   ja: ['認証用鍵の更新', 'メール鍵の更新', '未設定'],
   ko: ['인증 키 교체', '메일 키 교체', '미설정'],
 };
+const keyPaths = { card: '/manage/card-keys', mfa: '/manage/mfa-keys', mail: '/manage/mail-keys' } as const;
 type Options = Props & { lang: string };
 export function Rotation(props: Options) {
   return (
@@ -67,7 +68,7 @@ export function Rotation(props: Options) {
 function KeyPanel({ session, t, lang, scope }: Options & { scope: 'card' | 'mfa' | 'mail' }) {
   const [mfa, mail, disabled] = names[lang] ?? names.en;
   const [title, current, left, start, more, help] = labels[lang] ?? labels.en;
-  const path = `/manage/${scope}-keys`;
+  const path = keyPaths[scope];
   const client = useQueryClient();
   const [opened, setOpened] = useState(false);
   const q = useQuery({
@@ -104,7 +105,7 @@ function KeyPanel({ session, t, lang, scope }: Options & { scope: 'card' | 'mfa'
   return (
     <details onToggle={(event) => setOpened(event.currentTarget.open)}>
       <summary>{{ card: title, mfa, mail }[scope]}</summary>
-      {q.isPending && <p role="status">{t.busy}</p>}
+      {opened && q.isPending && <p role="status">{t.busy}</p>}
       <p>{q.data?.version === 0 ? disabled : help}</p>
       {q.error ? (
         <p role="alert">

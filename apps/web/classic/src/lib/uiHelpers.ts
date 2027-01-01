@@ -67,9 +67,9 @@ function ensureDialogFocusTracker(): void {
     },
     true
   );
-  // 兼容 Safari/macOS 点击按钮不先触发 focusin 的场景，确保首个弹窗关闭后仍可还原焦点
+  // WebKit 在按下鼠标与真正点击之间可能只聚焦内容容器。捕获最终激活的控件。
   document.addEventListener(
-    'pointerdown',
+    'click',
     (e) => {
       recordOutsideTrigger(e.target);
     },
@@ -94,7 +94,11 @@ export function rememberDialogTrigger(dialog: HTMLDialogElement | null, trigger?
     document.activeElement !== document.documentElement
       ? document.activeElement
       : null;
-  const fallback = trigger ?? active ?? lastFocusedOutsideDialog;
+  const fallback =
+    trigger ??
+    (active?.tabIndex === -1 && active.contains(lastFocusedOutsideDialog)
+      ? lastFocusedOutsideDialog
+      : (active ?? lastFocusedOutsideDialog));
   if (fallback && !dialog.contains(fallback)) {
     dialogReturnFocusMap.set(dialog, fallback);
   }
@@ -114,7 +118,13 @@ function restoreDialogTriggerFocus(dialog: HTMLDialogElement): void {
   dialogReturnFocusMap.delete(dialog);
   if (!opener?.isConnected || typeof opener.focus !== 'function') return;
   const active = typeof document !== 'undefined' ? document.activeElement : null;
-  if (!active || active === document.body || active === document.documentElement || dialog.contains(active)) {
+  if (
+    !active ||
+    active === document.body ||
+    active === document.documentElement ||
+    dialog.contains(active) ||
+    (active instanceof HTMLElement && active.tabIndex === -1 && active.contains(opener))
+  ) {
     opener.focus();
   }
 }

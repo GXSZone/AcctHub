@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import Stripe from 'stripe';
 import { z } from 'zod';
-import { receive } from '../store/tenders.ts';
+import { receiptScope, receive, registerReceipt } from '../store/tenders.ts';
 
 type Db = PostgresJsDatabase;
 type Owner = { tenant: string; buyer: string };
@@ -180,8 +180,10 @@ async function resolve(db: Db, g: Gateway, row: Row) {
 export async function start(db: Db, g: Gateway, { tenant, buyer }: Owner, requestId: string, cents: string) {
   if (tenant !== g.tenant) throw new PaymentConflict();
   await verifyAccount(g);
-  await db.execute(sql`INSERT INTO topups(merchant,tenant,buyer,request_id,cents,live) VALUES(${g.merchant},${tenant},${buyer},${requestId},${cents},${g.live})
-   ON CONFLICT(tenant,buyer,request_id) DO NOTHING`);
+  await registerReceipt(db, { tenant, buyer }, requestId, async (receipt) =>
+    receipt.execute(sql`INSERT INTO topups(merchant,tenant,buyer,request_id,cents,live) VALUES(${g.merchant},${tenant},${buyer},${requestId},${cents},${g.live})
+   ON CONFLICT(tenant,buyer,request_id) DO NOTHING`)
+  );
   const [row] = await db.execute<Row>(
     sql`SELECT ${columns} FROM topups WHERE tenant=${tenant} AND buyer=${buyer} AND merchant=${g.merchant} AND request_id=${requestId}`
   );
@@ -213,7 +215,7 @@ export async function check(db: Db, g: Gateway, { tenant, buyer }: Owner, id: st
   };
 }
 
-export async function history(db: Db, { tenant, buyer }: Owner) {
-  return db.execute(sql`SELECT id,cents::text,state FROM topups WHERE tenant=${tenant} AND buyer=${buyer}
+export async function history(db: Db, owner: Owner, view: 'channel' | 'wallet') {
+  return db.execute(sql`SELECT id,cents::text,state FROM topups WHERE ${receiptScope(owner, view)}
  ORDER BY (state IN ('pending','unknown')) DESC,created_at DESC,id LIMIT 50`);
 }

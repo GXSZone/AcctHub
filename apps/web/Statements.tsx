@@ -196,7 +196,24 @@ const summary = z.object({
 });
 const outcome = z.enum(['ready', 'blocked', 'closed']);
 const path = '/finance/statements';
+const budgetAlert: Record<string, string> = {
+  'zh-CN': '实扣手续费超过预算，已暂停对应商户的该版费率。请核对合同并更新版本。预计 / 实扣',
+  'zh-TW': '實扣手續費超過預算，已暫停對應商戶的該版費率。請核對合約並更新版本。預計 / 實扣',
+  en: 'Actual fees exceeded the budget. The listed merchant rate versions are paused. Verify the contract and update the version. Estimated / actual',
+  ja: '手数料が予算を超えたため、該当する加盟店の料金版を停止しました。契約を確認し、版を更新してください。見積 / 実費',
+  ko: '수수료가 예산을 초과하여 해당 가맹점의 요율 버전을 중지했습니다. 계약을 검토하고 버전을 갱신하세요. 예상 / 실제',
+};
 const payload = z.object({
+  overruns: z.array(
+    z.object({
+      provider: z.string(),
+      merchant: z.string(),
+      version: z.number(),
+      budget: z.string(),
+      actual: z.string(),
+      at: z.string(),
+    })
+  ),
   tenant: z.uuid(),
   through: z.string().nullable(),
   first: z.string().nullable(),
@@ -232,14 +249,13 @@ const payload = z.object({
   ),
 });
 export function Statements({ lang, t, session }: Props & { lang: string }) {
-  const [show, setShow] = useState(false);
   const [file, setFile] = useState<File>();
   const [title, help, run, counts, issues, local, external, amount] = labels[lang] ?? labels.en;
   const [merchant, setMerchant] = useState('');
   const [complete, setComplete] = useState(false);
   const csv = !!file?.name.toLowerCase().endsWith('.csv');
   const [account, previewLabel, fee, confirm, guide, unit, duplicate] = imports[lang] ?? imports.en;
-  const q = useQuery({ queryKey: ['statements'], enabled: show, queryFn: () => api(payload, session, path) });
+  const q = useQuery({ queryKey: ['statements'], queryFn: () => api(payload, session, path) });
   const [
     review,
     start,
@@ -324,9 +340,28 @@ export function Statements({ lang, t, session }: Props & { lang: string }) {
     );
   }
   return (
-    <details onToggle={(e) => setShow(e.currentTarget.open)}>
-      <summary>{title}</summary>
+    <section>
+      <h2>{title}</h2>
+      {q.isPending && <p role="status">{t.busy}</p>}
+      {q.isError && (
+        <button type="button" className="plain" disabled={q.isFetching} onClick={() => q.refetch()}>
+          {t.retry}
+        </button>
+      )}
       <p>{help}</p>
+      {!!q.data?.overruns.length && (
+        <section role="alert" className="space-y-2 break-words">
+          <b>
+            {budgetAlert[lang] ?? budgetAlert.en} ({unit})
+          </b>
+          {q.data.overruns.map((r, i) => (
+            <p key={r.at + i}>
+              {r.provider} · {r.merchant} · v{r.version} · {r.budget} / {r.actual} ·{' '}
+              {new Date(r.at).toLocaleString(lang)}
+            </p>
+          ))}
+        </section>
+      )}
       <code>{q.data?.tenant}</code>
       <input
         type="file"
@@ -463,6 +498,6 @@ export function Statements({ lang, t, session }: Props & { lang: string }) {
           {discrepancies(r)}
         </article>
       ))}
-    </details>
+    </section>
   );
 }

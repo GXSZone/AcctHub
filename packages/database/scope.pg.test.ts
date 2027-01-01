@@ -106,10 +106,11 @@ it('不写租户筛选时仍隔离余额视图与锁函数，交错读写和回�
   ).toHaveLength(2);
 });
 
-it('资金归属查询仅供账本内部使用，分店切换严格匹配授权四元组', async () => {
+it('已移除事件推断，资金归属不可改写，分店切换严格匹配授权四元组', async () => {
   const [access] =
-    await connection`select has_function_privilege(current_user,'capital_branch(uuid,uuid,text)','execute') as allowed`;
-  expect(access.allowed).toBe(false);
+    await connection`select to_regprocedure('capital_branch(uuid,uuid,text)') is null as removed,
+    has_column_privilege(current_user,'ledger_entries','capital_shop','UPDATE') as editable`;
+  expect(access).toEqual({ removed: true, editable: false });
   const [branch] = await platform.execute<{ agent: string }>(
     sql`select agent from branches where parent=${a} and branch=${b}`
   );

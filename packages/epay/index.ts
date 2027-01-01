@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
 import { formatCny, parseCny } from '../money/index.ts';
-import { receive } from '../store/tenders.ts';
+import { receiptScope, receive, registerReceipt } from '../store/tenders.ts';
 
 type Db = PostgresJsDatabase;
 type Owner = { tenant: string; buyer: string };
@@ -143,9 +143,11 @@ const columns = sql`request_id,id,tenant,buyer,merchant,cents::text,pid,origin,c
 export async function create(db: Db, g: Gateway, { tenant, buyer }: Owner, input: z.infer<typeof request>) {
   if (g.tenant !== tenant || !g.active) throw new InvalidReceipt();
   const { requestId, cents, channel } = input;
-  await db.execute(sql`INSERT INTO epay_topups(tenant,buyer,merchant,request_id,cents,origin,pid,channel)
+  await registerReceipt(db, { tenant, buyer }, requestId, async (receipt) =>
+    receipt.execute(sql`INSERT INTO epay_topups(tenant,buyer,merchant,request_id,cents,origin,pid,channel)
  VALUES(${tenant},${buyer},${g.merchant},${requestId},${cents},${g.origin},${g.pid},${channel})
- ON CONFLICT(tenant,buyer,request_id) DO NOTHING`);
+ ON CONFLICT(tenant,buyer,request_id) DO NOTHING`)
+  );
   const [row] = await db.execute<Row>(
     sql`SELECT ${columns} FROM epay_topups WHERE tenant=${tenant} AND buyer=${buyer} AND request_id=${requestId}`
   );
@@ -244,8 +246,8 @@ export async function check(db: Db, all: Gateway[], actor: Owner, id: string) {
     id
   );
 }
-export async function list(db: Db, { tenant, buyer }: Owner) {
+export async function list(db: Db, owner: Owner, view: 'channel' | 'wallet') {
   return db.execute(
-    sql`SELECT id,cents::text,channel,state FROM epay_topups WHERE tenant=${tenant} AND buyer=${buyer} ORDER BY created_at DESC,id LIMIT 50`
+    sql`SELECT id,cents::text,channel,state FROM epay_topups WHERE ${receiptScope(owner, view)} ORDER BY created_at DESC,id LIMIT 50`
   );
 }

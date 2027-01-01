@@ -18,6 +18,9 @@ export function useAppSession() {
     privateClient,
     user,
     awaitingIdentity: getAuthToken() !== null && meQuery.isPending,
+    identityError: getAuthToken() !== null && meQuery.isError,
+    retryIdentity: meQuery.refetch,
+    retrying: meQuery.isFetching,
     actions,
   };
 }

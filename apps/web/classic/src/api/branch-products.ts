@@ -16,6 +16,9 @@ const inventory = z.object({
   available: z.number(),
   kind: z.enum(['card', 'license']),
   version: z.number(),
+  subtitle: z.string(),
+  summary: z.string(),
+  riskNotice: z.string(),
   instant: z.boolean(),
   warrantyDays: z.number(),
 });
@@ -81,7 +84,9 @@ export async function products() {
     category_id: categories.find((c) => c.source === o.category)?.id ?? 1,
     slug: o.sku,
     title: o.title,
-    subtitle: '',
+    subtitle: o.subtitle,
+    summary_markdown: o.summary,
+    risk_notice: o.riskNotice,
     tags: o.tags,
     base_price: yuan(o.price),
     original_price: null,
@@ -121,6 +126,9 @@ export async function write(payload: Record<string, unknown>, id?: number) {
       instant: payload.delivery_type == null ? row?.instant : payload.delivery_type === 'auto',
       published: Boolean(payload.is_active ?? row?.published),
       featured: Boolean(payload.is_featured ?? row?.featured),
+      subtitle: payload.subtitle ?? row?.subtitle ?? '',
+      summary: payload.summary_markdown ?? row?.summary ?? '',
+      riskNotice: payload.risk_notice ?? row?.riskNotice ?? '',
       description: payload.detail_markdown ?? row?.description ?? '',
       tags: payload.tags ?? row?.tags ?? [],
       guestPolicy: payload.guestPolicy,
@@ -200,6 +208,8 @@ export function deleteCard(id: number) {
 const before = z.object({
   price: z.string().optional(),
   title: z.string().optional(),
+  subtitle: z.string().optional(),
+  riskNotice: z.string().optional(),
   description: z.string().optional(),
   published: z.boolean().optional(),
 });
@@ -234,20 +244,20 @@ export async function pricing() {
       product_id: id,
       title: r.title,
       original_title: b.title ?? r.title,
-      subtitle: '',
-      original_subtitle: '',
+      subtitle: r.subtitle,
+      original_subtitle: b.subtitle ?? r.subtitle,
       is_listed: r.published,
       has_content_override: !!b.title,
       override: b.title
         ? {
             custom_title: r.title,
-            custom_subtitle: '',
+            custom_subtitle: r.subtitle,
             custom_detail_markdown: r.description,
-            custom_risk_notice: '',
+            custom_risk_notice: r.riskNotice,
           }
         : null,
       original_detail_markdown: b.description ?? r.description,
-      original_risk_notice: '',
+      original_risk_notice: b.riskNotice ?? r.riskNotice,
       specs: [
         {
           spec_id: 'default',
@@ -312,7 +322,13 @@ export async function batch(
 }
 export async function override(
   id: number,
-  input?: { is_listed?: boolean; custom_title?: string | null; custom_detail_markdown?: string | null }
+  input?: {
+    is_listed?: boolean;
+    custom_title?: string | null;
+    custom_detail_markdown?: string | null;
+    custom_subtitle?: string | null;
+    custom_risk_notice?: string | null;
+  }
 ) {
   const v = view(),
     entry = v.items.find((x) => x.id === id);
@@ -322,6 +338,8 @@ export async function override(
   const original = {
     price: base.price,
     title: base.title ?? row.title,
+    subtitle: base.subtitle ?? row.subtitle,
+    riskNotice: base.riskNotice ?? row.riskNotice,
     description: base.description ?? row.description,
     published: base.published ?? row.published,
   };
@@ -330,6 +348,8 @@ export async function override(
     warranty: warrantyDays,
     navigation: v.navigation,
     title: input ? input.custom_title || row.title : original.title,
+    subtitle: input ? (input.custom_subtitle ?? row.subtitle) : original.subtitle,
+    riskNotice: input ? (input.custom_risk_notice ?? row.riskNotice) : original.riskNotice,
     description: input ? (input.custom_detail_markdown ?? row.description) : original.description,
     published: input ? (input.is_listed ?? row.published) : original.published,
   };

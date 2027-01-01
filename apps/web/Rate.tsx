@@ -1,8 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ok } from './auth';
 import { askDecision } from './decision';
 import { Notice, type Props, post } from './fields';
-import { api } from './shop';
+import { api, ok } from './shop';
 
 const labels: Record<string, string> = {
   'zh-CN': '分销接口采购让利（毛利百分比，保留至少 1 分售价）',

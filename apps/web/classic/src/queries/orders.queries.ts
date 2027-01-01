@@ -53,13 +53,8 @@ export function useRecoverCheckoutMutation() {
 }
 
 export function useCheckPaymentIntentMutation(guestToken?: string) {
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ intentNo, receiptId }: { intentNo: string; viewToken?: string; receiptId?: string }) =>
       ordersApi.checkPaymentIntent(intentNo, receiptId, guestToken),
-    onSuccess: (_res, vars) => {
-      if (guestToken) return;
-      void qc.invalidateQueries({ queryKey: queryKeys.paymentIntent(vars.intentNo, vars.viewToken) });
-    },
   });
 }

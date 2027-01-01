@@ -41,7 +41,7 @@ export function ConfirmDialogHost() {
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby="acct-confirm-title"
-      aria-describedby="acct-confirm-desc"
+      aria-describedby={pending?.detail ? 'acct-confirm-desc acct-confirm-detail' : 'acct-confirm-desc'}
       className="acct-dialog"
       style={{ maxWidth: 'min(92vw, 27rem)' }}
     >
@@ -93,7 +93,8 @@ export function ConfirmDialogHost() {
 
           {pending.detail && (
             <div
-              className="px-3.5 py-2.5 rounded-xl border text-[11.5px] font-mono-num leading-relaxed"
+              id="acct-confirm-detail"
+              className="px-3.5 py-2.5 rounded-xl border text-xs font-mono-num leading-relaxed whitespace-pre-line"
               style={{
                 backgroundColor: 'var(--bg-canvas)',
                 borderColor: 'var(--border-color)',

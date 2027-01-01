@@ -12,7 +12,7 @@ type Row = Offer & { sku: string; kind: 'card' | 'license'; version: number };
 const columns = sql`sku,title,price::text,cost::text,available,kind,version`;
 export async function list(db: Db, tenant: string) {
   return db.execute<Row>(
-    sql`select ${columns},instant,warranty_days as "warrantyDays" from offers where tenant=${tenant} and archived_at is null order by title,sku`
+    sql`select ${columns},subtitle,summary,risk_notice as "riskNotice",instant,warranty_days as "warrantyDays" from offers where tenant=${tenant} and archived_at is null order by title,sku`
   );
 }
 type Change =
@@ -79,14 +79,14 @@ export async function change(db: Db, { tenant, buyer }: Actor, cmd: Change) {
 
 export async function recordCatalog(
   tx: Db,
-  { tenant, buyer }: Actor,
+  { tenant, buyer }: { tenant: string; buyer: string | null },
   before: Row | undefined,
   after: Row & { batch?: string; template?: string }
 ) {
   const { sku } = after;
   const id = randomUUID();
-  await tx.execute(sql`insert into catalog_changes(id,tenant,actor,sku,before_change,after_change)
- values(${id},${tenant},${buyer},${sku},${before ? JSON.stringify(before) : null}::jsonb,${JSON.stringify(after)}::jsonb)`);
+  await tx.execute(sql`insert into catalog_changes(id,tenant,actor,sku,before_change,after_change,source)
+ values(${id},${tenant},${buyer},${sku},${before ? JSON.stringify(before) : null}::jsonb,${JSON.stringify(after)}::jsonb,${buyer ? 'manual' : 'expiry'})`);
   const delta =
     BigInt(after.cost) * BigInt(after.available) - BigInt(before?.cost ?? 0) * BigInt(before?.available ?? 0);
   if (delta !== 0n)

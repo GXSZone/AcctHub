@@ -75,6 +75,54 @@ try {
     await expect(page.locator('[data-panel="desk"]')).toBeVisible();
     await page.locator('[data-tool="desk"]').click();
     await classicSupply(page);
+    for (const [area, tools] of [
+      ['marketing', ['promotions', 'rewards']],
+      ['agents', ['relations', 'levels']],
+      ['finance', ['reversal']],
+      ['settings', ['rotation']],
+    ] as const) {
+      await page.locator(`aside [data-tab="${area}"]:visible`).click();
+      for (const tool of tools) {
+        const trigger = page.locator(`main [data-tool="${tool}"]`);
+        const panel = page.locator(`main [data-panel="${tool}"]`);
+        const reversals = () => page.waitForResponse((r) => r.url() === `${origin}/api/finance/reversals`);
+        const [initial] = await Promise.all([tool === 'reversal' ? reversals() : undefined, trigger.click()]);
+        await expect(panel).toBeVisible();
+        await expect(panel.locator('h2, summary').first()).toBeVisible();
+        if (tool === 'reversal') {
+          assert.ok(initial);
+          assert.equal(initial.status(), 200);
+          assert.deepEqual(await initial.json(), []);
+          await expect(panel.getByRole('heading', { name: '已领取订单例外退款' })).toBeVisible();
+          await expect(panel.getByText('暂无记录', { exact: true })).toBeVisible();
+          const input = panel.getByRole('textbox', { name: /订单编号/ });
+          const search = panel.getByRole('button', { name: '查询', exact: true });
+          await input.fill('invalid');
+          await search.click();
+          await expect(input).toHaveAttribute('aria-invalid', 'true');
+          await expect(panel.getByRole('alert')).toHaveText('请检查输入信息');
+          await input.clear();
+          const [again] = await Promise.all([reversals(), search.click()]);
+          assert.equal(again.status(), 200);
+          assert.deepEqual(await again.json(), []);
+          await expect(search).toBeEnabled();
+        }
+        if (tool === 'rotation') {
+          const paths = ['manage/card-keys', 'manage/mfa-keys', 'manage/mail-keys'];
+          for (const [index, segment] of paths.entries()) {
+            const [r] = await Promise.all([
+              page.waitForResponse((res) => res.url() === `${origin}/api/${segment}`),
+              panel.locator('summary').nth(index).click(),
+            ]);
+            assert.equal(r.status(), 200);
+          }
+        }
+        await expect(panel.getByRole('alert')).toHaveCount(0);
+        await expect.poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await trigger.click();
+      }
+    }
+    console.log('正式版特惠、推广、归属、等级、冲正与三类密钥面板验证通过');
     assert.equal((await submit()).status, 403);
     await page.goto(origin);
     await expect(page.locator('header')).toContainText('蓝山数字商店');

@@ -78,6 +78,39 @@ export async function previewSale(db: Db, actor: Actor, sku: string, coupon?: st
   return { ...sale, collector: target.collector };
 }
 
+// 同一快照内比较最多三张店券。试算不领券、不锁货，同额按提交顺序选择。
+export function bestQuote(db: Db, actor: Actor, sku: string, codes: string[]) {
+  return db.transaction(
+    async (tx) => {
+      type Sale = Awaited<ReturnType<typeof previewSale>>;
+      let selected: string | null = null;
+      let winner: Sale | undefined;
+      const eligible = new Set<string>();
+      if (!codes.length) winner = await previewSale(tx, actor, sku);
+      for (const code of new Set(codes)) {
+        try {
+          const sale = await previewSale(tx, actor, sku, code);
+          eligible.add(code);
+          if (!winner || BigInt(sale.price) < BigInt(winner.price)) {
+            winner = sale;
+            selected = code;
+          }
+        } catch (e) {
+          if (!(e instanceof Conflict) || !['INVALID', 'UNAVAILABLE', 'BELOW_COST'].includes(e.message))
+            throw e;
+        }
+      }
+      if (!winner) throw new Conflict('UNAVAILABLE');
+      const { price, collector, discount, retail, kind, premium } = winner;
+      const alternatives = [...new Set(codes)]
+        .filter((c) => c !== selected)
+        .map((code) => ({ code, reason: eligible.has(code) ? 'lower' : 'unavailable' }));
+      return { selected, alternatives, price, collector, pricing: { retail, discount, kind, premium } };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
+}
+
 const pricingFields = sql`case when list_price is not null then jsonb_build_object('kind',price_kind,'retail',list_price::text,'discount',discount::text,'premium',premium::text) end as pricing`;
 export const orderFields = sql`${pricingFields},id,sku,kind,title,price::text,promo_cents::text AS "promoCents",group_id,${pendingReview} AS "reviewPending",case when state='reserved' and exists(select 1 from group_sales g where g.tenant=purchases.tenant and g.id=purchases.group_id and g.state='open') then 'forming' when exists(select 1 from order_reversals r where r.tenant=purchases.tenant and r.order_id=purchases.id) then 'revoked' else state end as state, created_at as "createdAt",finished_at as "finishedAt",warranty_days as "warrantyDays",
 (select jsonb_build_object('provider',cp.provider,'cents',cp.cents::text) from payment_parts cp where cp.tenant=purchases.tenant and cp.buyer=purchases.buyer and cp.checkout_id=purchases.request_id and cp.state='applied') as external`;

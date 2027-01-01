@@ -145,8 +145,14 @@ it('收银台关联实收、重复渠道到账和退款去向分别跟踪，待�
   const actor = { tenant, buyer },
     requestId = randomUUID();
   await openCheckout(db, actor, { sku, requestId, expectedCents: '500' });
-  const applied = await preparePayment(db, actor, requestId, { provider: 'alipay', cents: '500' });
-  const late = await preparePayment(db, actor, requestId, { provider: 'stripe', cents: '500' });
+  const applied = await preparePayment(
+    db,
+    actor,
+    requestId,
+    { provider: 'alipay', cents: '500' },
+    'shop-test'
+  );
+  const late = await preparePayment(db, actor, requestId, { provider: 'stripe', cents: '500' }, 'acct_test');
   const first = randomUUID(),
     second = randomUUID();
   await db.transaction((tx) =>
@@ -346,7 +352,9 @@ it('下单先于浏览上报，迟到浏览和重试不覆盖来源，取消订�
   await start();
   await start();
   await cancelCheckout(db, { tenant, buyer }, requestId);
-  const journey = [{ source: 'social', visitors: 1, started: 1, paid: 0, claimed: 0, refunded: 0 }];
+  const journey = [
+    { source: 'social', visitors: 1, inferred: 1, started: 1, paid: 0, claimed: 0, refunded: 0 },
+  ];
   expect((await (await admin('analysis')).json()).journey).toEqual(journey);
   const response = await app.request('/api/guest/view', {
     method: 'POST',
@@ -354,5 +362,8 @@ it('下单先于浏览上报，迟到浏览和重试不覆盖来源，取消订�
     body: JSON.stringify({ slug: tenant, sku }),
   });
   expect(response.status).toBe(200);
-  expect(await (await admin('analysis')).json()).toMatchObject({ journey, total: { views: 1 } });
+  expect(await (await admin('analysis')).json()).toMatchObject({
+    journey: [{ ...journey[0], inferred: 0 }],
+    total: { views: 1 },
+  });
 });

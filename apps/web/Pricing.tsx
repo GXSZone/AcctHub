@@ -207,6 +207,7 @@ function Offer({ session, t, lang, row, pass }: Page & { row: Sale; pass?: strin
   const unit = row.flashPrice ?? row.tiers?.filter((r) => quantity >= r.quantity).at(-1)?.price ?? row.price;
   const total = BigInt(unit) * BigInt(quantity) + BigInt(row.premiums[selection]?.extra ?? '0');
   const purchase = useMutation({
+    meta: { affectsSale: true },
     mutationFn: (input: Input) =>
       api(
         z.object({ orders: z.array(z.uuid()), total: z.string() }),

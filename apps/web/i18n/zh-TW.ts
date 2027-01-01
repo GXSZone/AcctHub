@@ -33,6 +33,7 @@ export default {
   unknown: '本次操作的結果尚未確認。請重試原請求，不要重複下單。',
   SOLD_OUT: '已售完',
   REQUEST_CHANGED: '請求內容有變，請先核對訂單。',
+  FEE_UNAVAILABLE: '此管道的手續費待確認。如有待付款訂單，請先取消預留，再選擇其他付款方式。',
   PRICE_CHANGED: '價格已更新，請重新確認。',
   ORDER_FINAL: '訂單狀態已更新，請核對訂單。',
   INSUFFICIENT: '錢包餘額不足',

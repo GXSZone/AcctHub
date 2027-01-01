@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase as Db } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
-import { useOriginalFunds } from '../finance/refund-routing.ts';
+import { originalFunds, settleOriginal } from '../finance/refund-routing.ts';
 import { post } from '../ledger/index.ts';
 import { type Payment, verify } from './chain.ts';
 import { type Chain, Invalid } from './index.ts';
@@ -22,6 +22,8 @@ export function custody() {
 type Route = Payment & {
   tenant: string;
   topup: string;
+  attempt: string;
+  sent_at: string | null;
   buyer: string;
   cents: string;
   payer: string;
@@ -29,7 +31,7 @@ type Route = Payment & {
 };
 function details(row: Route) {
   return {
-    id: row.topup,
+    id: row.attempt,
     tenant: row.tenant,
     network: row.network,
     contract: row.contract,
@@ -44,7 +46,8 @@ export async function refund(
   db: Db,
   actor: { tenant: string; buyer: string; role?: string },
   id: string,
-  chains: Chain[]
+  chains: Chain[],
+  retryOf?: string
 ) {
   const cfg = custody();
   if (!cfg || actor.role !== 'admin') throw new Invalid();
@@ -63,29 +66,34 @@ export async function refund(
       )
     )
       throw new Invalid();
-    const inserted =
-      await tx.execute(sql`INSERT INTO usdt_returns(tenant,topup,buyer,actor,cents,network,origin)
- VALUES(${deposit.tenant},${id},${deposit.buyer},${actor.buyer},${deposit.cents},${deposit.network},${cfg.origin})
- ON CONFLICT DO NOTHING RETURNING topup`);
-    if (!inserted.length) return null;
-    if (!(await useOriginalFunds(tx, actor.tenant, 'usdt', id))) throw new Invalid();
+    const funds = await originalFunds(tx, actor.tenant, 'usdt', id, deposit.buyer, retryOf);
+    if (!funds) throw new Invalid();
+    if (funds === 'existing') return null;
+    const { attempt } = funds;
+    await tx.execute(sql`insert into usdt_returns(tenant,attempt,previous,topup,buyer,actor,cents,network,origin)
+      values(${deposit.tenant},${attempt},${retryOf ?? null},${id},${deposit.buyer},${actor.buyer},${deposit.cents},${deposit.network},${cfg.origin})`);
     await post(
       tx,
       actor.tenant,
-      `usdt_hold:${id}`,
-      `wallet:${deposit.buyer}`,
+      `usdt_hold:${attempt}`,
+      funds.debit,
       'usdt_refund_pending',
       BigInt(deposit.cents)
     );
-    return deposit;
+    return { ...deposit, attempt, origin: cfg.origin, sent_at: null };
   });
-  if (!row) return;
-  // 先提交冻结，再仅提交一次。无论 POST 回执如何，后续只能按原号查询。
+  if (row) await dispatch(db, row, cfg);
+}
+async function dispatch(db: Db, row: Route, cfg: { origin: string; token: string }) {
+  if (row.sent_at) return;
+  const [claim] = await db.execute(sql`update usdt_returns set sent_at=clock_timestamp()
+    where tenant=${row.tenant} and attempt=${row.attempt} and origin=${cfg.origin} and state='unknown' and sent_at is null returning attempt`);
+  if (!claim) return;
   try {
     const response = await fetch(`${cfg.origin}/v1/refunds`, {
       method: 'POST',
       redirect: 'error',
-      headers: { ...headers(cfg.token), 'Idempotency-Key': id },
+      headers: { ...headers(cfg.token), 'Idempotency-Key': row.attempt },
       body: JSON.stringify(details(row)),
       signal: AbortSignal.timeout(8000),
     });
@@ -110,7 +118,7 @@ const receipt = z.discriminatedUnion('state', [
   }),
 ]);
 async function resolve(db: Db, row: Route, chain: Chain, token: string) {
-  const response = await fetch(`${row.origin}/v1/refunds/${row.topup}`, {
+  const response = await fetch(`${row.origin}/v1/refunds/${row.attempt}`, {
     headers: headers(token),
     redirect: 'error',
     signal: AbortSignal.timeout(7000),
@@ -127,34 +135,33 @@ async function resolve(db: Db, row: Route, chain: Chain, token: string) {
   await db.transaction(async (tx) => {
     const changed =
       await tx.execute(sql`UPDATE usdt_returns SET state=${status},hash=${txid},event_index=${event?.index ?? null},resolved_at=clock_timestamp()
- WHERE tenant=${row.tenant} AND topup=${row.topup} AND state='unknown'
+ WHERE tenant=${row.tenant} AND attempt=${row.attempt} AND state='unknown' and sent_at is not null
  AND (${status}='failed' OR ${event?.at ?? null}::timestamptz BETWEEN date_trunc('second',created_at) AND clock_timestamp()) RETURNING topup`);
     if (!changed.length) return;
-    const ok = status === 'paid';
-    await post(
-      tx,
-      row.tenant,
-      `${ok ? 'usdt_paid' : 'usdt_release'}:${row.topup}`,
-      'usdt_refund_pending',
-      ok ? 'usdt_clearance' : `wallet:${row.buyer}`,
-      BigInt(row.cents)
-    );
+    await settleOriginal(tx, 'usdt', row, status === 'paid');
   });
 }
 export async function pollReturns(db: Db, chains: Chain[]) {
   const cfg = custody();
   if (!cfg) return;
   const rows = await db.execute<Route>(sql`
- WITH due AS (SELECT topup FROM usdt_returns WHERE state='unknown' AND origin=${cfg.origin} AND next_check<=now()
+ WITH due AS (SELECT attempt FROM usdt_returns WHERE state='unknown' AND origin=${cfg.origin} AND next_check<=now()
  ORDER BY next_check,topup LIMIT 4 FOR UPDATE SKIP LOCKED), batch AS (
  UPDATE usdt_returns r SET checks=checks+1,next_check=clock_timestamp()+interval '1 minute'*least(30,checks+1)
- FROM due d WHERE r.topup=d.topup RETURNING r.*)
- SELECT b.tenant,b.topup,b.buyer,b.cents::text,b.network,b.origin,
+ FROM due d WHERE r.attempt=d.attempt RETURNING r.*)
+ SELECT b.tenant,b.attempt,b.sent_at,b.topup,b.buyer,b.cents::text,b.network,b.origin,
  t.hash,t.contract,t.address,t.payer,t.units::text,t.required FROM batch b JOIN usdt_topups t ON t.id=b.topup`);
   const attempts = await Promise.allSettled(
     rows.map(async (row) => {
       const chain = chains.find((n) => n.network === row.network && n.rpc);
-      if (chain) await resolve(db, row, chain, cfg.token);
+      if (
+        !chain ||
+        chain.contract !== row.contract ||
+        (chain.network === 'TRC20' ? chain.address : chain.address.toLowerCase()) !== row.address
+      )
+        return;
+      if (!row.sent_at) await dispatch(db, row, cfg);
+      await resolve(db, row, chain, cfg.token);
     })
   );
   if (attempts.some((a) => a.status === 'rejected')) throw new Error('托管退款查询未完成');

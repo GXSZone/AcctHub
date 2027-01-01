@@ -62,8 +62,19 @@ export async function rechargeHistory(signal?: AbortSignal) {
   const items: Receipt[] = [];
   const unavailable: string[] = [];
 
+  const data = await api(
+    z.object({
+      Stripe: history.nullable().catch(null),
+      Alipay: history.nullable().catch(null),
+      Epay: history.nullable().catch(null),
+      USDT: chains.nullable().catch(null),
+    }),
+    token,
+    '/recharges',
+    { signal }
+  );
   for (const method of fiat.options) {
-    const result = await api(history, token, gateway[method], { signal }).catch(() => null);
+    const result = data[method];
     if (!result) {
       unavailable.push(method);
       continue;
@@ -71,7 +82,7 @@ export async function rechargeHistory(signal?: AbortSignal) {
     if (result.enabled) methods.push(method);
     items.push(...result.items.map((r) => ({ ...r, method })));
   }
-  const usdt = await api(chains, token, '/usdt', { signal }).catch(() => null);
+  const usdt = data.USDT;
   if (!usdt) {
     unavailable.push('USDT');
     return { methods, items, unavailable };

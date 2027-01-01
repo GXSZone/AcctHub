@@ -1,10 +1,11 @@
 import { type SetStateAction, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { paymentRestriction } from '../../../../../../packages/contracts/payment-policy';
+import { paymentProvider, paymentRestriction } from '../../../../../../packages/contracts/payment-policy';
 import { guestCheckout, guestReceipts } from '../../api/guest-checkout';
 import { ApiRequestError, getCurrentHostScope } from '../../api/http';
 import { type CheckoutResult, ordersApi } from '../../api/orders.api';
 import { openConfirm } from '../../components/ConfirmDialog';
+import { checkoutIssue } from '../../components/commerce-copy';
 import { host } from '../../host';
 import { fmt, useI18n } from '../../i18n';
 import { collectionText } from '../../i18n/collection';
@@ -112,7 +113,6 @@ export function useProductCheckout({
     setCouponInput,
     appliedCoupon,
     couponError,
-    setCouponError,
     validatingCoupon,
     invalidateCouponState,
     handleServerCouponInvalid,
@@ -245,7 +245,8 @@ export function useProductCheckout({
     checkoutBusy.current = false;
     setSubmitting(false);
     invalidateRestockState(false);
-  }, [checkoutKey, invalidateRestockState]);
+    invalidateCouponState(false);
+  }, [checkoutKey, invalidateRestockState, invalidateCouponState]);
 
   const isProductGroupBuyActive = Boolean(product.group_buy?.enabled && product.group_buy.price);
   const isProductCardSelectionAllowed = Boolean(product.allow_card_selection);
@@ -378,24 +379,26 @@ export function useProductCheckout({
     user.balance > 0 &&
     user.balance < pricing.totalAmount &&
     !paymentRestriction(
-      host.checkout?.protocol?.(paymentMethod) ?? paymentMethod.split('_')[0],
+      host.checkout?.protocol?.(paymentMethod) ?? paymentProvider(paymentMethod),
       BigInt(Math.round(pricing.totalAmount * 100) - Math.round(user.balance * 100)),
       {}
     )
       ? user.balance
       : 0;
   const handleApplyCoupon = () =>
-    applyCouponWithContext({
-      preCouponTotal: pricing.preCouponTotal,
-      productId: product.id,
-      specId: activeSpec?.id,
-      quantity,
-      selectedCardId: groupBuyMode === 'regular' ? (selectedCardId ?? undefined) : undefined,
-      usePromoBalance,
-      effectiveGroupBuyMode: pricing.effectiveGroupBuyMode,
-      effectiveGroupBuyCode: pricing.effectiveGroupBuyCode,
-      trimmedAccessCode: pricing.trimmedAccessCode,
-    });
+    cart
+      ? applyCouponWithContext({
+          preCouponTotal: pricing.preCouponTotal,
+          productId: product.id,
+          specId: activeSpec?.id,
+          quantity,
+          selectedCardId: groupBuyMode === 'regular' ? (selectedCardId ?? undefined) : undefined,
+          usePromoBalance,
+          effectiveGroupBuyMode: pricing.effectiveGroupBuyMode,
+          effectiveGroupBuyCode: pricing.effectiveGroupBuyCode,
+          trimmedAccessCode: pricing.trimmedAccessCode,
+        })
+      : undefined;
 
   latestActiveSpecIdRef.current = activeSpec?.id ?? '';
 
@@ -468,11 +471,9 @@ export function useProductCheckout({
       }
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) return;
       const msg =
-        err instanceof Error
-          ? err.message === 'BELOW_COST'
-            ? guestText.unavailablePrice
-            : err.message
-          : sf.errOrderFailed;
+        err instanceof Error && err.message === 'BELOW_COST'
+          ? guestText.unavailablePrice
+          : checkoutIssue(err, locale, sf.errOrderFailed);
       setSubmitError(msg);
       toast.error(msg, { alertRole: false });
     } finally {
@@ -498,7 +499,7 @@ export function useProductCheckout({
       toast.error(msg, { alertRole: false });
       return 'settled';
     }
-    if (usePromoBalance && !pricing.promoUsedPreview) {
+    if (!cart || (usePromoBalance && !pricing.promoUsedPreview)) {
       setSubmitError(sf.errOrderFailed);
       return 'settled';
     }
@@ -646,10 +647,8 @@ export function useProductCheckout({
       const msg =
         err instanceof Error && err.message === 'BELOW_COST'
           ? guestText.unavailablePrice
-          : user
-            ? err instanceof Error
-              ? err.message
-              : sf.errOrderFailed
+          : user || (err instanceof Error && err.message === 'FEE_UNAVAILABLE')
+            ? checkoutIssue(err, locale, sf.errOrderFailed)
             : err instanceof Error && err.message === 'STORAGE'
               ? guestText.storage
               : guestReceipts().some(
@@ -751,8 +750,7 @@ export function useProductCheckout({
     setCouponInput,
     appliedCoupon,
     couponError,
-    setCouponError,
-    validatingCoupon,
+    validatingCoupon: validatingCoupon || !cart,
     restockEmail,
     setRestockEmail,
     restockDoneMsg,
@@ -773,7 +771,8 @@ export function useProductCheckout({
     paymentFeeRatePct: pricing.paymentFeeRatePct,
     paymentFeeAmount: pricing.paymentFeeAmount,
     payableWithFee: pricing.payableWithFee,
-    totalSaved: pricing.totalSaved,
+    itemSavings: pricing.itemSavings,
+    couponOff: pricing.couponOff,
     balanceInsufficient: pricing.balanceInsufficient,
     availablePayments: pricing.availablePayments,
     blockedPayments: pricing.blockedPayments,

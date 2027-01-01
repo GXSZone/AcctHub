@@ -60,7 +60,7 @@ export async function deskAnalysis(
  from shown s left join offers o on o.tenant=${tenant} and o.sku=s.sku
  order by s.sku is null desc,s.sales desc,s.sku,s.batch nulls last`);
   const journey = await db.execute(sql`with stages as (
- select v.visit,v.source,min(v.first_seen) as seen,bool_or(s.request_id is not null) as started,
+ select v.visit,v.source,bool_or(v.observed) as observed,min(v.first_seen) as seen,bool_or(s.request_id is not null) as started,
  bool_or(p.id is not null) as paid,bool_or(p.state='claimed') as claimed,
  bool_or(p.state='refunded' or r.order_id is not null or exists(select from partial_refunds f where f.tenant=v.tenant and f.order_id=p.id and f.state='succeeded')) as refunded
  from product_visits v left join visit_starts s using(tenant,visit,sku)
@@ -69,8 +69,8 @@ export async function deskAnalysis(
  where v.tenant=${tenant} and v.first_seen>=((statement_timestamp() at time zone 'UTC')::date-(${Number(days)}::int-1))::timestamp at time zone 'UTC' ${sku ? sql`and v.sku=${sku}` : sql``}
  group by v.visit,v.source
  ), unique_visits as (
- select visit,(array_agg(source order by seen,source))[1] as source,bool_or(started) started,bool_or(paid) paid,bool_or(claimed) claimed,bool_or(refunded) refunded from stages group by visit
- ) select source,count(*)::int visitors,count(*) filter(where started)::int started,count(*) filter(where paid)::int paid,count(*) filter(where claimed)::int claimed,count(*) filter(where refunded)::int refunded from unique_visits group by source order by visitors desc,source`);
+ select visit,bool_or(observed) as observed,(array_agg(source order by seen,source))[1] as source,bool_or(started) started,bool_or(paid) paid,bool_or(claimed) claimed,bool_or(refunded) refunded from stages group by visit
+ ) select source,count(*)::int visitors,count(*) filter(where not observed)::int inferred,count(*) filter(where started)::int started,count(*) filter(where paid)::int paid,count(*) filter(where claimed)::int claimed,count(*) filter(where refunded)::int refunded from unique_visits group by source order by visitors desc,source`);
   return { journey, total: rows[0], items: rows.slice(1, 21), more: rows.length > 21 };
 }
 
@@ -112,7 +112,7 @@ export async function recordView(db: Db, tenant: string, sku: string) {
   await db.execute(sql`with counted as (insert into product_views(tenant,sku,day,hits)
  select tenant,sku,(now() at time zone 'UTC')::date,1 from offers join tenants using(tenant)
  where tenant=${tenant} and sku=${sku} and published and not restricted and not paused and archived_at is null
- on conflict(tenant,day,sku) do update set hits=product_views.hits+1 returning tenant,sku) insert into product_visits(tenant,sku,visit,source) select tenant,sku,nullif(current_setting('accthub.visit',true),'')::uuid,current_setting('accthub.visit_source',true) from counted where nullif(current_setting('accthub.visit',true),'') is not null on conflict do nothing`);
+ on conflict(tenant,day,sku) do update set hits=product_views.hits+1 returning tenant,sku) insert into product_visits(tenant,sku,visit,source) select tenant,sku,nullif(current_setting('accthub.visit',true),'')::uuid,current_setting('accthub.visit_source',true) from counted where nullif(current_setting('accthub.visit',true),'') is not null on conflict(tenant,visit,sku) do update set observed=true where not product_visits.observed`);
 }
 
 export async function expireVisits(db: Db) {

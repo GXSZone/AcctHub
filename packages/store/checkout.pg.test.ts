@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { expect, it, vi } from 'vitest';
@@ -87,6 +88,80 @@ it('同号预留仅扣一次库存和券，缺款回滚后按原价和质保快�
     await client.end();
   }
 });
+
+it('预留后暂停营业不再创建支付尝试，仍可按原号释放库存和优惠券', async () => {
+  const { client, db, actor, tenant, input, stock } = await fixture();
+  try {
+    await openCheckout(db, actor, input);
+    await client`update tenants set paused=true where tenant=${tenant}`;
+    await expect(
+      preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '400' }, 'store')
+    ).rejects.toThrow('PAUSED');
+    expect(await client`select request_id from checkout_payments where tenant=${tenant}`).toHaveLength(0);
+    expect(await cancelCheckout(db, actor, input.requestId)).toBe(true);
+    expect(await stock()).toMatchObject({ available: 1, remaining: 1 });
+  } finally {
+    await client.end();
+  }
+});
+
+it('取消只终结未提交尝试，渠道待查仍阻止迁出，关闭后迟到来款仅进入待退', async () => {
+  const { client, db, actor, tenant, buyer, input } = await fixture();
+  try {
+    await openCheckout(db, actor, input);
+    const a = await preparePayment(
+      db,
+      actor,
+      input.requestId,
+      { provider: 'alipay', cents: '400' },
+      `m-${tenant}`
+    );
+    const b = await preparePayment(
+      db,
+      actor,
+      input.requestId,
+      {
+        provider: 'epay',
+        method: 'wxpay',
+        cents: '400',
+      },
+      `e-${tenant}`
+    );
+    const id = randomUUID();
+    await client`insert into alipay_topups(id,tenant,buyer,merchant,request_id,cents,app_id,seller_id)
+    values(${id},${tenant},${buyer},${`m-${tenant}`},${a.requestId},400,'2026000000000001',${String(1000000000000000n + BigInt(`0x${id.slice(0, 8)}`))})`;
+    await cancelCheckout(db, actor, input.requestId);
+    expect(await paymentIntent(db, actor, b.requestId)).toMatchObject({
+      state: 'closed',
+      closure: 'not_issued',
+    });
+    expect(await paymentIntent(db, actor, a.requestId)).toMatchObject({ state: 'pending' });
+    await expect(client`insert into epay_topups(id,tenant,buyer,merchant,request_id,cents,origin,pid,channel)
+    values(${randomUUID()},${tenant},${buyer},${`e-${tenant}`},${b.requestId},400,'https://pay.example.org','7219021138','wxpay')`).rejects.toThrow(
+      '支付'
+    );
+    await client`update alipay_topups set state='closed' where id=${id}`;
+    expect(await paymentIntent(db, actor, a.requestId)).toMatchObject({
+      state: 'closed',
+      closure: 'gateway',
+    });
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`update alipay_topups set state='paid',trade_no=${id},paid_at=clock_timestamp() where id=${id}`
+      );
+      await receive(tx, 'alipay', { tenant, buyer, id, request_id: a.requestId, cents: '400' });
+    });
+    expect(await paymentIntent(db, actor, a.requestId)).toMatchObject({
+      state: 'unallocated',
+      orderId: null,
+    });
+    expect(await balance(db, tenant, `wallet:${buyer}`)).toBe(0n);
+    expect(await balance(db, tenant, `return_due:${buyer}`)).toBe(400n);
+    expect((await inspect(db, tenant)).count).toBe(0);
+  } finally {
+    await client.end();
+  }
+});
 it('超时释放与重复取消均只归还一次，旧请求不能复活', async () => {
   const { client, db, actor, tenant, input, stock } = await fixture();
   try {
@@ -163,9 +238,21 @@ it('渠道确认与原号重放同事务完成订单，额外渠道到账不再�
   try {
     const input = { sku, requestId: randomUUID(), expectedCents: '500' };
     await openCheckout(db, actor, input);
-    const stripe = await preparePayment(db, actor, input.requestId, { provider: 'stripe', cents: '500' });
-    const other = await preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '500' });
     const merchant = `acct_${randomUUID().replaceAll('-', '')}`;
+    const stripe = await preparePayment(
+      db,
+      actor,
+      input.requestId,
+      { provider: 'stripe', cents: '500' },
+      merchant
+    );
+    const other = await preparePayment(
+      db,
+      actor,
+      input.requestId,
+      { provider: 'alipay', cents: '500' },
+      'shop-test'
+    );
     const [gateway] = gateways(
       JSON.stringify([
         {
@@ -219,7 +306,7 @@ it('渠道确认与原号重放同事务完成订单，额外渠道到账不再�
       amount: 500,
       currency: 'cny',
       payment_intent: `pi_${id}`,
-      metadata: { merchant, tenant, buyer, topup: id },
+      metadata: { merchant, tenant, buyer, topup: id, attempt: id },
     };
     const create = vi.spyOn(remote.refunds, 'create').mockResolvedValue(receipt);
     vi.spyOn(remote.refunds, 'retrieve').mockResolvedValue(receipt);
@@ -307,15 +394,21 @@ it('余额补差只按原单金额授权，已取消订单的晚到款保留独�
     await post(db, tenant, 'fund', 'cash', `wallet:${buyer}`, 100n);
     await openCheckout(db, actor, input);
     await expect(
-      preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '301' })
+      preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '301' }, 'shop-test')
     ).rejects.toThrow('PRICE_CHANGED');
     const tender = { provider: 'epay' as const, method: 'wxpay' as const, cents: '300' };
-    const attempt = await preparePayment(db, actor, input.requestId, tender);
-    expect(await preparePayment(db, actor, input.requestId, { ...tender, cents: '400' })).not.toEqual(
-      attempt
+    const attempt = await preparePayment(db, actor, input.requestId, tender, 'pay-test');
+    expect(
+      await preparePayment(db, actor, input.requestId, { ...tender, cents: '400' }, 'pay-test')
+    ).not.toEqual(attempt);
+    expect(await preparePayment(db, actor, input.requestId, tender, 'pay-test')).toEqual(attempt);
+    const extra = await preparePayment(
+      db,
+      actor,
+      input.requestId,
+      { provider: 'alipay', cents: '400' },
+      'shop-test'
     );
-    expect(await preparePayment(db, actor, input.requestId, tender)).toEqual(attempt);
-    const extra = await preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '400' });
     await db.transaction((tx) =>
       receive(tx, 'epay', { tenant, buyer, id: randomUUID(), request_id: attempt.requestId, cents: '300' })
     );
@@ -324,11 +417,17 @@ it('余额补差只按原单金额授权，已取消订单的晚到款保留独�
     await finish(db, actor, order.id, 'refunded');
     const next = { ...input, requestId: randomUUID() };
     await openCheckout(db, actor, next);
-    const late = await preparePayment(db, actor, next.requestId, {
-      provider: 'usdt',
-      method: 'TRC20',
-      cents: '400',
-    });
+    const late = await preparePayment(
+      db,
+      actor,
+      next.requestId,
+      {
+        provider: 'usdt',
+        method: 'TRC20',
+        cents: '400',
+      },
+      'TRC20'
+    );
     await cancelCheckout(db, actor, next.requestId);
     for (const [provider, item] of [
       ['usdt', late],
@@ -352,17 +451,19 @@ it('补差锁定钱包，另单不可抢占，重复发起不再冻结，到账�
     await post(db, tenant, 'fund', 'cash', `wallet:${buyer}`, 100n);
     await openCheckout(db, actor, input);
     const tender = { provider: 'epay' as const, method: 'wxpay' as const, cents: '300' };
-    const attempt = await preparePayment(db, actor, input.requestId, tender);
+    const attempt = await preparePayment(db, actor, input.requestId, tender, 'pay-test');
     await expect(post(db, tenant, 'spend', `wallet:${buyer}`, 'cash', 100n)).rejects.toThrow();
     expect(await balance(db, tenant, `held_wallet:${buyer}`)).toBe(100n);
-    expect(await preparePayment(db, actor, input.requestId, tender)).toEqual(attempt);
+    expect(await preparePayment(db, actor, input.requestId, tender, 'pay-test')).toEqual(attempt);
     expect(await inspect(db, tenant)).toMatchObject({ count: 0 });
     await db.transaction((tx) =>
       receive(tx, 'epay', { tenant, buyer, id: randomUUID(), request_id: attempt.requestId, cents: '300' })
     );
     expect(await currentCheckout(db, actor)).toBeNull();
     expect(await stock()).toEqual({ available: 0, remaining: 0 });
-    await expect(preparePayment(db, actor, input.requestId, tender)).rejects.toThrow('ORDER_FINAL');
+    await expect(preparePayment(db, actor, input.requestId, tender, 'pay-test')).rejects.toThrow(
+      'ORDER_FINAL'
+    );
     expect(await client`select id from purchases where tenant=${tenant}`).toHaveLength(1);
     expect(await balance(db, tenant, `held_wallet:${buyer}`)).toBe(0n);
     expect(await balance(db, tenant, `wallet:${buyer}`)).toBe(0n);
@@ -377,7 +478,9 @@ it('补差和消费金并发取消只释放一次，保留完整的对账凭证'
     await post(db, tenant, 'award', 'promo_expense', `promo:${buyer}`, 50n);
     await openCheckout(db, actor, { ...input, promoCents: '50' });
     await Promise.all(
-      [0, 1].map(() => preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '250' }))
+      [0, 1].map(() =>
+        preparePayment(db, actor, input.requestId, { provider: 'alipay', cents: '250' }, 'shop-test')
+      )
     );
     expect(await currentCheckout(db, actor)).toMatchObject({ walletHeld: '100', promoCents: '50' });
     expect(await balance(db, tenant, `promo:${buyer}`)).toBe(0n);
@@ -471,10 +574,16 @@ it.each([
       await cancelCheckout(db, actor, input.requestId);
       const other = { ...cmd, requestId: randomUUID() };
       await openCheckout(db, actor, other);
-      const { requestId } = await preparePayment(db, actor, other.requestId, {
-        provider: 'alipay',
-        cents: '500',
-      });
+      const { requestId } = await preparePayment(
+        db,
+        actor,
+        other.requestId,
+        {
+          provider: 'alipay',
+          cents: '500',
+        },
+        'branch-resale'
+      );
       const id = randomUUID();
       await client`insert into alipay_topups(id,tenant,buyer,request_id,merchant,app_id,seller_id,cents,state,trade_no,paid_at)
  values(${id},${tenant},${buyer},${requestId},'branch-resale','2026888838000004','2088888838000001',500,'paid',${id},now())`;
@@ -573,10 +682,16 @@ it.each([
       }
       if (mode !== '自动供货') await client`update accounts set suspended=true where tenant=${parent}`;
       await openCheckout(db, actor, input);
-      const payment = await preparePayment(db, actor, input.requestId, {
-        provider: 'alipay',
-        cents: '500',
-      });
+      const payment = await preparePayment(
+        db,
+        actor,
+        input.requestId,
+        {
+          provider: 'alipay',
+          cents: '500',
+        },
+        'shop-test'
+      );
       await platformDatabase(drizzle(runtime)).transaction((tx) =>
         receive(tx, 'alipay', {
           tenant,
@@ -794,13 +909,19 @@ it.each([
         expect(held?.collector).toBe(parent);
         await expect(buy(scoped, actor, input)).rejects.toThrow('INVALID');
         await expect(
-          preparePayment(scoped, actor, input.requestId, { provider: 'stripe', cents: '400' })
+          preparePayment(scoped, actor, input.requestId, { provider: 'stripe', cents: '400' }, undefined)
         ).rejects.toThrow('INVALID');
-        return preparePayment(scoped, actor, input.requestId, {
-          provider,
-          method: provider === 'epay' ? 'wxpay' : undefined,
-          cents: '400',
-        });
+        return preparePayment(
+          scoped,
+          actor,
+          input.requestId,
+          {
+            provider,
+            method: provider === 'epay' ? 'wxpay' : undefined,
+            cents: '400',
+          },
+          undefined
+        );
       });
       await withTenant(parent, () =>
         setCollector(scoped, platform, admin, { ...rule, standby: false, merchant: null, revision: 1 }, [
@@ -848,12 +969,23 @@ it('渠道费用按分向上取整，保本边界放行且重放保留费率快�
   try {
     await openCheckout(db, actor, input);
     const payment = { provider: 'alipay' as const, cents: '400' };
-    vi.stubEnv('CHECKOUT_FEE_BPS_ALIPAY', '5001');
-    await expect(preparePayment(db, actor, input.requestId, payment)).rejects.toThrow('PRICE_CHANGED');
-    vi.stubEnv('CHECKOUT_FEE_BPS_ALIPAY', '5000');
-    const held = await preparePayment(db, actor, input.requestId, payment);
-    vi.stubEnv('CHECKOUT_FEE_BPS_ALIPAY', '10000');
-    expect(await preparePayment(db, actor, input.requestId, payment)).toMatchObject({
+    vi.stubEnv(
+      'STORE_PAYMENT_FEES',
+      JSON.stringify([{ tenant, provider: 'alipay', merchant: '*', version: 1, bps: 5001 }])
+    );
+    await expect(preparePayment(db, actor, input.requestId, payment, 'shop-test')).rejects.toThrow(
+      'PRICE_CHANGED'
+    );
+    vi.stubEnv(
+      'STORE_PAYMENT_FEES',
+      JSON.stringify([{ tenant, provider: 'alipay', merchant: '*', version: 1, bps: 5000 }])
+    );
+    const held = await preparePayment(db, actor, input.requestId, payment, 'shop-test');
+    vi.stubEnv(
+      'STORE_PAYMENT_FEES',
+      JSON.stringify([{ tenant, provider: 'alipay', merchant: '*', version: 1, bps: 10000 }])
+    );
+    expect(await preparePayment(db, actor, input.requestId, payment, 'shop-test')).toMatchObject({
       requestId: held.requestId,
     });
     expect(

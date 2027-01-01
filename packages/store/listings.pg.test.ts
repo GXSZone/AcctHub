@@ -34,6 +34,9 @@ it('分店上架审核、改价重审、停用、归档与只复制配置', asyn
     published: true,
     featured: false,
     category: '',
+    subtitle: '本月特惠',
+    summary: '购买摘要',
+    riskNotice: '请确认授权范围',
     description: '说明',
     tags: ['测试'],
     warranty: 7,
@@ -62,6 +65,19 @@ it('分店上架审核、改价重审、停用、归档与只复制配置', asyn
     const policy = { branch, version: 0, mode: 'material' as const };
     await setListingPolicy(platform, owner, policy);
     await expect(setListingPolicy(platform, owner, policy)).rejects.toThrow('STALE');
+    for (const change of [
+      { subtitle: '仅限首次购买' },
+      { summary: '限本机' },
+      { riskNotice: '授权仅限一台设备' },
+    ]) {
+      const before = await state();
+      await withTenant(branch, () =>
+        saveProduct(scoped, admin, { ...product, ...change, sku, version: Number(before.version) })
+      );
+      const pending = (await listings(platform, owner)).pending;
+      expect(pending).toMatchObject([{ sku, ...change }]);
+      await decideListing(platform, owner, { ...decision, version: Number((await state()).revision) });
+    }
     await client`update offers set price=350 where tenant=${branch} and sku=${sku}`;
     expect(await state()).toMatchObject({ published: false, state: 'pending' });
     await expect(decideListing(platform, owner, decision)).rejects.toThrow('STALE');
@@ -80,8 +96,17 @@ it('分店上架审核、改价重审、停用、归档与只复制配置', asyn
     const copy = { sku, version: Number((await state()).version), title: '新草稿' };
     const draft = await withTenant(branch, () => copyListing(scoped, admin, copy));
     expect(
-      await client`select title,description,available,published from offers where tenant=${branch} and sku=${draft.sku}`
-    ).toMatchObject([{ title: '新草稿', description: '说明', available: 0, published: false }]);
+      await client`select title,summary,risk_notice,description,available,published from offers where tenant=${branch} and sku=${draft.sku}`
+    ).toMatchObject([
+      {
+        title: '新草稿',
+        summary: '购买摘要',
+        risk_notice: '授权仅限一台设备',
+        description: '说明',
+        available: 0,
+        published: false,
+      },
+    ]);
     await post(platform, branch, 'deposit', 'cash', `wallet:${customer.buyer}`, 350n);
     const order = await buy(platform, customer, { sku, requestId: randomUUID(), expectedCents: '350' });
     if (order.state === 'reserved') await finish(platform, customer, order.id, 'claimed');

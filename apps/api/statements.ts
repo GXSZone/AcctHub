@@ -1,7 +1,13 @@
 import type { PostgresJsDatabase as Db } from 'drizzle-orm/postgres-js';
 import type { Hono } from 'hono';
 import { checkPeriod, closing, history } from '../../packages/finance/closing.ts';
-import { compare, previewStatement, readStatement, recentChecks } from '../../packages/finance/statements.ts';
+import {
+  compare,
+  overBudget,
+  previewStatement,
+  readStatement,
+  recentChecks,
+} from '../../packages/finance/statements.ts';
 import type { Actor } from '../../packages/store/index.ts';
 
 export function installStatements(app: Hono<{ Variables: { actor: Actor } }>, db: Db) {
@@ -20,6 +26,7 @@ export function installStatements(app: Hono<{ Variables: { actor: Actor } }>, db
     return c.json({
       tenant: actor.tenant,
       ...(await history(db, actor.tenant)),
+      overruns: await overBudget(db, actor.tenant),
       items: await recentChecks(db, actor.tenant),
     });
   });

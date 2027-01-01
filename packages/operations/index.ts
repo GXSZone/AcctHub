@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
+import { externalProviders } from '../contracts/payment-policy.ts';
 import { type Actor, Conflict, finish } from '../store/index.ts';
 
 type Db = PostgresJsDatabase;
@@ -50,7 +51,7 @@ export function distribution(db: Db, tenant: string) {
 }
 export const saleFilters = filters.extend({
   state: z.enum(['all', 'forming', 'reserved', 'claimed', 'refunded', 'revoked', 'review']).default('all'),
-  provider: z.enum(['all', 'balance', 'stripe', 'alipay', 'epay', 'usdt']).default('all'),
+  provider: z.enum(['all', 'balance', ...externalProviders]).default('all'),
   size: z.coerce.number().int().min(1).max(100).default(50),
 });
 // 独立分页投影。列表与计数取同一快照，禁止向订单列表下发卡密和完整邮箱。

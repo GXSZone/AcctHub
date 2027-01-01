@@ -27,7 +27,7 @@ function Organize({ session, t }: Props) {
   const client = useQueryClient();
   const store = useQuery({
     queryKey: ['store'],
-    queryFn: ({ signal }) => api(catalog, session, '/store', { signal }),
+    queryFn: ({ signal }) => api(catalog.pick({ offers: true }), session, '/store/catalog', { signal }),
   });
   const create = useMutation({
     mutationFn: (form: FormData) =>
@@ -89,7 +89,7 @@ function Organize({ session, t }: Props) {
   );
 }
 
-export function Group(props: Props & { admin: boolean; lang: string }) {
+export function Group(props: Props & { admin: boolean; lang: string; buyer?: string }) {
   return (
     <>
       <Groups {...props} />
@@ -102,8 +102,7 @@ function Groups({ session, t, admin, lang }: Props & { admin: boolean; lang: str
   const list = useQuery({
     queryKey: ['groups'],
     queryFn: ({ signal }) => api(z.object({ items: z.array(sale) }), session, '/groups', { signal }),
-    refetchInterval:
-      import.meta.env.MODE === 'demo' ? false : (query) => (query.state.data?.items.length ? 30000 : false),
+    refetchInterval: (query) => (query.state.data?.items.length ? 30000 : false),
   });
   // 其他买家补齐名额或定时任务流团时，立即同步订单和余额。
   const previous = useRef<string[]>([]);
@@ -119,6 +118,7 @@ function Groups({ session, t, admin, lang }: Props & { admin: boolean; lang: str
   const handles = useRef(new Map<string, FormHandle>());
   const answers = useRef<FormAnswers | undefined>(undefined);
   const join = useMutation({
+    meta: { affectsSale: true },
     mutationFn: (row: z.infer<typeof sale>) =>
       api(
         receipt,

@@ -10,26 +10,20 @@ import type {
   ValidateCouponInput,
 } from '../../shared/contracts/storefront.contract';
 import { authApi } from '../api/auth.api';
-import {
-  getAuthRevision,
-  getAuthScope,
-  getAuthToken,
-  getCurrentHostScope,
-  setAuthToken,
-  subscribeAuthChanges,
-} from '../api/http';
+import { getAuthRevision, getAuthScope, getAuthToken, setAuthToken, subscribeAuthChanges } from '../api/http';
 import { storefrontApi } from '../api/storefront.api';
-import { queryClient as sessionClient } from '../app/query-client';
+import { invalidateProducts, queryClient as sessionClient } from '../app/query-client';
 import { host as storefrontHost } from '../host';
 import type { UserProfile } from '../types';
 import { queryKeys } from './query-keys';
 
 export function useBootstrapQuery(enabled = true) {
-  const host = getCurrentHostScope();
+  const host = getAuthScope();
   return useQuery({
     queryKey: queryKeys.bootstrap(host),
     queryFn: () => storefrontApi.bootstrap(),
     enabled,
+    gcTime: 0,
     staleTime: 60_000,
     retry: (failureCount, err) => {
       if (err && typeof err === 'object' && 'status' in err && Number(err.status) === 403) return false;
@@ -38,16 +32,27 @@ export function useBootstrapQuery(enabled = true) {
   });
 }
 
+export function useNoticesQuery(slug?: string | null) {
+  return useQuery({
+    queryKey: ['storefront', 'notices', getAuthScope(), slug],
+    queryFn: ({ signal }) => storefrontApi.announcements(slug ?? '', signal),
+    enabled: !!slug,
+    retry: 1,
+    staleTime: 60000,
+    gcTime: 0,
+  });
+}
+
 export function useProductsQuery(params: { category?: string; q?: string; tag?: string }) {
   return useQuery({
-    queryKey: queryKeys.products(params),
+    queryKey: [...queryKeys.products(params), getAuthScope()],
     queryFn: () => storefrontApi.listProducts(params),
     // 初始目录只用于匿名的未筛选列表，立即重新获取库存与购买资格。
     initialData: () => {
       const { category, tag, q } = params;
       if (tag || q || getAuthToken() || (category !== 'featured' && category !== 'all')) return;
       const items = storefrontHost.initialProducts?.(category);
-      return items ? { items } : undefined;
+      return items ? { items, channels: [] } : undefined;
     },
     initialDataUpdatedAt: 0,
   });
@@ -55,7 +60,7 @@ export function useProductsQuery(params: { category?: string; q?: string; tag?: 
 
 export function useProductQuery(idOrSlug: string | undefined, accessCode = '') {
   return useQuery({
-    queryKey: queryKeys.product(idOrSlug || '', accessCode),
+    queryKey: [...queryKeys.product(idOrSlug || '', accessCode), getAuthScope()],
     queryFn: () => storefrontApi.getProduct(idOrSlug || '', accessCode),
     enabled: Boolean(idOrSlug),
   });
@@ -133,10 +138,22 @@ export function useMeQuery(scope: string) {
       try {
         const res = await authApi.me(signal);
         return res.user;
-      } catch {
-        return null;
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          scope === getAuthScope() &&
+          error instanceof Error &&
+          error.message === 'UNAUTHORIZED'
+        ) {
+          setAuthToken(null);
+          return null;
+        }
+        throw error;
       }
     },
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
     staleTime: 30_000,
   });
 }
@@ -220,14 +237,16 @@ export function useAuthActions(scope: string) {
 
   const refreshMe = () => qc.invalidateQueries({ queryKey: queryKeys.me(getAuthScope()) });
   const refreshBootstrap = async () => {
-    const host = getCurrentHostScope();
+    const host = getAuthScope();
     try {
       const fresh = await storefrontApi.bootstrap(true);
+      if (host !== getAuthScope()) return;
       qc.setQueryData(queryKeys.bootstrap(host), fresh);
+      await qc.invalidateQueries({ queryKey: ['storefront', 'notices'] });
     } catch {
       await qc.invalidateQueries({ queryKey: ['storefront', 'bootstrap'] });
     }
-    await qc.invalidateQueries({ queryKey: ['storefront', 'products'] });
+    if (host === getAuthScope()) await invalidateProducts();
   };
 
   return {

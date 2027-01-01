@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase as Db } from 'drizzle-orm/postgres-js';
 import { type Gateway, verifyAccount } from '../payments/index.ts';
 import type { Source } from './channels.ts';
+import { refundEvidence } from './stripe-evidence.ts';
 
 export type Sources = { providers: Gateway[]; channels: Source[] };
 export type Outcome = { state: 'failed' | 'succeeded'; receipt: string | null };
@@ -18,13 +19,17 @@ type Payment = {
   payee: string;
   live: boolean;
 };
-type Handle = { send: () => Promise<unknown>; query: () => Promise<Outcome | null> };
+type Handle = {
+  prepare?: () => Promise<unknown>;
+  send: () => Promise<unknown>;
+  query: () => Promise<Outcome | null>;
+};
 
 function stripeHandle(g: Gateway, p: Payment, id: string, cents: string): Handle {
   const metadata = { tenant: p.tenant, merchant: p.merchant, buyer: p.buyer, topup: p.topup, partial: id };
   return {
+    prepare: () => verifyAccount(g),
     async send() {
-      await verifyAccount(g);
       return g.stripe.refunds.create(
         { payment_intent: p.trade, amount: Number(cents), metadata },
         { idempotencyKey: `accthub-partial-${id}`, maxNetworkRetries: 0 }
@@ -32,10 +37,8 @@ function stripeHandle(g: Gateway, p: Payment, id: string, cents: string): Handle
     },
     async query() {
       await verifyAccount(g);
-      const page = await g.stripe.refunds.list({ payment_intent: p.trade, limit: 100 });
-      const found = page.data.filter((r) => r.metadata?.partial === id);
-      if (found.length !== 1) return null;
-      const r = found[0];
+      const r = await refundEvidence(g, p.trade, 'partial', id);
+      if (!r) return null;
       if (
         !r.id.startsWith('re_') ||
         r.object !== 'refund' ||

@@ -173,7 +173,9 @@ it.each(['TRC20', 'ERC20', 'BEP20'] as const)(
       deposit: hash,
     });
     const poll = async () => {
-      await db.execute(sql`UPDATE usdt_returns SET next_check=now() WHERE topup=${row.id}`);
+      await db.execute(
+        sql`UPDATE usdt_returns SET next_check=now() WHERE topup=${row.id} AND resolved_at IS NULL`
+      );
       await pollUsdt(db, config);
     };
     mode = 'mismatch';
@@ -191,6 +193,9 @@ it.each(['TRC20', 'ERC20', 'BEP20'] as const)(
     await start();
     await poll();
     expect(postCount).toBe(1);
+    await expect(
+      db.execute(sql`update usdt_returns set state=state where topup=${row.id}`)
+    ).rejects.toThrow();
     expect(await balance(db, tenant, 'usdt_refund_pending')).toBe(0n);
     expect(await balance(db, tenant, `wallet:${buyer}`)).toBe(mode === 'failed' ? 7250n : 0n);
     expect((await inspect(db, tenant)).count).toBe(0);

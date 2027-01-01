@@ -101,7 +101,11 @@ it('异步终态先到仍按业务时间还原时间线，隔离跨租户及错�
     VALUES (${tenant},gen_random_uuid(),gen_random_uuid(),${orderId},${sku},'测试',100,25,'claimed',now()-interval '1 day',now())`);
   await enqueue(db, other, `reserved:${orderId}`, { orderId, state: 'reserved' });
   await enqueue(db, tenant, `claimed:${orderId}`, { orderId, state: 'claimed' });
-  expect(await dueTenants(db)).toEqual(expect.arrayContaining([tenant, other]));
+  // 同库还可能有其他回归场景的待办。只前移本例的两条记录，显式核对批次上限和最老优先。
+  await client`update jobs set available_at=case when tenant=${tenant} then timestamp '2001-01-01' else timestamp '2001-01-02' end
+    where tenant in (${tenant},${other})`;
+  expect(await dueTenants(db, 1)).toEqual([tenant]);
+  expect(await dueTenants(db, 2)).toEqual([tenant, other]);
   expect(await processNext(db, other)).toBe('dead');
   expect(await processNext(db, tenant)).toBe('done');
   await enqueue(db, tenant, `reserved:${orderId}`, { orderId, state: 'reserved' });

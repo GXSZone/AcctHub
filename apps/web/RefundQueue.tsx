@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
+import { externalProviders } from '../../packages/contracts/payment-policy';
 import { formatCny } from '../../packages/money';
-import { askDecision } from './decision';
+import { openConfirm } from './classic/src/components/ConfirmDialog';
 import { Notice, type Props, post } from './fields';
 import { type RefundSale, refundProgress } from './refund-progress';
 import { api, issue } from './shop';
@@ -30,6 +31,12 @@ const labels = {
     wallet: '已退钱包',
     accept: '同意改退钱包，放弃原路退款',
     approve: '批准原路退款',
+    retryOriginal: '已核实上次失败，重新申请原退',
+    walletQuestion: '改退店铺钱包？',
+    walletConsent: '确认后，这笔款项将退到本店钱包，原支付渠道不再退款。',
+    walletAction: '同意改退钱包',
+    channelAction: '提交原退',
+    queued: '已冻结，等待发送',
     confirm: '确认执行此操作？',
     late: '迟到或重复付款',
   },
@@ -56,6 +63,12 @@ const labels = {
     wallet: '已退錢包',
     accept: '同意改退錢包，放棄原路退款',
     approve: '批准原路退款',
+    retryOriginal: '已確認上次失敗，重新申請原路退款',
+    walletQuestion: '改退店鋪錢包？',
+    walletConsent: '確認後，款項會退至本店錢包，原付款管道將不再退款。',
+    walletAction: '同意改退錢包',
+    channelAction: '提交原路退款',
+    queued: '已凍結，等待傳送',
     confirm: '確認執行此操作？',
     late: '延遲或重複付款',
   },
@@ -82,6 +95,13 @@ const labels = {
     wallet: 'Returned to wallet',
     accept: 'Accept wallet instead and waive original refund',
     approve: 'Approve original refund',
+    retryOriginal: 'Confirm previous failure and retry original refund',
+    walletQuestion: 'Refund to this store’s wallet?',
+    walletConsent:
+      'The refund will go to this store’s wallet. You will no longer receive it through the original payment method.',
+    walletAction: 'Accept wallet refund',
+    channelAction: 'Submit refund',
+    queued: 'Reserved, awaiting submission',
     confirm: 'Confirm this action?',
     late: 'Late or duplicate payment',
   },
@@ -108,6 +128,12 @@ const labels = {
     wallet: '残高に返金済み',
     accept: '元の決済方法への返金を放棄し残高で受け取る',
     approve: '元の決済方法への返金を承認',
+    retryOriginal: '前回の失敗を確認して元の決済方法へ再申請',
+    walletQuestion: '店舗の残高に返金しますか？',
+    walletConsent: '同意すると、この店舗の残高に返金されます。元のお支払い方法には返金されません。',
+    walletAction: '残高への返金に同意',
+    channelAction: '返金を申請',
+    queued: '確保済み、送信待ち',
     confirm: '実行しますか？',
     late: '遅延・重複決済',
   },
@@ -134,6 +160,12 @@ const labels = {
     wallet: '지갑 환불 완료',
     accept: '원 결제 환불 포기 및 지갑 환불 동의',
     approve: '원 결제 환불 승인',
+    retryOriginal: '이전 실패 확인 후 원 결제 환불 재신청',
+    walletQuestion: '매장 지갑으로 환불할까요?',
+    walletConsent: '동의하면 이 매장 지갑으로 입금되며 원래 결제 수단으로 환불되지 않습니다.',
+    walletAction: '지갑 환불에 동의',
+    channelAction: '환불 요청',
+    queued: '금액 보류 중, 전송 대기',
     confirm: '진행할까요?',
     late: '지연 또는 중복 결제',
   },
@@ -145,7 +177,9 @@ const refunds = z.array(
   z.object({
     payment: z.uuid(),
     receipt: z.uuid(),
-    provider: z.enum(['stripe', 'alipay', 'epay', 'usdt']),
+    attempt: z.uuid().nullable(),
+    sentAt: z.string().nullable(),
+    provider: z.enum(externalProviders),
     cents: z.string(),
     created: z.string(),
     resolvedAt: z.string().nullish(),
@@ -179,22 +213,25 @@ export function RefundQueue({
     gcTime: 0,
     queryFn: ({ signal }) =>
       api(refunds, session, checkout ? `/refunds?checkout=${checkout}` : '/refunds', { signal }),
-    refetchInterval:
-      import.meta.env.MODE === 'demo'
-        ? false
-        : (q) =>
-            q.state.data?.some((r) => r.status === 'processing' || r.status === 'waiting') ? 15000 : false,
+    refetchInterval: (q) =>
+      q.state.data?.some((r) => r.status === 'processing' || r.status === 'waiting')
+        ? q.state.dataUpdateCount < 4
+          ? 2500
+          : 15000
+        : false,
   });
   const action = useMutation({
+    meta: { affectsSale: true },
     mutationFn: async (r: z.infer<typeof refunds>[number]) => {
       const ok = z.object({ ok: z.literal(true) });
       if (r.own) return api(ok, session, `/refunds/${r.payment}/wallet`, post({}));
-      if (r.provider === 'usdt') return api(ok, session, '/usdt/refund', post({ id: r.receipt }));
+      const retryOf = r.status === 'failed' ? r.attempt : undefined;
+      if (r.provider === 'usdt') return api(ok, session, '/usdt/refund', post({ id: r.receipt, retryOf }));
       return api(
         z.object({ state: z.string() }),
         session,
         `/returns/${r.receipt}/start?provider=${r.provider}`,
-        post({ reason: `收银台退款 ${r.payment}` })
+        post({ reason: `收银台退款 ${r.payment}`, retryOf })
       );
     },
     onSettled: async () => {
@@ -250,24 +287,32 @@ export function RefundQueue({
         {t.refresh}
       </button>
       {list.data.map((r) => {
-        const label = r.own ? w.accept : w.approve;
-        const value = `${r.provider} · ¥${formatCny(BigInt(r.cents))}`;
+        const label = r.own ? w.accept : r.status === 'failed' ? w.retryOriginal : w.approve;
+        const provider = { stripe: 'Stripe', alipay: 'Alipay', epay: 'Epay', usdt: 'USDT' }[r.provider];
+        const value = `${provider} · ¥${formatCny(BigInt(r.cents))}`;
         return (
           <article key={r.payment}>
-            <b>
-              {r.title} · {value} · {w[r.status]}
+            <b aria-live="polite">
+              {r.title} · {value} · {r.status === 'processing' && !r.sentAt ? w.queued : w[r.status]}
             </b>
             <p>
               {r.orderId ?? w.late} · {new Date(r.created).toLocaleString(lang)}
               {r.resolvedAt && <> → {new Date(r.resolvedAt).toLocaleString(lang)}</>}
             </p>
-            <small>{r.receipt}</small>
-            {!readOnly && r.status === 'waiting' && (
+            <small className="block break-all">{r.receipt}</small>
+            {!readOnly && (r.status === 'waiting' || (r.status === 'failed' && r.attempt)) && (
               <button
                 type="button"
                 disabled={action.isPending}
                 onClick={async () => {
-                  if (await askDecision([value, label, w.confirm].join('\n'))) action.mutate(r);
+                  const approved = await openConfirm({
+                    title: r.own ? w.walletQuestion : label,
+                    description: r.own ? w.walletConsent : w.confirm,
+                    detail: `${r.title}\n${value}\n${r.orderId ?? r.receipt}`,
+                    confirmLabel: r.own ? w.walletAction : w.channelAction,
+                    tone: 'danger',
+                  });
+                  if (approved) action.mutate(r);
                 }}
               >
                 {label}

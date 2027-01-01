@@ -33,6 +33,7 @@ export default {
   unknown: '本次操作的结果尚未确认。请重试原请求，不要重复下单。',
   SOLD_OUT: '已售罄',
   REQUEST_CHANGED: '请求内容有变，请先核对订单。',
+  FEE_UNAVAILABLE: '该渠道的手续费待核实。如有待付订单，请先取消预留，再换用其他支付方式。',
   PRICE_CHANGED: '价格已更新，请重新确认。',
   ORDER_FINAL: '订单状态已更新，请核对订单。',
   INSUFFICIENT: '钱包余额不足',

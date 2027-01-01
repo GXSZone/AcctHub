@@ -12,6 +12,7 @@ const LazyProductRestockBox = lazy(() =>
 import type { Restriction } from '../../../../../../packages/contracts/payment-policy';
 import { fmt, useI18n } from '../../i18n';
 import { cartText } from '../../i18n/cart';
+import { fundsText } from '../../i18n/funds';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { useDisplayCurrency } from '../../lib/currency';
@@ -30,7 +31,10 @@ interface ProductPaymentSectionProps {
   validatingCoupon: boolean;
   retailUnitPrice: number;
   quantity: number;
-  totalSaved: number;
+  itemSavings: number;
+  couponOff: number;
+  selectionCharge: number;
+  walletUsed: number;
   promoUsedPreview?: number;
   totalAmount: number;
   paymentFeeRatePct?: number;
@@ -66,7 +70,10 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
   validatingCoupon,
   retailUnitPrice,
   quantity,
-  totalSaved,
+  itemSavings,
+  couponOff,
+  selectionCharge,
+  walletUsed,
   promoUsedPreview = 0,
   totalAmount,
   paymentFeeRatePct = 0,
@@ -89,10 +96,12 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
   onRestockSubscribe,
 }: ProductPaymentSectionProps) {
   const sf = useStorefrontI18n();
-  const reasons = cartText[useI18n().locale];
+  const { locale } = useI18n();
+  const reasons = cartText[locale];
   const rf = useRiskControlI18n();
   const { formatMoneyFixed } = useDisplayCurrency();
   const finalPayAmount = payableWithFee ?? totalAmount;
+  const externalAmount = Math.max(0, Math.round((finalPayAmount - walletUsed) * 100) / 100);
   return (
     <>
       <fieldset className="border-0 p-0 min-w-0" aria-label={sf.paymentMethodTitle}>
@@ -106,7 +115,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
           {availablePayments.map((pm, idx) => {
             const isBalance = pm.id === 'balance';
             const active = paymentMethod === pm.id;
-            const channelName = pm.name.replace(/（.*?）/g, '').trim();
+            const channelName = isBalance ? sf.payBalanceName : pm.name.replace(/（.*?）/g, '').trim();
             return (
               <button
                 key={pm.id}
@@ -135,7 +144,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
                 }}
                 aria-pressed={active}
                 data-payment-method={pm.id}
-                className="group px-3.5 py-3 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-2.5"
+                className="group min-w-0 px-3 py-3 rounded-xl border text-left cursor-pointer transition-colors flex items-center justify-between gap-2"
                 style={{
                   borderColor: active ? 'var(--accent)' : 'var(--border-color)',
                   backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -210,6 +219,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
             id="order-coupon"
             type="text"
             value={couponInput}
+            disabled={submitting}
             aria-invalid={couponError ? 'true' : undefined}
             aria-describedby={couponError ? 'order-coupon-err' : undefined}
             onChange={(e) => onCouponInputChange(e.target.value.toUpperCase())}
@@ -222,11 +232,12 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
               }
             }}
             placeholder={sf.couponPlaceholder}
-            className="acct-input font-mono-num text-xs flex-1"
+            className="acct-input min-w-0 font-mono-num text-xs flex-1"
           />
           <button
             type="button"
-            disabled={validatingCoupon || !couponInput.trim()}
+            aria-busy={validatingCoupon}
+            disabled={submitting || validatingCoupon || !couponInput.trim()}
             onClick={onApplyCoupon}
             className="px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-45 inline-flex items-center gap-1"
             style={{
@@ -257,7 +268,8 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
       </div>
 
       <div
-        className="p-3.5 rounded-xl border space-y-1.5 text-xs"
+        data-price-summary
+        className="p-3.5 rounded-xl border space-y-2 text-xs [&>div]:gap-3 [&>div>span:first-child]:min-w-0 [&>div>span:first-child]:[overflow-wrap:anywhere] [&>div>span:last-child]:shrink-0"
         style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
       >
         <div className="flex items-center justify-between" style={{ color: 'var(--ink-secondary)' }}>
@@ -266,10 +278,24 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
           </span>
           <span className="font-mono-num">{formatMoneyFixed(retailUnitPrice * quantity)}</span>
         </div>
-        {totalSaved > 0 && (
+        {itemSavings > 0 && (
           <div className="flex items-center justify-between" style={{ color: 'var(--success)' }}>
             <span>{agentTier ? `${agentTier.name} · ${sf.discountSavedLabel}` : sf.discountSavedLabel}</span>
-            <span className="font-mono-num font-semibold">-{formatMoneyFixed(totalSaved)}</span>
+            <span className="font-mono-num font-semibold">-{formatMoneyFixed(itemSavings)}</span>
+          </div>
+        )}
+        {selectionCharge > 0 && (
+          <div className="flex items-center justify-between text-[var(--ink-secondary)]">
+            <span>{sf.selectionCharge}</span>
+            <span className="font-mono-num">+{formatMoneyFixed(selectionCharge)}</span>
+          </div>
+        )}
+        {couponOff > 0 && appliedCoupon && (
+          <div className="flex items-center justify-between text-[var(--success)]">
+            <span>
+              {sf.couponDiscount} · {appliedCoupon.code}
+            </span>
+            <span className="font-mono-num font-semibold">-{formatMoneyFixed(couponOff)}</span>
           </div>
         )}
         {promoUsedPreview > 0 && (
@@ -293,6 +319,18 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
             {formatMoneyFixed(finalPayAmount)}
           </span>
         </div>
+        {walletUsed > 0 && (
+          <>
+            <div className="flex items-center justify-between text-[var(--ink-secondary)]">
+              <span>{fundsText[locale][0]}</span>
+              <span className="font-mono-num">{formatMoneyFixed(walletUsed)}</span>
+            </div>
+            <div className="flex items-center justify-between font-medium">
+              <span>{fundsText[locale][1]}</span>
+              <span className="font-mono-num">{formatMoneyFixed(externalAmount)}</span>
+            </div>
+          </>
+        )}
         {paymentMethod === 'balance' && user && (
           <div
             className="text-[11px] font-mono-num pt-0.5"
@@ -357,6 +395,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
           data-guest-submit={user ? undefined : ''}
           disabled={
             submitting ||
+            validatingCoupon ||
             balanceInsufficient ||
             !availablePayments.some((method) => method.id === paymentMethod)
           }
@@ -366,7 +405,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
           {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
           {balanceInsufficient
             ? sf.insufficientBalanceBtn
-            : `${sf.checkoutBtnPrefix} · ${formatMoneyFixed(finalPayAmount)}`}
+            : `${walletUsed > 0 ? fundsText[locale][1] : sf.checkoutBtnPrefix} · ${formatMoneyFixed(externalAmount)}`}
         </button>
       )}
     </>
@@ -375,8 +414,8 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
 
 function PaymentMethodIcon({ id }: { id: string }) {
   if (id === 'balance') return <Wallet className="w-3.5 h-3.5" />;
-  if (id === 'alipay_f2f') return <QrCode className="w-3.5 h-3.5" />;
+  if (id === 'alipay') return <QrCode className="w-3.5 h-3.5" />;
   if (id.startsWith('usdt_')) return <Coins className="w-3.5 h-3.5" />;
-  if (id === 'epay' || false) return <Zap className="w-3.5 h-3.5" />;
+  if (id.startsWith('epay_')) return <Zap className="w-3.5 h-3.5" />;
   return <CreditCard className="w-3.5 h-3.5" />;
 }

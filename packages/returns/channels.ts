@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { merchants } from '../alipay/gateway.ts';
 import type { Merchant } from '../alipay/index.ts';
 import { type Gateway, gateways, signed, verifySigned } from '../epay/index.ts';
-import { useOriginalFunds } from '../finance/refund-routing.ts';
+import { originalFunds, settleOriginal } from '../finance/refund-routing.ts';
 import { post } from '../ledger/index.ts';
 import { formatCny, parseCny } from '../money/index.ts';
 import { ReturnConflict } from './index.ts';
@@ -21,6 +21,7 @@ export type Row = Actor & {
   request_no: string;
   state: string;
 };
+type Attempt = Row & { attempt: string; sent_at: string | null };
 export type Source = {
   partialRefunds?: boolean;
   tenant: string;
@@ -151,46 +152,57 @@ export async function channelList(db: Db, all: Source[], id: string | null) {
   );
   return db.execute(sql`SELECT p.id,p.cents::text,a.email,p.paid_at AS at,coalesce(r.state,'available') AS state,r.reason,r.refund_id AS receipt
  FROM (${records}) p JOIN accounts a ON a.tenant=p.tenant AND a.buyer=p.buyer
- LEFT JOIN channel_returns r ON r.tenant=p.tenant AND r.provider=p.provider AND r.topup=p.id
+ LEFT JOIN latest_refund_attempts f ON f.tenant=p.tenant AND f.provider=p.provider AND f.topup=p.id
+ LEFT JOIN channel_returns r ON r.attempt=f.attempt AND r.tenant=f.tenant
  WHERE (${id}::uuid IS NULL OR p.id=${id})
  ORDER BY (r.state='unknown') DESC NULLS LAST,p.paid_at DESC,p.id LIMIT 50`);
 }
 
-async function verify(db: Db, g: Source, row: Row) {
+async function dispatch(db: Db, g: Source, row: Attempt) {
+  if (row.sent_at || row.state !== 'unknown') return false;
+  const [claimed] = await db.execute(sql`update channel_returns set sent_at=clock_timestamp()
+ where tenant=${row.tenant} and provider=${g.provider} and merchant=${g.merchant} and attempt=${row.attempt}
+ and sent_at is null and state='unknown' returning attempt`);
+  if (!claimed) return false;
+  await g.send(row).catch(() => null);
+  return true;
+}
+
+async function verify(db: Db, g: Source, row: Attempt) {
   if (row.state !== 'unknown') return row.state;
+  if (await dispatch(db, g, row)) return 'unknown';
   // 创建响应只说明申请发出。凭原申请号复核，查无记录、验签或金额不符一律冻结待核。
   const result = await g.query(row).catch(() => null);
   if (!result) return 'unknown';
   return db.transaction(async (tx) => {
     const [changed] =
       await tx.execute(sql`UPDATE channel_returns SET refund_id=${result.receipt},state=${result.state},resolved_at=clock_timestamp()
- WHERE tenant=${row.tenant} AND provider=${g.provider} AND merchant=${g.merchant} AND topup=${row.topup} AND state='unknown' RETURNING topup`);
+ WHERE tenant=${row.tenant} AND provider=${g.provider} AND merchant=${g.merchant} AND attempt=${row.attempt} AND state='unknown' AND sent_at is not null RETURNING topup`);
     if (!changed) {
       const [current] = await tx.execute<{ state: string }>(
-        sql`SELECT state FROM channel_returns WHERE tenant=${row.tenant} AND provider=${g.provider} AND topup=${row.topup}`
+        sql`SELECT state FROM channel_returns WHERE tenant=${row.tenant} AND provider=${g.provider} AND attempt=${row.attempt}`
       );
       return current.state;
     }
-    const ok = result.state === 'succeeded';
-    await post(
-      tx,
-      row.tenant,
-      `${g.provider}_${ok ? 'paid' : 'release'}:${row.topup}`,
-      `${g.provider}_refund_pending`,
-      ok ? `${g.provider}_clearance` : `wallet:${row.buyer}`,
-      BigInt(row.cents)
-    );
+    await settleOriginal(tx, g.provider, row, result.state === 'succeeded');
     return result.state;
   });
 }
 export async function checkChannel(db: Db, g: Source, id: string) {
   const [row] =
-    await db.execute<Row>(sql`SELECT r.* FROM channel_returns r JOIN (${paid(g)}) t ON t.id=r.topup AND t.tenant=r.tenant AND t.merchant=r.merchant
+    await db.execute<Attempt>(sql`SELECT r.* FROM latest_refund_attempts l join channel_returns r on l.tenant=r.tenant and l.attempt=r.attempt and l.provider=r.provider JOIN (${paid(g)}) t ON t.id=r.topup AND t.tenant=r.tenant AND t.merchant=r.merchant
  WHERE r.provider=${g.provider} AND r.topup=${id}`);
   if (!row) throw new ReturnConflict();
   return verify(db, g, row);
 }
-export async function channelReturn(db: Db, all: Source[], actor: Actor, id: string, reason?: string) {
+export async function channelReturn(
+  db: Db,
+  all: Source[],
+  actor: Actor,
+  id: string,
+  reason?: string,
+  retryOf?: string
+) {
   const g = all.find((item) => item.tenant === actor.tenant);
   if (!g) throw new ReturnConflict();
   const [origin] = await db.execute<{ merchant: string }>(
@@ -202,7 +214,22 @@ export async function channelReturn(db: Db, all: Source[], actor: Actor, id: str
   );
   if (!source) throw new ReturnConflict();
   if (reason === undefined) return checkChannel(db, source, id);
-  const row = await db.transaction(async (tx) => {
+  const row = await reserveChannelReturn(db, source, actor, id, reason, retryOf);
+  if (!row) return checkChannel(db, source, id);
+  await dispatch(db, source, row);
+  return 'unknown';
+}
+
+export async function reserveChannelReturn(
+  db: Db,
+  source: Source,
+  actor: Actor,
+  id: string,
+  reason: string,
+  retryOf?: string
+) {
+  if (actor.tenant !== source.tenant) throw new ReturnConflict();
+  return db.transaction(async (tx) => {
     const [payment] = await tx.execute<{ buyer: string; cents: string; trade_no: string }>(
       sql`${paid(source)} AND t.id=${id} FOR UPDATE`
     );
@@ -212,35 +239,31 @@ export async function channelReturn(db: Db, all: Source[], actor: Actor, id: str
       await tx.execute(sql`SELECT 1 FROM ledger_entries WHERE tenant=${actor.tenant} AND event=${`${source.provider}:${id}`}
  AND debit=${`${source.provider}_clearance`} AND credit=${wallet} AND cents=${payment.cents}`);
     if (!entry) throw new ReturnConflict();
+    const route = await originalFunds(tx, actor.tenant, source.provider, id, payment.buyer, retryOf);
+    if (!route) throw new ReturnConflict();
+    if (route === 'existing') return null;
     const [created] =
-      await tx.execute<Row>(sql`INSERT INTO channel_returns(provider,tenant,merchant,buyer,actor,topup,trade_no,cents,reason)
- VALUES(${source.provider},${actor.tenant},${source.merchant},${payment.buyer},${actor.buyer},${id},${payment.trade_no},${payment.cents},${reason})
- ON CONFLICT(provider,topup) DO NOTHING RETURNING *`);
-    if (created && !(await useOriginalFunds(tx, actor.tenant, source.provider, id)))
-      throw new ReturnConflict();
-    if (created)
-      await post(
-        tx,
-        actor.tenant,
-        `${source.provider}_hold:${id}`,
-        wallet,
-        `${source.provider}_refund_pending`,
-        BigInt(payment.cents)
-      );
+      await tx.execute<Attempt>(sql`INSERT INTO channel_returns(attempt,previous,provider,tenant,merchant,buyer,actor,topup,trade_no,cents,reason)
+ VALUES(${route.attempt},${retryOf ?? null},${source.provider},${actor.tenant},${source.merchant},${payment.buyer},${actor.buyer},${id},${payment.trade_no},${payment.cents},${reason})
+ RETURNING *`);
+    await post(
+      tx,
+      actor.tenant,
+      `${source.provider}_hold:${created.attempt}`,
+      route.debit,
+      `${source.provider}_refund_pending`,
+      BigInt(payment.cents)
+    );
     return created;
   });
-  if (!row) return checkChannel(db, source, id);
-  // 仅成功占用全额余额的调用可发单一次。后续所有路径只查单。
-  await source.send(row).catch(() => null);
-  return 'unknown';
 }
 export async function recoverChannelReturns(db: Db, all: Source[]) {
   for (const g of all) {
     const rows = await db.execute<{ topup: string }>(sql`WITH due AS (
- SELECT topup FROM channel_returns WHERE tenant=${g.tenant} AND provider=${g.provider} AND merchant=${g.merchant}
+ SELECT attempt FROM channel_returns WHERE tenant=${g.tenant} AND provider=${g.provider} AND merchant=${g.merchant}
  AND resolved_at IS NULL AND next_check<=clock_timestamp() ORDER BY next_check,topup LIMIT 8 FOR UPDATE SKIP LOCKED)
  UPDATE channel_returns r SET attempts=attempts+1,next_check=clock_timestamp()+interval '2 minutes'*least(15,attempts+1)
- FROM due WHERE r.topup=due.topup AND r.provider=${g.provider} RETURNING r.topup`);
-    await Promise.all(rows.map((row) => checkChannel(db, g, row.topup)));
+ FROM due WHERE r.attempt=due.attempt AND r.provider=${g.provider} RETURNING r.topup`);
+    for (const row of rows) await checkChannel(db, g, row.topup);
   }
 }

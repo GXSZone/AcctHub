@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
 import { formatCny, parseCny } from '../money/index.ts';
-import { receive } from '../store/tenders.ts';
+import { receiptScope, receive, registerReceipt } from '../store/tenders.ts';
 
 type Db = PostgresJsDatabase;
 type Owner = { tenant: string; buyer: string };
@@ -63,10 +63,11 @@ export async function create(
   cents: string
 ) {
   if (g.tenant !== tenant || !g.active) throw new InvalidReceipt();
-  const [fresh] =
-    await db.execute<Topup>(sql`INSERT INTO alipay_topups(tenant,buyer,merchant,request_id,cents,app_id,seller_id)
+  const [fresh] = await registerReceipt(db, { tenant, buyer }, requestId, async (receipt) =>
+    receipt.execute<Topup>(sql`INSERT INTO alipay_topups(tenant,buyer,merchant,request_id,cents,app_id,seller_id)
    VALUES(${tenant},${buyer},${g.merchant},${requestId},${cents},${g.app},${g.seller})
-   ON CONFLICT(tenant,buyer,request_id) DO NOTHING RETURNING ${columns}`);
+   ON CONFLICT(tenant,buyer,request_id) DO NOTHING RETURNING ${columns}`)
+  );
   if (!fresh) {
     const [prior] = await db.execute<Topup>(sql`SELECT ${columns} FROM alipay_topups
        WHERE tenant=${tenant} AND buyer=${buyer} AND request_id=${requestId}`);
@@ -158,7 +159,7 @@ export async function check(db: Db, all: Merchant[], actor: Owner, id: string) {
   const raw = await g.call('query', { out_trade_no: id });
   return confirm(db, g, raw, id);
 }
-export async function list(db: Db, { tenant, buyer }: Owner) {
-  return db.execute(sql`SELECT id,cents::text,state FROM alipay_topups WHERE tenant=${tenant} AND buyer=${buyer}
+export async function list(db: Db, owner: Owner, view: 'channel' | 'wallet') {
+  return db.execute(sql`SELECT id,cents::text,state FROM alipay_topups WHERE ${receiptScope(owner, view)}
    ORDER BY created_at DESC,id LIMIT 50`);
 }

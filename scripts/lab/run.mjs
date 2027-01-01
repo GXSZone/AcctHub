@@ -65,6 +65,13 @@ try {
     '{\n admin off\n local_certs\n auto_https disable_redirects\n}\nhttps://main.test {\n reverse_proxy api:3100\n}\n';
   for (const [name, spec] of Object.entries(specs)) {
     for (const [key, value] of Object.entries(spec.env)) {
+      if (key === 'STORE_PAYMENT_FEES') {
+        shared.STORE_PAYMENT_FEES = JSON.stringify([
+          ...JSON.parse(shared.STORE_PAYMENT_FEES ?? '[]'),
+          ...JSON.parse(value),
+        ]);
+        continue;
+      }
       assert(
         /^(STATEMENT_|PAYOUT_|STRIPE_|ALIPAY_|EPAY_|USDT_|COINGECKO_|UPSTREAM_)[A-Z_]+$/.test(key) &&
           typeof value === 'string' &&

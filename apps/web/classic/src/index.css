@@ -847,6 +847,23 @@ dialog.acct-dialog.acct-drawer[open]:where(:not([data-closing])) {
   bottom: var(--support-bottom);
   max-width: calc(100vw - 2.5rem);
 }
+/* 窄侧栏的付款操作靠近右侧。保留客服入口和无障碍名称，给提交按钮留出点击空间。 */
+@media (min-width: 1024px) and (max-width: 1535px) {
+  body:has([data-price-summary]) .acct-support {
+    right: max(0.25rem, env(safe-area-inset-right));
+  }
+  body:has([data-price-summary]) .acct-support > button {
+    width: 2.75rem;
+    padding-inline: 0;
+  }
+  body:has([data-price-summary]) .acct-support > button > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 #acct-floating-support-panel {
   max-height: min(75dvh, calc(100dvh - var(--support-bottom) - 4.5rem));
 }

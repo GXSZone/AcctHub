@@ -57,7 +57,7 @@ export function installEpay(app: App, db: Db, all: Gateway[] = gateways()) {
   app.get('/api/epay', async (c) =>
     c.json({
       enabled: all.some((entry) => entry.tenant === c.get('actor').tenant && entry.active && !entry.platform),
-      items: await list(db, c.get('actor')),
+      items: await list(db, c.get('actor'), 'channel'),
     })
   );
   app.post('/api/epay', async (c) => {

@@ -1,7 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { formatCny } from '../../packages/money';
-import type { Person } from './auth';
 import { Notice, type Props, post } from './fields';
 import { referralText } from './referralText';
 import { api, issue } from './shop';
@@ -43,15 +42,14 @@ const creditText = {
     '최근 20건',
   ],
 };
-export function Referral({ t, session, lang, user }: Props & { lang: string; user: Person }) {
+export function Referral({ t, session, lang }: Props & { lang: string }) {
   const [title, due, rate, help, history] = creditText[lang as keyof typeof creditText] ?? creditText.en;
   const w = referralText(lang);
   const query = useQuery({
-    queryKey: ['referrals', user.slug, user.email],
+    queryKey: ['referrals'],
     queryFn: ({ signal }) =>
       api(
         z.object({
-          invite: z.uuid(),
           credit: z.string(),
           pending: z.string(),
           creditBps: z.int(),
@@ -80,50 +78,34 @@ export function Referral({ t, session, lang, user }: Props & { lang: string; use
       await query.refetch();
     },
   });
-  const copy = useMutation({ mutationFn: async (url: string) => navigator.clipboard.writeText(url) });
   if (query.error) return <p role="alert">{t[issue(query.error)]}</p>;
   if (!query.data) return <p>{t.busy}</p>;
-  const { invite, count, bps, credit, creditBps, pending, version, lines } = query.data;
-  const url = new URL('/', location.origin);
-  url.searchParams.set('shop', user.slug);
-  url.searchParams.set('invite', invite);
+  const { count, bps, credit, creditBps, pending, version, lines } = query.data;
   return (
     <section>
       <h2>{w.title}</h2>
       <p>
         {w.count} · {count}
       </p>
-      <div className="inline">
-        <input readOnly value={url.href} aria-label={w.title} onFocus={(e) => e.currentTarget.select()} />
-        <button type="button" onClick={() => copy.mutate(url.href)}>
-          {copy.isSuccess ? t.copied : t.copyCode}
+
+      <p>{w.hint}</p>
+      <form
+        key={bps}
+        className="inline"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(Number(new FormData(e.currentTarget).get('bps')));
+        }}
+      >
+        <label>
+          {t.bps}
+          <input name="bps" type="number" min={0} max={10000} required defaultValue={bps} />
+        </label>
+        <button type="submit" disabled={save.isPending}>
+          {t.save}
         </button>
-      </div>
-      {copy.error && <p role="alert">{t.retry}</p>}
-      {user.role === 'admin' ? (
-        <>
-          <p>{w.hint}</p>
-          <form
-            key={bps}
-            className="inline"
-            onSubmit={(e) => {
-              e.preventDefault();
-              save.mutate(Number(new FormData(e.currentTarget).get('bps')));
-            }}
-          >
-            <label>
-              {t.bps}
-              <input name="bps" type="number" min={0} max={10000} required defaultValue={bps} />
-            </label>
-            <button type="submit" disabled={save.isPending}>
-              {t.save}
-            </button>
-          </form>
-          <Notice result={save} t={t} />
-        </>
-      ) : user.role === 'agent' ? (
-        <p>{bps > 0 ? `${t.bps} · ${bps / 100}%` : w.none}</p>
-      ) : null}
+      </form>
+      <Notice result={save} t={t} />
       <h3>
         {title} · ¥{formatCny(BigInt(credit))}
       </h3>
@@ -133,31 +115,24 @@ export function Referral({ t, session, lang, user }: Props & { lang: string; use
         </p>
       )}
       <p>{help}</p>
-      {user.role === 'admin' ? (
-        <>
-          <form
-            key={version}
-            className="inline"
-            onSubmit={(e) => {
-              e.preventDefault();
-              configureCredits.mutate({ version, bps: Number(new FormData(e.currentTarget).get('credit')) });
-            }}
-          >
-            <label>
-              {rate}
-              <input name="credit" type="number" required min={0} max={10000} defaultValue={creditBps} />
-            </label>
-            <button type="submit" disabled={configureCredits.isPending}>
-              {t.save}
-            </button>
-          </form>
-          <Notice t={t} result={configureCredits} />
-        </>
-      ) : (
-        <p>
-          {rate} · {creditBps}
-        </p>
-      )}
+
+      <form
+        key={version}
+        className="inline"
+        onSubmit={(e) => {
+          e.preventDefault();
+          configureCredits.mutate({ version, bps: Number(new FormData(e.currentTarget).get('credit')) });
+        }}
+      >
+        <label>
+          {rate}
+          <input name="credit" type="number" required min={0} max={10000} defaultValue={creditBps} />
+        </label>
+        <button type="submit" disabled={configureCredits.isPending}>
+          {t.save}
+        </button>
+      </form>
+      <Notice t={t} result={configureCredits} />
       {!!lines.length && (
         <details>
           <summary>{history}</summary>

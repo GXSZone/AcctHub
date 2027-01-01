@@ -55,7 +55,7 @@ export function installAlipay(app: App, db: Db, all: Merchant[] = merchants()) {
   app.get('/api/alipay', async (c) =>
     c.json({
       enabled: all.some((entry) => entry.tenant === c.get('actor').tenant && entry.active && !entry.platform),
-      items: await list(db, c.get('actor')),
+      items: await list(db, c.get('actor'), 'channel'),
     })
   );
   app.post('/api/alipay', async (c) => {

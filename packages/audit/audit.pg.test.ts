@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import postgres from 'postgres';
 import { afterAll, expect, it } from 'vitest';
 import { installAudit } from '../../apps/api/audit.ts';
-import { auditCsv } from '../../apps/web/Audit.tsx';
+import { csvRow } from '../../apps/web/csv.ts';
 import type { Actor } from '../store/index.ts';
 import { audit } from './index.ts';
 
@@ -81,7 +81,7 @@ it('审计只允许同租户管理员查看，分页按微秒和业务标识稳�
   });
 });
 it('CSV 引号、换行及公式前缀均按文本转义', () => {
-  expect(auditCsv([['  =1', '\t+2', '"x,y"', 'a\nb']])).toBe(`"'  =1","' +2","""x,y""","a b"`);
+  expect(csvRow(['  =1', '\t+2', '"x,y"', 'a\nb'])).toBe(`"'  =1","' +2","""x,y""","a b"`);
 });
 
 it('跨年度仍可追溯授权读取与轮换，三类密钥同秒同版本不合并，历史记录禁止覆盖', async () => {

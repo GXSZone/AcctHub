@@ -51,10 +51,16 @@ async function fixture(mixed = true, rows: { sku: string; expectedCents: string 
     trade = randomUUID().replaceAll('-', ''),
     topup = randomUUID();
   if (mixed) {
-    const { requestId } = await preparePayment(db, buyerActor, input.requestId, {
-      provider: 'alipay',
-      cents: '7000',
-    });
+    const { requestId } = await preparePayment(
+      db,
+      buyerActor,
+      input.requestId,
+      {
+        provider: 'alipay',
+        cents: '7000',
+      },
+      merchant
+    );
     await client`insert into alipay_topups(id,tenant,buyer,merchant,request_id,cents,state,trade_no,paid_at,app_id,seller_id)
    values(${topup},${tenant},${buyer},${merchant},${requestId},7000,'paid',${trade},now(),${platform},'2088000000000001')`;
     await db.transaction((tx) =>
@@ -281,13 +287,22 @@ it('同商户合并收款，取消释放整组，一笔回执按行分摊费用�
     expect(result).toMatchObject({ requestId: head, expectedCents: '803' });
   await expect(buy(db, a, rows[1])).rejects.toThrow('INVALID');
   await expect(
-    preparePayment(db, a, rows[1].requestId, { provider: 'alipay', cents: '803' })
+    preparePayment(db, a, rows[1].requestId, { provider: 'alipay', cents: '803' }, source.merchant)
   ).rejects.toThrow();
-  await expect(preparePayment(db, a, head, { provider: 'alipay', cents: '501' })).rejects.toThrow();
-  vi.stubEnv('CHECKOUT_FEE_BPS_ALIPAY', '100');
-  const pay = await preparePayment(db, a, head, { provider: 'alipay', cents: '803' }).finally(() =>
-    vi.unstubAllEnvs()
+  await expect(
+    preparePayment(db, a, head, { provider: 'alipay', cents: '501' }, source.merchant)
+  ).rejects.toThrow();
+  vi.stubEnv(
+    'STORE_PAYMENT_FEES',
+    JSON.stringify([{ tenant, provider: 'alipay', merchant: '*', version: 1, bps: 100 }])
   );
+  const pay = await preparePayment(
+    db,
+    a,
+    head,
+    { provider: 'alipay', cents: '803' },
+    source.merchant
+  ).finally(() => vi.unstubAllEnvs());
   const id = randomUUID(),
     trade = randomUUID().replaceAll('-', '');
   await client`insert into alipay_topups(id,tenant,buyer,merchant,request_id,cents,state,trade_no,paid_at,app_id,seller_id)
@@ -333,4 +348,27 @@ it('同商户合并收款，取消释放整组，一笔回执按行分摊费用�
     expect(await inspect(db, tenant)).toMatchObject({ count: 0 });
   }
   expect(await balance(db, tenant, `wallet:${buyer}`)).toBe(0n);
+});
+
+it('分次退款冻结提交后进程退出，恢复任务只发送一次，未知时不重发', async () => {
+  const f = await fixture();
+  const id = randomUUID();
+  const { reservePartial } = await import('./partial.ts');
+  await reservePartial(
+    db,
+    f.owner,
+    f.order,
+    { requestId: id, cents: '5000', expectedRefunded: '0', reason: '冻结后重启' },
+    { providers: [], channels: [f.source] }
+  );
+  expect(f.send).not.toHaveBeenCalled();
+  for (let i = 0; i < 2; i++) {
+    await client`update partial_refunds set next_check=now() where tenant=${f.tenant}`;
+    await Promise.all([recoverPartialRefunds(db, [], [f.source]), f.mount().check(id)]);
+  }
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.send.mock.calls[0][0].cents).toBe('3500');
+  f.resolve('succeeded');
+  expect(await (await f.mount().check(id)).json()).toMatchObject({ refunded: '5000', held: '0' });
+  expect((await inspect(db, f.tenant)).count).toBe(0);
 });

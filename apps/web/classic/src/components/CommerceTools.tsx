@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { lazy, type ReactNode, Suspense, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { journey } from '../../../JourneyText';
 import { getAuthToken } from '../api/http';
+import { invalidateOuterStorefrontQueries } from '../app/query-client';
 import { useI18n } from '../i18n';
 import { dictionary } from './commerce-copy';
 import './commerce-tools.css';
@@ -24,13 +25,28 @@ const Notifications = lazy(() => import('../../../Notifications'));
 const Staff = lazy(() => import('../../../Staff'));
 const Desk = lazy(() => import('../../../Desk'));
 const Supply = lazy(() => import('../../../Supply'));
+const SeatSettings = lazy(() => import('../../../Seats').then((m) => ({ default: m.SeatSettings })));
+const Seats = lazy(() => import('../../../Seats').then((m) => ({ default: m.Seats })));
+const Pricing = lazy(() => import('../../../Pricing').then((m) => ({ default: m.Pricing })));
+const Group = lazy(() => import('../../../Group').then((m) => ({ default: m.Group })));
+const Relations = lazy(() => import('../../../finance').then((m) => ({ default: m.Relations })));
+const Wallet = lazy(() => import('../../../finance').then((m) => ({ default: m.Wallet })));
+const Tiers = lazy(() => import('../../../Tiers').then((m) => ({ default: m.Tiers })));
+const Reversal = lazy(() => import('../../../Reversal').then((m) => ({ default: m.Reversal })));
+const Referral = lazy(() => import('../../../Referral').then((m) => ({ default: m.Referral })));
+const Rotation = lazy(() => import('../../../Rotation').then((m) => ({ default: m.Rotation })));
+const Developer = lazy(() => import('../../../Developer'));
 const groups = {
-  account: ['assets', 'inbox', 'refunds', 'team'],
+  account: ['assets', 'inbox', 'refunds', 'promotions', 'team'],
+  agentApi: ['developer'],
+  billing: ['walletLines'],
+  agents: ['relations', 'levels'],
+  marketing: ['promotions', 'rewards'],
   overview: ['desk'],
   orders: ['operations', 'fulfillment'],
   products: ['supply', 'rules', 'sites'],
-  finance: ['reports', 'statements', 'returns', 'refunds'],
-  settings: ['hooks', 'trading', 'team'],
+  finance: ['reports', 'statements', 'returns', 'refunds', 'reversal'],
+  settings: ['hooks', 'trading', 'team', 'rotation'],
   upstreams: ['upstream'],
 } as const;
 type Tool = (typeof groups)[keyof typeof groups][number];
@@ -39,6 +55,7 @@ export function CommerceTools({
   children,
   primaryLabel,
   enabled = true,
+  buyer,
   support,
   finance,
 }: {
@@ -46,6 +63,7 @@ export function CommerceTools({
   children: ReactNode;
   primaryLabel: string;
   enabled?: boolean;
+  buyer?: string;
   support: (id: string) => void;
   finance?: () => void;
 }) {
@@ -56,6 +74,12 @@ export function CommerceTools({
   const [client] = useState(
     () =>
       new QueryClient({
+        mutationCache: new MutationCache({
+          onSuccess: (_result, _args, _context, mutation) =>
+            mutation.meta?.affectsSale
+              ? invalidateOuterStorefrontQueries({ me: true, catalog: true })
+              : undefined,
+        }),
         defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false } },
       })
   );
@@ -64,26 +88,45 @@ export function CommerceTools({
   const common = { session, lang, t: dictionary[lang] };
   const w = journey(lang);
   const panels = {
+    promotions: (
+      <>
+        <Pricing {...common} admin={area === 'marketing'} />
+        <Group {...common} buyer={buyer} admin={area === 'marketing'} />
+      </>
+    ),
+    levels: <Tiers {...common} />,
+    relations: <Relations {...common} />,
+    rotation: <Rotation {...common} />,
+    walletLines: <Wallet {...common} />,
+    reversal: <Reversal {...common} />,
+    rewards: <Referral {...common} />,
+    developer: <Developer {...common} />,
     team: <Staff {...common} admin={area === 'settings'} showDesk={area === 'account'} />,
     assets: (
-      <Assets
-        expanded
-        {...common}
-        admin={false}
-        due={0}
-        onBuy={(item) => go(`/item/${item.sku}`)}
-        onSupport={support}
-      />
+      <>
+        <Assets
+          expanded
+          {...common}
+          admin={false}
+          due={0}
+          onBuy={(item) => go(`/item/${item.sku}`)}
+          onSupport={support}
+        />
+        <Seats {...common} />
+      </>
     ),
     rules: (
-      <Assets
-        expanded
-        {...common}
-        admin
-        due={0}
-        onBuy={(item) => go(`/item/${item.sku}`)}
-        onSupport={support}
-      />
+      <>
+        <Assets
+          expanded
+          {...common}
+          admin
+          due={0}
+          onBuy={(item) => go(`/item/${item.sku}`)}
+          onSupport={support}
+        />
+        <SeatSettings {...common} />
+      </>
     ),
     inbox: <Notifications expanded {...common} admin={false} />,
     desk: finance && <Desk {...common} onSupport={support} onFinance={finance} />,

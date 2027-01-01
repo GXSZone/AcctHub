@@ -99,16 +99,6 @@ export function ProductCheckoutForm({
   applyCouponRef.current = c.handleApplyCoupon;
   const restockSubRef = useRef(c.handleRestockSubscribe);
   restockSubRef.current = c.handleRestockSubscribe;
-  const setCouponInput = c.setCouponInput;
-  const setCouponError = c.setCouponError;
-
-  const handleCouponInputChange = useCallback(
-    (val: string) => {
-      setCouponInput(val);
-      setCouponError('');
-    },
-    [setCouponError, setCouponInput]
-  );
   const handleApplyCoupon = useCallback(() => {
     void applyCouponRef.current();
   }, []);
@@ -158,7 +148,7 @@ export function ProductCheckoutForm({
   );
 
   const handleFormSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    if (c.submitting) {
+    if (c.submitting || c.validatingCoupon) {
       e.preventDefault();
       return;
     }
@@ -275,51 +265,63 @@ export function ProductCheckoutForm({
           </Suspense>
         )}
 
-        {/* 购买数量 */}
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-xs font-semibold">{sf.quantityTitle}</span>
-            <span className="ml-2 text-[11px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
-              {c.minBuyQty > 1 ? `${fmt(rf.prodMinQtyHint, { min: c.minBuyQty })} · ` : ''}(max {c.maxBuyQty})
-            </span>
+        {/* 单件商品直接标明数量，无需展示两枚禁用的加减按钮。 */}
+        {c.maxBuyQty === 1 ? (
+          <div className="flex items-center justify-between gap-3 text-xs font-semibold">
+            <span>{sf.quantityTitle}</span>
+            <span className="font-mono-num rounded-lg px-3 py-1.5 bg-[var(--bg-subtle)]">{c.quantity}</span>
           </div>
-          <fieldset
-            aria-label={sf.quantityTitle}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowUp' && c.activeSpecStock > 0) {
-                e.preventDefault();
-                c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1));
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                c.setQuantity((q) => Math.max(c.minBuyQty, q - 1));
-              }
-            }}
-            className="inline-flex items-center rounded-xl border overflow-hidden p-0 m-0 min-w-0"
-            style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
-          >
-            <button
-              type="button"
-              disabled={c.quantity <= c.minBuyQty}
-              onClick={() => c.setQuantity((q) => Math.max(c.minBuyQty, q - 1))}
-              className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
-              aria-label={sf.decQtyAria}
+        ) : (
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-xs font-semibold">{sf.quantityTitle}</span>
+              <span className="ml-2 text-[11px] font-mono-num" style={{ color: 'var(--ink-muted)' }}>
+                {c.minBuyQty > 1 ? `${fmt(rf.prodMinQtyHint, { min: c.minBuyQty })} · ` : ''}
+                {fmt(sf.qtyMax, { max: c.maxBuyQty })}
+              </span>
+            </div>
+            <fieldset
+              aria-label={sf.quantityTitle}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp' && c.activeSpecStock > 0) {
+                  e.preventDefault();
+                  c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1));
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  c.setQuantity((q) => Math.max(c.minBuyQty, q - 1));
+                }
+              }}
+              className="inline-flex items-center rounded-xl border overflow-hidden p-0 m-0 min-w-0"
+              style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-canvas)' }}
             >
-              <Minus className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <span aria-live="polite" aria-atomic="true" className="px-4 font-mono-num text-sm font-semibold">
-              {c.quantity}
-            </span>
-            <button
-              type="button"
-              disabled={c.quantity >= c.maxBuyQty || c.activeSpecStock <= 0}
-              onClick={() => c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1))}
-              className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
-              aria-label={sf.incQtyAria}
-            >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </fieldset>
-        </div>
+              <button
+                type="button"
+                disabled={c.quantity <= c.minBuyQty}
+                onClick={() => c.setQuantity((q) => Math.max(c.minBuyQty, q - 1))}
+                className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
+                aria-label={sf.decQtyAria}
+              >
+                <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <span
+                aria-live="polite"
+                aria-atomic="true"
+                className="px-4 font-mono-num text-sm font-semibold"
+              >
+                {c.quantity}
+              </span>
+              <button
+                type="button"
+                disabled={c.quantity >= c.maxBuyQty || c.activeSpecStock <= 0}
+                onClick={() => c.setQuantity((q) => Math.min(c.maxBuyQty, q + 1))}
+                className="min-w-10 min-h-9 px-3 py-1.5 inline-flex items-center justify-center cursor-pointer disabled:opacity-35 touch-manipulation"
+                aria-label={sf.incQtyAria}
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </fieldset>
+          </div>
+        )}
 
         <ProductBulkPromoBox
           maxBuyQty={c.maxBuyQty}
@@ -500,9 +502,7 @@ export function ProductCheckoutForm({
                 />
                 {fundsText[locale][0]} {fmtPrice(c.walletPart)}
                 {c.mixed && (
-                  <span className="w-full text-xs text-[var(--ink-muted)]">
-                    {fundsText[locale][1]} {fmtPrice(c.totalAmount - c.walletPart)} · {fundsText[locale][4]}
-                  </span>
+                  <span className="w-full text-xs text-[var(--ink-muted)]">{fundsText[locale][4]}</span>
                 )}
               </label>
             ) : null
@@ -516,7 +516,10 @@ export function ProductCheckoutForm({
           validatingCoupon={c.validatingCoupon}
           retailUnitPrice={c.retailUnitPrice}
           quantity={c.quantity}
-          totalSaved={c.totalSaved}
+          itemSavings={c.itemSavings}
+          couponOff={c.couponOff}
+          selectionCharge={c.cardSelectFee}
+          walletUsed={c.mixed ? c.walletPart : 0}
           promoUsedPreview={c.promoUsedPreview}
           totalAmount={c.totalAmount}
           paymentFeeRatePct={c.paymentFeeRatePct}
@@ -533,7 +536,7 @@ export function ProductCheckoutForm({
           submitting={c.submitting}
           onSelectPayment={c.setPaymentMethod}
           onOpenAuth={onOpenAuth}
-          onCouponInputChange={handleCouponInputChange}
+          onCouponInputChange={c.setCouponInput}
           onApplyCoupon={handleApplyCoupon}
           onRestockEmailChange={c.setRestockEmail}
           onRestockSubscribe={handleRestockSubscribe}

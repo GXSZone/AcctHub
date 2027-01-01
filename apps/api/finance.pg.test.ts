@@ -61,13 +61,14 @@ it('后台折扣券、批量卡密、审计与对账使用同一租户下的真�
   expect(created.status).toBe(200);
   const { id } = (await created.json()) as { id: string };
   expect(await (await get('manage/coupons')).json()).toMatchObject([{ id, bps: 1000, active: true }]);
-  expect(await (await member.send('quote', { sku, coupon })).json()).toMatchObject({
+  expect(await (await member.send('quote', { sku, coupons: [coupon] })).json()).toMatchObject({
+    selected: coupon,
     price: '451',
     pricing: { discount: '50' },
   });
   expect((await admin.send(`manage/coupons/${id}`, { revision: 0, active: false })).status).toBe(200);
   expect((await admin.send(`manage/coupons/${id}`, { revision: 0, active: true })).status).toBe(409);
-  expect((await member.send('quote', { sku, coupon })).status).toBe(409);
+  expect((await member.send('quote', { sku, coupons: [coupon] })).status).toBe(409);
   const issued = await admin.send('manage/vouchers', { cents: '210', count: 2, prefix: 'X-', note: '测试' });
   expect(issued.status).toBe(200);
   const { codes } = (await issued.json()) as { codes: string[] };

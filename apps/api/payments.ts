@@ -100,7 +100,7 @@ export function installPayments(app: App, db: Db, providers: readonly Gateway[] 
   app.get('/api/topups', async (c) =>
     c.json({
       enabled: providers.some((item) => item.tenant === c.get('actor').tenant),
-      items: await history(db, c.get('actor')),
+      items: await history(db, c.get('actor'), 'channel'),
     })
   );
   app.post('/api/topups', async (c) => {

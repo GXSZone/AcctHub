@@ -3,10 +3,11 @@ import type { Hono } from 'hono';
 import { layout } from '../../packages/contracts/navigation.ts';
 import { uuid } from '../../packages/contracts/store.ts';
 import { batch, batchCommand, cancelListing } from '../../packages/sites/batch.ts';
-import { changes, edit, mappedSlug, settings, slugSchema, storefront } from '../../packages/sites/index.ts';
+import { changes, edit, mappedSlug, settings, slugSchema } from '../../packages/sites/index.ts';
 import { arrange } from '../../packages/sites/navigation.ts';
 import { changeTrading, pauseCommand, trading } from '../../packages/sites/pause.ts';
 import type { Actor } from '../../packages/store/index.ts';
+import { storefront } from '../../packages/store/read.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
 export function installPublicSites(app: App, db: PostgresJsDatabase) {

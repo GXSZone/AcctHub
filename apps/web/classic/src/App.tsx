@@ -1,3 +1,4 @@
+import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { resolveLocalizedField } from '../shared/domain/i18n';
@@ -41,9 +42,36 @@ import { initThemeSync } from './lib/theme';
 import { toast } from './lib/toast';
 import { initDeferredValidationSync } from './lib/uiHelpers';
 import { CatalogPage } from './pages/CatalogPage';
-import { useBootstrapQuery } from './queries/storefront.queries';
+import { useBootstrapQuery, useNoticesQuery } from './queries/storefront.queries';
 import type { Announcement } from './types';
 
+const sessionMessage = {
+  'zh-CN': [
+    '暂时无法确认登录状态',
+    '重新验证',
+    '订单和余额暂未加载。重新验证只会查询登录状态，不会重复下单。',
+  ],
+  'zh-TW': [
+    '暫時無法確認登入狀態',
+    '重新驗證',
+    '訂單和餘額尚未載入。重新驗證只會查詢登入狀態，不會重複下單。',
+  ],
+  en: [
+    'We could not verify your session',
+    'Retry',
+    'Your orders and balance have not loaded. Retrying checks your session without placing another order.',
+  ],
+  ja: [
+    'ログイン状態を確認できません',
+    '再確認',
+    '注文と残高を読み込めませんでした。再確認しても注文は重複しません。',
+  ],
+  ko: [
+    '로그인 상태를 확인할 수 없습니다',
+    '다시 확인',
+    '주문과 잔액을 불러올 수 없습니다. 다시 확인해도 중복 주문되지 않습니다.',
+  ],
+};
 function AppShell() {
   const Banner = host.Banner;
   const { locale, messages: t } = useI18n();
@@ -63,9 +91,25 @@ function AppShell() {
       return;
     document.getElementById('acct-main-content')?.focus({ preventScroll: true });
   }, [pathname, hash]);
-  const bootstrapQuery = useBootstrapQuery(pathname !== '/setup');
-  const bootstrap = bootstrapQuery.data ?? null;
-  const { authScope, privateScope, privateClient, user, awaitingIdentity, actions } = useAppSession();
+  const {
+    authScope,
+    privateScope,
+    privateClient,
+    user,
+    awaitingIdentity,
+    identityError,
+    retryIdentity,
+    retrying,
+    actions,
+  } = useAppSession();
+  const bootstrapQuery = useBootstrapQuery(pathname !== '/setup' && !awaitingIdentity && !identityError);
+  const notices = useNoticesQuery(bootstrapQuery.data?.tenant.slug);
+  const bootstrap = useMemo(() => {
+    const current = bootstrapQuery.data;
+    return current && notices.data
+      ? { ...current, announcements: [...notices.data, ...current.announcements] }
+      : (current ?? null);
+  }, [bootstrapQuery.data, notices.data]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -222,6 +266,30 @@ function AppShell() {
       .catch((err: Error) => toast.error(err.message));
   };
 
+  if (identityError)
+    return (
+      <main className="max-w-lg mx-auto px-4 py-16 sm:py-24">
+        <section role="alert" aria-busy={retrying} className="paper-card p-6 sm:p-8 rounded-2xl space-y-4">
+          <div className="inline-flex items-center justify-center size-11 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+            <ShieldAlert aria-hidden="true" className="size-6" />
+          </div>
+          <h1 className="font-editorial text-2xl font-semibold">{sessionMessage[locale][0]}</h1>
+          <p className="text-sm text-balance leading-relaxed text-[var(--ink-secondary)]">
+            {sessionMessage[locale][2]}
+          </p>
+          <button
+            type="button"
+            className="inline-flex items-center gap-2 cursor-pointer disabled:opacity-60 px-5 py-3 rounded-xl text-sm font-semibold bg-[var(--accent)] text-[var(--bg-canvas-light)] hover:bg-[var(--accent-hover)]"
+            disabled={retrying}
+            onClick={() => void retryIdentity()}
+          >
+            <RefreshCw className={`size-4 ${retrying ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {sessionMessage[locale][1]}
+          </button>
+        </section>
+      </main>
+    );
+  if (awaitingIdentity) return <RouteLoadingFallback />;
   return (
     <TenantProvider bootstrap={bootstrap} isLoading={bootstrapQuery.isLoading} error={bootstrapQuery.error}>
       <div className="min-h-screen flex flex-col">
@@ -240,137 +308,130 @@ function AppShell() {
 
         <div id="acct-main-content" tabIndex={-1} className="flex-1 outline-none">
           <Suspense fallback={<RouteLoadingFallback />}>
-            {awaitingIdentity ? (
-              <RouteLoadingFallback />
-            ) : (
-              <PrivateSession key={privateScope} scope={privateScope} client={privateClient}>
-                {Banner && user && (
-                  <Banner
-                    lang={locale}
-                    session={getAuthToken() ?? ''}
-                    exit={() => {
-                      actions.clearSession();
-                      navigate('/');
-                    }}
-                  />
-                )}
-                <Routes>
-                  <Route
-                    path="/"
-                    element={
-                      <CatalogPage
-                        bootstrap={bootstrap}
-                        user={user}
-                        onOpenSearch={() => setSearchOpen(true)}
-                        onOpenAnnouncements={openAnnouncementsDrawer}
-                        onSelectAnnouncement={openSingleAnnouncement}
-                        onOpenWelcomePopup={() => openWelcomePopup()}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/item/:id"
-                    element={
-                      <ProductDetailPage
-                        bootstrap={bootstrap}
-                        user={user}
-                        onBalanceChange={actions.updateBalanceCache}
-                        onRefreshUser={() => void actions.refreshMe()}
-                        onOpenAuth={() => setAuthOpen(true)}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/cart"
-                    element={
-                      <CartPage user={user} bootstrap={bootstrap} onPaid={() => void actions.refreshMe()} />
-                    }
-                  />
-                  <Route path="/orders" element={<OrdersPage user={user} bootstrap={bootstrap} />} />
-                  <Route path="/2fa" element={<TwoFactorPage user={user} />} />
-                  <Route
-                    path="/account"
-                    element={
-                      <AccountCenterPage
-                        user={user}
-                        bootstrap={bootstrap}
-                        onOpenAuth={() => setAuthOpen(true)}
-                        onRefreshUser={() => void actions.refreshMe()}
-                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/account/:section"
-                    element={
-                      <AccountCenterPage
-                        user={user}
-                        bootstrap={bootstrap}
-                        onOpenAuth={() => setAuthOpen(true)}
-                        onRefreshUser={() => void actions.refreshMe()}
-                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/agent"
-                    element={
-                      <AgentPortalPage
-                        user={user}
-                        bootstrap={bootstrap}
-                        onOpenAuth={() => setAuthOpen(true)}
-                        onRefreshUser={() => void actions.refreshMe()}
-                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                      />
-                    }
-                  />
-                  <Route path="/help" element={<HelpCenterPage />} />
-                  <Route path="/legal/:type" element={<LegalPage />} />
-                  <Route path="/docs" element={<ApiDocsPage user={user} />} />
-                  <Route
-                    path="/sso/callback"
-                    element={<SsoCallbackPage onSuccess={actions.setUserCache} />}
-                  />
-                  <Route
-                    path="/oauth/callback"
-                    element={<OAuthCallbackPage onSuccess={actions.setUserCache} />}
-                  />
-                  <Route
-                    path="/setup"
-                    element={
-                      <SetupPage
-                        onInitialized={async () => {
-                          await Promise.all([actions.refreshMe(), actions.refreshBootstrap()]);
-                        }}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/admin"
-                    element={
-                      isSubDomain || user?.role !== 'admin' ? (
-                        <NotFoundView homeTo="/" />
-                      ) : (
-                        <AdminPage
-                          user={user}
-                          onOpenAuth={() => setAuthOpen(true)}
-                          onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                        />
-                      )
-                    }
-                  />
-                </Routes>
-                {user?.role === 'agent' && (
-                  <Suspense fallback={null}>
-                    <AgentSessionBridge
+            <PrivateSession key={privateScope} scope={privateScope} client={privateClient}>
+              {Banner && (
+                <Banner
+                  lang={locale}
+                  session={getAuthToken() ?? ''}
+                  exit={() => {
+                    actions.clearSession();
+                    navigate('/');
+                  }}
+                />
+              )}
+              <Routes>
+                <Route
+                  path="/"
+                  element={
+                    <CatalogPage
+                      bootstrap={bootstrap}
                       user={user}
-                      welcomePopupOpen={popupState.open}
-                      onSyncUpstreamNotices={setAgentUpstreamNotices}
+                      onOpenSearch={() => setSearchOpen(true)}
+                      onOpenAnnouncements={openAnnouncementsDrawer}
+                      onSelectAnnouncement={openSingleAnnouncement}
+                      onOpenWelcomePopup={() => openWelcomePopup()}
                     />
-                  </Suspense>
-                )}
-              </PrivateSession>
-            )}
+                  }
+                />
+                <Route
+                  path="/item/:id"
+                  element={
+                    <ProductDetailPage
+                      bootstrap={bootstrap}
+                      user={user}
+                      onBalanceChange={actions.updateBalanceCache}
+                      onRefreshUser={() => void actions.refreshMe()}
+                      onOpenAuth={() => setAuthOpen(true)}
+                    />
+                  }
+                />
+                <Route
+                  path="/cart"
+                  element={
+                    <CartPage user={user} bootstrap={bootstrap} onPaid={() => void actions.refreshMe()} />
+                  }
+                />
+                <Route path="/orders" element={<OrdersPage user={user} bootstrap={bootstrap} />} />
+                <Route path="/2fa" element={<TwoFactorPage user={user} />} />
+                <Route
+                  path="/account"
+                  element={
+                    <AccountCenterPage
+                      user={user}
+                      bootstrap={bootstrap}
+                      onOpenAuth={() => setAuthOpen(true)}
+                      onRefreshUser={() => void actions.refreshMe()}
+                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                    />
+                  }
+                />
+                <Route
+                  path="/account/:section"
+                  element={
+                    <AccountCenterPage
+                      user={user}
+                      bootstrap={bootstrap}
+                      onOpenAuth={() => setAuthOpen(true)}
+                      onRefreshUser={() => void actions.refreshMe()}
+                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                    />
+                  }
+                />
+                <Route
+                  path="/agent"
+                  element={
+                    <AgentPortalPage
+                      user={user}
+                      bootstrap={bootstrap}
+                      onOpenAuth={() => setAuthOpen(true)}
+                      onRefreshUser={() => void actions.refreshMe()}
+                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                    />
+                  }
+                />
+                <Route path="/help" element={<HelpCenterPage />} />
+                <Route path="/legal/:type" element={<LegalPage />} />
+                <Route path="/docs" element={<ApiDocsPage user={user} />} />
+                <Route path="/sso/callback" element={<SsoCallbackPage onSuccess={actions.setUserCache} />} />
+                <Route
+                  path="/oauth/callback"
+                  element={<OAuthCallbackPage onSuccess={actions.setUserCache} />}
+                />
+                <Route
+                  path="/setup"
+                  element={
+                    <SetupPage
+                      onInitialized={async () => {
+                        await Promise.all([actions.refreshMe(), actions.refreshBootstrap()]);
+                      }}
+                    />
+                  }
+                />
+                <Route
+                  path="/admin"
+                  element={
+                    isSubDomain || user?.role !== 'admin' ? (
+                      <NotFoundView homeTo="/" />
+                    ) : (
+                      <AdminPage
+                        user={user}
+                        onOpenAuth={() => setAuthOpen(true)}
+                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                      />
+                    )
+                  }
+                />
+              </Routes>
+              {user?.role === 'agent' && (
+                <Suspense fallback={null}>
+                  <AgentSessionBridge
+                    user={user}
+                    welcomePopupOpen={popupState.open}
+                    onSyncUpstreamNotices={setAgentUpstreamNotices}
+                  />
+                </Suspense>
+              )}
+            </PrivateSession>
           </Suspense>
         </div>
 

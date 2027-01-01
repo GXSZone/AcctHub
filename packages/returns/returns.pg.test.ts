@@ -61,11 +61,11 @@ async function fixture() {
     currency: 'cny',
     payment_intent: pi,
     status: 'succeeded',
-    metadata: { merchant, tenant, buyer, topup: id },
+    metadata: { merchant, tenant, buyer, topup: id, attempt: id },
   };
   type Receipt = Awaited<ReturnType<typeof stripe.refunds.retrieve>>;
   type Page = Awaited<ReturnType<typeof stripe.refunds.list>>;
-  const page = (rows: unknown[]) => ({ data: rows, has_more: false }) as unknown as Page;
+  const page = (rows: unknown[], more = false) => ({ data: rows, has_more: more }) as unknown as Page;
   const create = vi.spyOn(stripe.refunds, 'create').mockResolvedValue(data as unknown as Receipt);
   const retrieve = vi.spyOn(stripe.refunds, 'retrieve').mockResolvedValue(data as unknown as Receipt);
   const list = vi.spyOn(stripe.refunds, 'list').mockResolvedValue(page([]));
@@ -133,5 +133,25 @@ it('未知结果仅复核，金额不符不放款，后台查到明确失败才�
   expect(await (await f.send()).json()).toEqual({ state: 'failed' });
   expect(f.create).toHaveBeenCalledTimes(1);
   expect(await balance(db, f.tenant, f.wallet)).toBe(500n);
+  expect((await inspect(db, f.tenant)).count).toBe(0);
+});
+
+it('原路复核检查后续分页，跨页重复时不放款，唯一匹配才核销', async () => {
+  const f = await fixture();
+  f.create.mockRejectedValueOnce(new Error('响应中断'));
+  await f.send();
+  f.list
+    .mockResolvedValueOnce(f.page([f.data], true))
+    .mockResolvedValueOnce(f.page([f.receipt({ id: 're_duplicate' })]));
+  expect(await (await f.send('check')).json()).toEqual({ state: 'unknown' });
+  const unrelated = f.receipt({ id: 're_prior', metadata: { ...f.data.metadata, attempt: randomUUID() } });
+  f.list.mockResolvedValueOnce(f.page([unrelated], true)).mockResolvedValueOnce(f.page([f.data]));
+  expect(await (await f.send('check')).json()).toEqual({ state: 'succeeded' });
+  expect(f.list).toHaveBeenLastCalledWith({
+    limit: 100,
+    payment_intent: f.data.payment_intent,
+    starting_after: 're_prior',
+  });
+  expect(f.create).toHaveBeenCalledTimes(1);
   expect((await inspect(db, f.tenant)).count).toBe(0);
 });

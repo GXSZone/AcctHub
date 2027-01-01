@@ -221,7 +221,6 @@ export function preflight(db: Db, actor: Actor, sku: string, coupon?: string) {
         hasForm: boolean;
         price: string;
         days: number;
-        review: string;
         cap: string;
         credit: string;
       }>(sql`
@@ -229,12 +228,11 @@ export function preflight(db: Db, actor: Actor, sku: string, coupon?: string) {
    retail_price(o.tenant,${buyer},o.price,o.cost,o.member_bps)::text as price,
    coalesce((select cents from ledger_balances where tenant=o.tenant::text and account=${`wallet:${buyer}`}),0)::text as balance,
    coalesce((select jsonb_array_length(fields)>0 from purchase_forms where tenant=o.tenant and sku=o.sku order by revision desc limit 1),false) as "hasForm",
-   coalesce((select review_cents from fulfillment_limits where tenant=o.tenant order by version desc limit 1),0)::text as review,
    case when kind='card' then service_days else coalesce((select days from asset_rules where tenant=o.tenant and sku=o.sku order by revision desc limit 1),0) end as days
    from offers o join tenants t using(tenant) where o.tenant=${tenant} and o.sku=${sku} and published and not restricted and o.price>=o.cost`);
       if (!row?.available) throw new Conflict('SOLD_OUT');
       if (row.paused) throw new Conflict('PAUSED');
-      await checkLimit(tx, tenant, 'reserve');
+      const limits = await checkLimit(tx, tenant, 'reserve');
       if (
         row.kind === 'card' &&
         !(
@@ -249,16 +247,17 @@ export function preflight(db: Db, actor: Actor, sku: string, coupon?: string) {
       const [fees] =
         BigInt(credit) > 0n
           ? await tx.execute<{ amount: string }>(
-              sql`select listing_fee(${tenant},${sku},${total}::bigint)::text as amount`
+              sql`select (listing_fee(${tenant},${sku},${total}::bigint)).cents::text as amount`
             )
           : [];
+      if (BigInt(credit) > 0n && !fees?.amount) throw new Conflict('FEE_UNAVAILABLE');
       const margin = BigInt(total) - BigInt(cap) - BigInt(fees?.amount ?? 0);
       const promo = BigInt(credit) < margin ? BigInt(credit) : margin;
       return {
         ...summary,
         promoAvailable: String(promo > 0n ? promo : 0n),
         price: total,
-        review: BigInt(row.review) > 0n && BigInt(total) >= BigInt(row.review),
+        review: BigInt(limits.threshold) > 0n && BigInt(total) >= BigInt(limits.threshold),
         reservable: row.kind !== 'card' || (await reservable(tx, tenant, sku)),
       };
     },

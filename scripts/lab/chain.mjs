@@ -43,6 +43,15 @@ export async function configure() {
   return {
     config,
     env: {
+      STORE_PAYMENT_FEES: JSON.stringify(
+        networks.map(({ network }) => ({
+          provider: 'usdt',
+          tenant: '*',
+          merchant: network,
+          version: 1,
+          bps: 0,
+        }))
+      ),
       USDT_NETWORKS: JSON.stringify(networks),
       USDT_CUSTODY_ORIGIN: gateway,
       USDT_CUSTODY_TOKEN: config.token,
@@ -338,7 +347,7 @@ export async function exercise({ tenant, sql, db, config, call, origin }) {
     async function check(mode) {
       await control({ mode });
       // 只推进任务调度时间，保留真实冻结和回执校验状态。
-      await sql`UPDATE usdt_returns SET next_check=now() WHERE tenant=${tenant} AND topup=${id}`;
+      await sql`UPDATE usdt_returns SET next_check=now() WHERE tenant=${tenant} AND topup=${id} AND resolved_at IS NULL`;
       await pollUsdt(db);
       const needChain = mode === 'wrong-recipient' || mode === 'success';
       const { row } = await observe(

@@ -23,6 +23,7 @@ import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { CURRENCY_META, syncFxDisplayRates, useDisplayCurrency } from '../lib/currency';
 import { prefetchAuthModalChunk, prefetchRouteByPath, prefetchSmartSearchChunk } from '../lib/routePrefetch';
+import { shopPath } from '../lib/shop-path';
 import { toggleColorScheme } from '../lib/theme';
 import { toast } from '../lib/toast';
 import { isSafeNavigateUrl } from '../lib/uiHelpers';
@@ -156,7 +157,7 @@ export function Header({
     >
       <div className="classic-mast max-w-[1440px] mx-auto px-4 md:px-6 h-16 flex items-center justify-between gap-4">
         {/* 左侧：品牌印章（文字与标识垂直居中对齐） */}
-        <Link to="/" className="inline-flex items-center gap-2.5 min-w-0 group no-underline h-8">
+        <Link to={shopPath('/')} className="inline-flex items-center gap-2.5 min-w-0 group no-underline h-8">
           <BrandMark
             logoUrl={brandLogoUrl}
             className="w-8 h-8 shrink-0 transition-transform duration-200 group-hover:scale-105"
@@ -180,7 +181,7 @@ export function Header({
             return (
               <Link
                 key={item.to}
-                to={item.to}
+                to={shopPath(item.to)}
                 onPointerEnter={() => prefetchRouteByPath(item.to)}
                 onFocus={() => prefetchRouteByPath(item.to)}
                 aria-current={active ? 'page' : undefined}
@@ -376,7 +377,7 @@ export function Header({
         {navLinks.map((item) => (
           <Link
             key={item.to}
-            to={item.to}
+            to={shopPath(item.to)}
             aria-current={item.match(location.pathname) ? 'page' : undefined}
             className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium no-underline"
             style={{

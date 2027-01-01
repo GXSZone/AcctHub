@@ -50,8 +50,8 @@ export async function refundSplit(
   credit: bigint,
   claimed = false
 ) {
-  const [sale] = await tx.execute<{ from_collection: boolean }>(
-    sql`select from_collection from purchases where tenant=${tenant} and id=${id}`
+  const [sale] = await tx.execute<{ from_collection: boolean; procurement_branch: string | null }>(
+    sql`select from_collection,procurement_branch from purchases where tenant=${tenant} and id=${id}`
   );
   const debit = claimed ? 'sales' : 'unearned';
   await post(
@@ -60,7 +60,8 @@ export async function refundSplit(
     `${claimed ? 'reversal' : 'refund'}:${id}`,
     debit,
     sale?.from_collection ? `collection_pending:${id}` : `wallet:${buyer}`,
-    total - credit
+    total - credit,
+    sale?.from_collection ? null : sale?.procurement_branch
   );
   await holdRefund(tx, tenant, { order: id });
   if (credit > 0n)

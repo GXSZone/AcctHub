@@ -1,8 +1,17 @@
 import { type MutableRefObject, useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
 import { BUSINESS_LIMITS } from '../../../shared/constants/limits';
 import type { Product } from '../../types';
 
-export type CheckoutProof = { idempotency_key: string; checkout_secret: string; guestSecret?: string };
+const checkoutProof = z.object({
+  idempotency_key: z
+    .string()
+    .startsWith('ord_')
+    .refine((value) => z.uuidv4().safeParse(value.slice(4)).success),
+  checkout_secret: z.string().regex(/^[a-f0-9]{64}$/),
+  guestSecret: z.uuidv4().optional(),
+});
+export type CheckoutProof = z.infer<typeof checkoutProof>;
 
 export type CheckoutParamsSnapshot = {
   scope: string;
@@ -78,13 +87,8 @@ export function resolveProductSwitchDefaults(
 
 export function readCheckoutProof(key: string): CheckoutProof | null {
   try {
-    const p = JSON.parse(sessionStorage.getItem(key) || 'null') as Partial<CheckoutProof> | null;
-    if (!p?.idempotency_key || !/^[a-f0-9]{64}$/.test(p.checkout_secret ?? '')) return null;
-    return {
-      idempotency_key: p.idempotency_key,
-      checkout_secret: p.checkout_secret as string,
-      guestSecret: typeof p.guestSecret === 'string' ? p.guestSecret : undefined,
-    };
+    const parsed = checkoutProof.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null'));
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
@@ -92,7 +96,8 @@ export function readCheckoutProof(key: string): CheckoutProof | null {
 
 export function saveCheckoutProof(key: string, proof: CheckoutProof | null) {
   try {
-    if (proof) sessionStorage.setItem(key, JSON.stringify(proof));
+    const result = checkoutProof.safeParse(proof);
+    if (result.success) sessionStorage.setItem(key, JSON.stringify(result.data));
     else sessionStorage.removeItem(key);
   } catch {
     /* 忽略无痕模式或存储受限错误 */

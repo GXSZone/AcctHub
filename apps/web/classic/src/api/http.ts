@@ -86,7 +86,11 @@ export function subscribeAuthChanges(listener: () => void): () => void {
 }
 
 export function getAuthScope(): string {
-  return `${getCurrentHostScope()}:${authRevision}`;
+  const shop =
+    typeof location === 'undefined' || getAuthToken()
+      ? ''
+      : (new URLSearchParams(location.search).get('shop') ?? 'main');
+  return `${getCurrentHostScope()}:${authRevision}:${shop}`;
 }
 
 export function getAuthToken(): string | null {

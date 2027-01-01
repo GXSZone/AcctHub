@@ -91,9 +91,9 @@ async function applyPrice(
   const [listing] = await tx.execute<{
     loss: boolean;
   }>(sql`update offers set cost=${row.cents},version=version+1,
-    published=published and ${!!source} and price-listing_fee(tenant,sku,price)>=${row.cents}::bigint
+    published=published and ${!!source} and price-(listing_fee(tenant,sku,price)).cents>=${row.cents}::bigint
     where tenant=${a.retailer} and sku=${a.sku}
-    returning price-listing_fee(tenant,sku,price)<cost as loss`);
+    returning price-(listing_fee(tenant,sku,price)).cents<cost as loss`);
   await tx.execute(sql`update supply_agreements a set first_cents=coalesce(a.first_cents,a.cents),cents=c.cents,expires=c.valid_until
    from supply_price_changes c where a.id=${agreement} and c.id=${id} and c.agreement=a.id`);
   await tx.execute(

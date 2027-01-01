@@ -2,10 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { lazy, Suspense } from 'react';
 import type { z } from 'zod';
 import { assignments, duty, type staffChange } from '../../packages/contracts/staff.ts';
-import { ok } from './auth';
 import { askDecision } from './decision';
 import { Notice, type Props, post } from './fields';
-import { api, issue } from './shop';
+import { api, issue, ok } from './shop';
 
 const words = {
   'zh-CN': [

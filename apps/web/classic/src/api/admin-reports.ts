@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { csvRow } from '../../../csv';
 import { api } from '../../../shop';
 import type { AdminAuditLogsQuery } from '../../shared/index';
 import type { AdminAuditLogRow, FinanceReconciliationResponse } from './admin.types';
@@ -206,10 +207,7 @@ export async function auditLogs(
   return { logs, next: null };
 }
 function line(values: string[]) {
-  return (
-    values.map((v) => `"${/^\s*[=+@-]|^[\t\r\n]/.test(v) ? "'" : ''}${v.replaceAll('"', '""')}"`).join(',') +
-    '\r\n'
-  );
+  return `${csvRow(values)}\r\n`;
 }
 async function csv(token: string, area: 'audit' | 'finance', rows: string[]) {
   if (session() !== token) throw new Error('STALE');

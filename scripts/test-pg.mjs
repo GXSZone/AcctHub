@@ -4,8 +4,11 @@ import { existsSync } from 'node:fs';
 import postgres from 'postgres';
 import { temporaryDatabase } from './temporary-postgres.ts';
 
-if (process.argv.includes('--db-only') && process.argv.includes('--browser-only'))
-  throw new Error('请选择一个测试范围');
+const scopes = ['--db-only', '--browser-only', '--trade-only'].filter((scope) =>
+  process.argv.includes(scope)
+);
+if (scopes.length > 1) throw new Error('请选择一个测试范围');
+const scope = scopes[0] ?? '--db-only';
 const { password, port, close } = await temporaryDatabase();
 try {
   // 测试从空渠道配置开始，避免开发机的真实网关参与回归。
@@ -19,7 +22,17 @@ try {
   );
   const env = {
     ...isolated,
+    ACCT_TEST_MEMORY_WAIT_SECONDS: process.env.ACCT_TEST_MEMORY_WAIT_SECONDS,
     ACCT_FRAME_LOAD: process.argv.includes('--frame-load') ? '1' : '0',
+    STORE_PAYMENT_FEES: JSON.stringify(
+      ['stripe', 'alipay', 'epay', 'usdt'].map((provider) => ({
+        provider,
+        tenant: '*',
+        merchant: '*',
+        version: 1,
+        bps: 0,
+      }))
+    ),
     STORE_RUNTIME_PASSWORD: randomBytes(32).toString('hex'),
     STORE_CARD_KEYS: JSON.stringify({
       1: randomBytes(32).toString('hex'),
@@ -69,8 +82,7 @@ try {
       await admin.end();
     }
   }
-  const classic = process.argv.includes('--classic-install');
-  if (!classic && !process.argv.includes('--browser-only'))
+  if (scope === '--db-only')
     execFileSync(
       process.execPath,
       ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vitest.pg.config.ts'],
@@ -80,11 +92,11 @@ try {
       }
     );
   env.ACCT_TEST_URL = `postgres://accthub_runtime:${env.STORE_RUNTIME_PASSWORD}@127.0.0.1:${port}/postgres`;
-  if (!process.argv.includes('--db-only'))
-    execFileSync(process.execPath, [classic ? 'scripts/classic-install.ts' : 'scripts/store-browser.ts'], {
-      stdio: 'inherit',
-      env,
-    });
+  if (scope !== '--db-only') {
+    if (scope === '--browser-only')
+      execFileSync(process.execPath, ['scripts/classic-install.ts'], { stdio: 'inherit', env });
+    execFileSync(process.execPath, ['scripts/store-browser.ts'], { stdio: 'inherit', env });
+  }
 } finally {
   close();
 }

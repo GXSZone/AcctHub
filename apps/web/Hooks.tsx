@@ -62,10 +62,8 @@ const listing = z.object({ items: z.array(entry), more: z.boolean() });
 export function Hooks({ session, t, lang }: Props & { lang: string }) {
   const w = words[lang] ?? words.en;
   const [page, setPage] = useState(0);
-  const [open, setOpen] = useState(false);
   const q = useQuery({
     queryKey: ['hooks', page],
-    enabled: open,
     queryFn: ({ signal }) => api(listing, session, `/manage/hooks?page=${page}`, { signal }),
   });
   const retry = useMutation({
@@ -75,41 +73,40 @@ export function Hooks({ session, t, lang }: Props & { lang: string }) {
   });
   return (
     <section style={{ gridColumn: '1/-1' }}>
-      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
-        <summary>{w.title}</summary>
-        <button type="button" className="plain" disabled={q.isFetching} onClick={() => q.refetch()}>
-          {t.refresh}
+      <h2>{w.title}</h2>
+      {q.isPending && <p role="status">{t.busy}</p>}
+      <button type="button" className="plain" disabled={q.isFetching} onClick={() => q.refetch()}>
+        {t.refresh}
+      </button>
+      {q.error && <p role="alert">{t[issue(q.error)]}</p>}
+      <Notice t={t} result={retry} />
+      {q.data && !q.data.items.length && <p>{t.empty}</p>}
+      {q.data?.items.map((row) => (
+        <article key={row.id} style={{ overflowWrap: 'anywhere' }}>
+          <strong>
+            {t[row.state]} · {w[row.status]} {row.httpStatus && `HTTP ${row.httpStatus}`}
+          </strong>
+          <p>{row.orderId}</p>
+          <small>
+            {new Date(row.occurredAt).toLocaleString(lang)} · {w.attempts} {row.generation}
+          </small>
+          {row.status === 'dead' && (
+            <button type="button" disabled={retry.isPending} onClick={() => retry.mutate(row)}>
+              {t.retry}
+            </button>
+          )}
+        </article>
+      ))}
+      {page > 0 && (
+        <button type="button" onClick={() => setPage(page - 1)}>
+          {t.previous}
         </button>
-        {q.error && <p role="alert">{t[issue(q.error)]}</p>}
-        <Notice t={t} result={retry} />
-        {q.data && !q.data.items.length && <p>{t.empty}</p>}
-        {q.data?.items.map((row) => (
-          <article key={row.id} style={{ overflowWrap: 'anywhere' }}>
-            <strong>
-              {t[row.state]} · {w[row.status]} {row.httpStatus && `HTTP ${row.httpStatus}`}
-            </strong>
-            <p>{row.orderId}</p>
-            <small>
-              {new Date(row.occurredAt).toLocaleString(lang)} · {w.attempts} {row.generation}
-            </small>
-            {row.status === 'dead' && (
-              <button type="button" disabled={retry.isPending} onClick={() => retry.mutate(row)}>
-                {t.retry}
-              </button>
-            )}
-          </article>
-        ))}
-        {page > 0 && (
-          <button type="button" onClick={() => setPage(page - 1)}>
-            {t.previous}
-          </button>
-        )}
-        {q.data?.more && (
-          <button type="button" onClick={() => setPage(page + 1)}>
-            {t.next}
-          </button>
-        )}
-      </details>
+      )}
+      {q.data?.more && (
+        <button type="button" onClick={() => setPage(page + 1)}>
+          {t.next}
+        </button>
+      )}
     </section>
   );
 }

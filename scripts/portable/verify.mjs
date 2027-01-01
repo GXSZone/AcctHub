@@ -22,6 +22,7 @@ import { reserveCart } from '../../packages/store/cart.ts';
 import { cancelCheckout, openCheckout } from '../../packages/store/checkout.ts';
 import { orderAnswers, setForm } from '../../packages/store/forms.ts';
 import { buy, finish } from '../../packages/store/index.ts';
+import { preparePayment } from '../../packages/store/tenders.ts';
 import { temporaryDatabase } from '../temporary-postgres.ts';
 import { decodeFile } from './archive.mjs';
 
@@ -135,7 +136,18 @@ try {
     }));
     for (const i of items)
       await client`insert into offers(tenant,sku,title,price,cost,available,instant) values(${tenant},${i.sku},'组合商品',${i.expectedCents},10,1,true)`;
-    await reserveCart(db, actor, { items });
+    const cart = await reserveCart(db, actor, { items });
+    process.env.STORE_PAYMENT_FEES = JSON.stringify([
+      { tenant, provider: 'alipay', merchant: 'offline', version: 1, bps: 0 },
+    ]);
+    const intent = await preparePayment(
+      db,
+      actor,
+      cart.requestId,
+      { provider: 'alipay', cents: '203' },
+      'offline'
+    );
+    assert.equal(intent.cents, '203');
     await cancelCheckout(db, actor, items[1].requestId);
     await setForm(db, ownerActor, sku, {
       revision: 0,
@@ -230,6 +242,10 @@ try {
         await client`select cart_head from checkouts where cart_head is not null and state='cancelled' group by cart_head having count(*)=2`
       ).length,
       1
+    );
+    assert.deepEqual(
+      [...(await client`select state,closure from checkout_payments where tenant=${tenant}`)],
+      [{ state: 'closed', closure: 'not_issued' }]
     );
     const [owner] = await client`select password_hash from accounts where role='admin'`;
     assert.ok(await verify(password, owner.password_hash));

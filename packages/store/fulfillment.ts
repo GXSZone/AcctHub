@@ -51,30 +51,39 @@ export async function fulfillment(db: Db, tenant: string) {
   return row ?? { version: 0, minutes: 60, capacity: 0, used: 0, reviewCents: '0' };
 }
 
-export async function checkLimit(tx: Db, tenant: string, stage: 'reserve' | 'claim') {
-  // 预留仅做预检。领取与改限额共用事务锁，拿锁后以新语句快照复核各渠道已交付数。
-  if (stage === 'claim') {
-    await lock(tx, tenant);
-    const [last] = await tx.execute(
-      sql`select held from delivery_holds where tenant=${tenant} order by version desc limit 1`
-    );
-    if (last?.held) throw new Conflict('PAUSED');
-  }
-  const [full] = await tx.execute(sql`
- SELECT 1 FROM (SELECT minutes,capacity,hourly FROM fulfillment_limits WHERE tenant=${tenant} ORDER BY version DESC LIMIT 1) s CROSS JOIN LATERAL (VALUES(s.minutes,s.capacity),(60,s.hourly)) r(minutes,capacity)
- WHERE r.capacity>0 AND EXISTS(
- SELECT 1 FROM purchases WHERE tenant=${tenant} AND state='claimed'
- AND finished_at>statement_timestamp()-r.minutes*interval '1 minute'
- OFFSET greatest(0,r.capacity-1) LIMIT 1)`);
-  if (full) throw new Conflict('FULFILLMENT_LIMIT');
+export const reviewThreshold = sql`case when units=1 then 1 else review_cents end`;
+
+// 预检和实际合并付款按同一交付窗口核算剩余件数。限额为零的窗口不参与统计。
+export function deliveryWindow(tenant: string) {
+  return sql`select coalesce(l.version,0) as version,coalesce(${reviewThreshold},0) as threshold,
+ coalesce((select held from delivery_holds where tenant=${tenant} order by version desc limit 1),false) as held,
+ (select min(w.capacity - (select count(*) from purchases
+  where tenant=${tenant} and state='claimed' and finished_at>statement_timestamp()-w.minutes*interval '1 minute'))
+  from (values(l.minutes,l.capacity),(60,l.hourly)) w(minutes,capacity) where w.capacity>0)::int as room
+ from (select 1) d left join lateral (
+ select version,units,review_cents,minutes,capacity,hourly from fulfillment_limits where tenant=${tenant} order by version desc limit 1
+ ) l on true`;
+}
+
+export async function checkLimit(tx: Db, tenant: string, stage: 'reserve' | 'claim', count = 1) {
+  if (stage === 'claim') await lock(tx, tenant);
+  const [limit] = await tx.execute<{
+    version: number;
+    threshold: string;
+    room: number | null;
+    held: boolean;
+  }>(sql`select * from (${deliveryWindow(tenant)}) limits`);
+  if (stage === 'claim' && limit.held) throw new Conflict('PAUSED');
+  if (limit.room !== null && limit.room < count) throw new Conflict('FULFILLMENT_LIMIT');
+  return limit;
 }
 
 export async function flagOrder(tx: Db, tenant: string, id: string, total: bigint) {
   await lock(tx, tenant);
   const rows = await tx.execute(sql`INSERT INTO fulfillment_reviews(tenant,order_id,version)
  SELECT tenant,${id},version FROM (
- SELECT tenant,version,review_cents,units FROM fulfillment_limits WHERE tenant=${tenant} ORDER BY version DESC LIMIT 1
- ) r WHERE units=1 OR (review_cents>0 AND review_cents<=${total.toString()}) RETURNING order_id`);
+ SELECT tenant,version,${reviewThreshold} as threshold FROM fulfillment_limits WHERE tenant=${tenant} ORDER BY version DESC LIMIT 1
+ ) r WHERE threshold>0 AND threshold<=${total.toString()} RETURNING order_id`);
   return rows.length === 1;
 }
 export const pendingReview = sql`state='reserved' AND EXISTS(

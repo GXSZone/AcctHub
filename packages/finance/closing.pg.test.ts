@@ -43,13 +43,13 @@ it('四渠道真实表按支付日、退款日分别关账，缺单和渠道修�
     if (channel === 'stripe') {
       await client`insert into topups(id,tenant,buyer,request_id,cents,live,state,merchant,payment_id,session_id,paid_at)
    values(${id},${tenant},${buyer},gen_random_uuid(),500,false,'paid',${merchant},${trade},${id},${paid})`;
-      await client`insert into stripe_returns(topup,tenant,buyer,actor,cents,live,merchant,payment_id,reason,state,refund_id,resolved_at)
-   values(${id},${tenant},${buyer},${actor},500,false,${merchant},${trade},'测试','succeeded',${refund},${returned})`;
+      await client`insert into stripe_returns(attempt,topup,tenant,buyer,actor,cents,live,merchant,payment_id,reason,state,refund_id,resolved_at,sent_at)
+   values(${id},${id},${tenant},${buyer},${actor},500,false,${merchant},${trade},'测试','succeeded',${refund},${returned},${paid})`;
     } else if (channel === 'usdt') {
       await client`insert into usdt_topups(id,tenant,buyer,request_id,network,address,contract,required,units,rate,cents,state,hash,event_index,confirmations,created_at,transferred_at,reviewer,reviewed_at)
    values(${id},${tenant},${buyer},gen_random_uuid(),'TRC20','测试','测试',10,10000,50000,500,'paid',${trade},0,10,${paid},${paid},${actor},${paid})`;
-      await client`insert into usdt_returns(topup,tenant,buyer,actor,cents,network,origin,state,hash,event_index,resolved_at)
-   values(${id},${tenant},${buyer},${actor},500,'TRC20','测试','paid',${refund},1,${returned})`;
+      await client`insert into usdt_returns(attempt,topup,tenant,buyer,actor,cents,network,origin,state,hash,event_index,resolved_at,sent_at)
+   values(${id},${id},${tenant},${buyer},${actor},500,'TRC20','测试','paid',${refund},1,${returned},${paid})`;
     } else {
       if (channel === 'alipay')
         await client`insert into alipay_topups(id,tenant,buyer,request_id,app_id,seller_id,cents,state,merchant,trade_no,paid_at)
@@ -57,8 +57,8 @@ it('四渠道真实表按支付日、退款日分别关账，缺单和渠道修�
       else
         await client`insert into epay_topups(id,tenant,buyer,request_id,origin,pid,channel,cents,state,merchant,trade_no,paid_at)
    values(${id},${tenant},${buyer},gen_random_uuid(),'https://test.invalid',${id},'wxpay',500,'paid',${merchant},${trade},${paid})`;
-      await client`insert into channel_returns(provider,topup,tenant,buyer,actor,merchant,cents,trade_no,reason,state,refund_id,resolved_at)
-    values(${channel},${id},${tenant},${buyer},${actor},${merchant},500,${trade},'测试','succeeded',${refund},${returned})`;
+      await client`insert into channel_returns(attempt,provider,topup,tenant,buyer,actor,merchant,cents,trade_no,reason,state,refund_id,resolved_at,sent_at)
+    values(${id},${channel},${id},${tenant},${buyer},${actor},${merchant},500,${trade},'测试','succeeded',${refund},${returned},${paid})`;
     }
     const prefix = channel === 'stripe' ? 'return' : channel,
       clear = `${channel}_clearance`,

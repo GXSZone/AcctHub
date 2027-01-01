@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { type FormAnswers, formDefinition } from '../../packages/contracts/forms.ts';
 import { catalog } from '../../packages/contracts/store.ts';
 import { formatCny } from '../../packages/money';
-import type { Person } from './auth';
 import { askDecision } from './decision';
 import { type FormHandle, InlineForm } from './Forms';
 import { Amount, amount, Notice, type Props, post } from './fields';
@@ -105,7 +104,7 @@ function CreateBundle({ session, t, lang }: Page) {
   const [selected, setSelected] = useState<string[]>([]);
   const store = useQuery({
     queryKey: ['store'],
-    queryFn: ({ signal }) => api(catalog, session, '/store', { signal }),
+    queryFn: ({ signal }) => api(catalog.pick({ offers: true }), session, '/store/catalog', { signal }),
   });
   const offers = store.data?.offers ?? [];
   const sum = offers.reduce((n, o) => n + (selected.includes(o.sku) ? BigInt(o.price) : 0n), 0n);
@@ -173,13 +172,13 @@ function CreateBundle({ session, t, lang }: Page) {
   );
 }
 
-export function Bundles({ session, t, admin, lang }: Page & { admin: boolean }) {
+export function Bundles({ session, t, admin, lang, buyer }: Page & { admin: boolean; buyer?: string }) {
   const w = labels[lang];
   const client = useQueryClient();
-  const person = client.getQueryData<Person>(['me']);
-  const key = `accthub.bundle:${person?.slug}:${person?.email}`;
+  const key = buyer ? `accthub.bundle:${buyer}` : '';
   const [pending, setPending] = useState(() => {
     try {
+      if (!key) return;
       return request.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null')).data;
     } catch {
       return undefined;
@@ -193,6 +192,7 @@ export function Bundles({ session, t, admin, lang }: Page & { admin: boolean }) 
   const answers = useRef<Record<string, FormAnswers> | undefined>(undefined);
   const [sequence, setSequence] = useState(0);
   const buy = useMutation({
+    meta: { affectsSale: true },
     mutationFn: async ({ input, check }: { input: z.infer<typeof request>; check: boolean }) => {
       const { sku, requestId, expectedCents } = input;
       return check
@@ -231,6 +231,7 @@ export function Bundles({ session, t, admin, lang }: Page & { admin: boolean }) 
     )
       return;
     const input = { sku: row.sku, expectedCents: row.price, requestId: crypto.randomUUID() };
+    if (!key) return;
     sessionStorage.setItem(key, JSON.stringify(input));
     answers.current = Object.keys(forms).length ? forms : undefined;
     setPending(input);

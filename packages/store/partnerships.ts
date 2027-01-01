@@ -75,7 +75,7 @@ export async function partnershipList(db: Db, a: Actor) {
       const contracts =
         await tx.execute(sql`select r.id,r.version,s.slug as supplier,t.slug as retailer,r.source,o.title,o.category,r.sku,r.cents::text,
    case when q.id is not null then jsonb_build_object('id',q.id,'cents',q.cents::text,'starts',q.starts,'state',q.state,
-     'spread',(d.price-listing_fee(d.tenant,d.sku,d.price)-q.cents)::text) end as adjustment,
+     'spread',(d.price-(listing_fee(d.tenant,d.sku,d.price)).cents-q.cents)::text) end as adjustment,
    r.units,r.used,r.depth,r.warranty,coalesce(q.valid_until,r.expires) as expires,r.state,r.terms,r.response_hours as "responseHours",r.refund_days as "refundDays",r.settlement_days as "settlementDays",r.extra_days as "extraDays",r.retailer=${a.tenant} as incoming,case when s.paused or r.state='ended' or r.expires<=now() or o.cost>r.cents or o.variant<>r.variant or o.warranty_days<r.warranty then 0
    else least(r.units-r.used,saleable_stock(r.supplier,r.source)) end as stock,
    case when not s.paused and d.sku is not null and d.archived_at is null and r.state='active' and r.expires>now() and o.published and not o.restricted then

@@ -33,6 +33,8 @@ export default {
   unknown: '처리 결과가 확인되지 않았습니다. 새로 주문하지 말고 기존 요청을 다시 시도하세요.',
   SOLD_OUT: '품절',
   REQUEST_CHANGED: '요청 내용이 변경되었습니다. 주문을 확인하세요.',
+  FEE_UNAVAILABLE:
+    '이 결제 수단의 수수료를 확인하고 있습니다. 미결제 주문이 있다면 예약을 취소한 후 다른 결제 수단을 선택하세요.',
   PRICE_CHANGED: '가격이 변경되었습니다. 다시 확인하세요.',
   ORDER_FINAL: '주문 상태가 변경되었습니다. 확인하세요.',
   INSUFFICIENT: '잔액 부족',

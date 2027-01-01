@@ -49,11 +49,13 @@ it('充值仅识别当前订单和金额的支付结果，未知状态不可视�
 
 it('支付单按实际渠道创建，单渠道不可用不影响其他渠道', async () => {
   const id = crypto.randomUUID();
-  endpoint([
-    null,
-    { enabled: true, items: [] },
-    { enabled: true, items: [] },
-    { networks: [{ network: 'TRC20' }], items: [] },
+  const calls = endpoint([
+    {
+      Stripe: null,
+      Alipay: { enabled: true, items: [] },
+      Epay: { enabled: true, items: [] },
+      USDT: { networks: [{ network: 'TRC20' }], items: [] },
+    },
     { action: 'https://example.org/api/pay/submit', fields: { out_trade_no: id } },
     { id, state: 'pending', qr: 'https://qr.alipay.com/pay' },
   ]);
@@ -61,8 +63,24 @@ it('支付单按实际渠道创建，单渠道不可用不影响其他渠道', a
     methods: ['Alipay', 'Epay', 'TRC20'],
     unavailable: ['Stripe'],
   });
+  expect(calls).toEqual(['/api/recharges']);
   expect(await recharge(create('Epay'))).toMatchObject({ id, state: 'pending' });
   expect(await recharge(create('Alipay'))).toMatchObject({ id, qr: 'https://qr.alipay.com/pay' });
+});
+
+it('充值历史读取中断不再触发另一个渠道请求，异常条目不连带隐藏其他渠道', async () => {
+  const calls = endpoint([
+    null,
+    { Stripe: { enabled: true, items: [] }, Alipay: { enabled: true, items: [{}] }, Epay: null, USDT: null },
+  ]);
+  await expect(rechargeHistory()).rejects.toThrow('INTERNAL');
+  expect(calls).toEqual(['/api/recharges']);
+  expect(await rechargeHistory()).toEqual({
+    methods: ['Stripe'],
+    items: [],
+    unavailable: ['Alipay', 'Epay', 'USDT'],
+  });
+  expect(calls).toEqual(['/api/recharges', '/api/recharges']);
 });
 
 it('链上同金额订单按本人、网络、请求标识绑定精确尾数', async () => {
@@ -119,8 +137,24 @@ it('混合支付区分成交额与渠道金额，刷新只恢复原来的补差�
     intent,
     receipt,
     { ...held, walletHeld: '300' },
-    { items: [{ payments: [{ provider: 'stripe', method: '', state: 'pending', cents: '600' }] }] },
-    intent,
+    {
+      items: [
+        {
+          id: command.requestId,
+          payments: [
+            {
+              id: intent.requestId,
+              head: command.requestId,
+              provider: 'stripe',
+              method: '',
+              state: 'pending',
+              cents: '600',
+              total: '600',
+            },
+          ],
+        },
+      ],
+    },
     receipt,
   ]);
   await expect(startCheckout('test', command, 'stripe', '401')).rejects.toThrow('INVALID');
@@ -129,7 +163,7 @@ it('混合支付区分成交额与渠道金额，刷新只恢复原来的补差�
   expect(first.payment_intent.amount_cny).toBe(6);
   const resumed = await resumeCheckout('test', command.requestId);
   expect(resumed?.payment_intent).toEqual(first.payment_intent);
-  expect(calls.filter((v) => v.endsWith('/payments'))).toHaveLength(2);
+  expect(calls.filter((v) => v.endsWith('/payments'))).toHaveLength(1);
 });
 it('商品直接支付先锁价，核单后按支付分配结果区分履约与待退款', async () => {
   const sku = crypto.randomUUID(),
@@ -217,10 +251,125 @@ it('平台代收不得切换其他渠道，锁价与恢复时核对原支付主�
   const calls = endpoint([
     { ...held, collector: null },
     held,
-    { items: [{ payments: [{ provider: 'stripe', method: '', state: 'pending', cents: '500' }] }] },
+    {
+      items: [
+        {
+          id: command.requestId,
+          payments: [
+            {
+              id: crypto.randomUUID(),
+              head: command.requestId,
+              provider: 'stripe',
+              method: '',
+              state: 'pending',
+              cents: '500',
+              total: '500',
+            },
+          ],
+        },
+      ],
+    },
   ]);
   await expect(startCheckout('test', command, 'stripe')).rejects.toThrow('FORBIDDEN');
   await expect(startCheckout('test', command, 'alipay')).rejects.toThrow('CONFLICT');
   await expect(resumeCheckout('test', command.requestId)).rejects.toThrow('CONFLICT');
   expect(calls).toEqual(['/api/checkout', '/api/checkout', `/api/checkout/results?id=${command.requestId}`]);
+});
+
+it('从合并付款第二行恢复原支付，分摊金额与另一笔支付都不参与重建', async () => {
+  const head = crypto.randomUUID(),
+    other = crypto.randomUUID(),
+    first = crypto.randomUUID(),
+    second = crypto.randomUUID();
+  const held = {
+    sku: crypto.randomUUID(),
+    requestId: head,
+    expectedCents: '803',
+    kind: 'license',
+    title: '合并付款',
+    retail: null,
+    discount: '0',
+    coupon: null,
+    promoCents: null,
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    secondsLeft: 60,
+    instant: true,
+    warrantyDays: 0,
+  };
+  const item = {
+    id: other,
+    cartHead: head,
+    payments: [
+      { id: first, head, provider: 'alipay', method: '', state: 'pending', cents: '302', total: '803' },
+      { id: second, head, provider: 'stripe', method: '', state: 'pending', cents: '302', total: '803' },
+    ],
+  };
+  const calls = endpoint([
+    held,
+    { items: [item] },
+    { id: crypto.randomUUID(), url: 'https://checkout.stripe.com/pay' },
+  ]);
+  const resumed = await resumeCheckout('test', other, second);
+  expect(resumed?.payment_intent).toMatchObject({
+    biz_ref: head,
+    intent_no: second,
+    amount_cny: 8.03,
+    provider: 'stripe',
+  });
+  expect(calls).toEqual(['/api/checkout', `/api/checkout/results?id=${other}`, '/api/topups']);
+});
+
+it('会员购物车十件只查一次，外部支付与钱包单共用一次结果', async () => {
+  const { cartStatus } = await import('./cart');
+  const rows = Array.from({ length: 10 }, () => ({
+    sku: crypto.randomUUID(),
+    requestId: crypto.randomUUID(),
+    addedAt: Date.now(),
+  }));
+  const calls = endpoint([{ items: [], orders: rows.map((r) => ({ id: r.requestId, sku: r.sku })) }]);
+  const states = await cartStatus(true, 'store', rows, new AbortController().signal);
+  expect([...states.values()].filter((r) => r.state === 'paid')).toHaveLength(10);
+  expect(calls).toEqual([`/api/checkout/cart-status?ids=${rows.map((r) => r.requestId).join(',')}`]);
+});
+
+it('收银台恢复仅接受确切外部金额，拒绝错误的单件补差与合并总额，不访问收款渠道', async () => {
+  const head = crypto.randomUUID();
+  const charge = crypto.randomUUID();
+  const held = {
+    sku: crypto.randomUUID(),
+    requestId: head,
+    expectedCents: '803',
+    kind: 'license',
+    title: '授权',
+    retail: null,
+    discount: '0',
+    coupon: null,
+    promoCents: null,
+    warrantyDays: 0,
+    secondsLeft: 60,
+    instant: true,
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+  };
+  for (const [cart, wallet, total] of [
+    [false, '300', '504'],
+    [false, '0', '802'],
+    [true, '0', '501'],
+  ] as const) {
+    const id = cart ? crypto.randomUUID() : head;
+    const p = {
+      head,
+      id: charge,
+      provider: 'alipay',
+      method: '',
+      state: 'pending',
+      cents: cart ? '501' : total,
+      total,
+    };
+    const calls = endpoint([
+      { ...held, walletHeld: wallet },
+      { items: [{ id, cartHead: cart ? head : null, payments: [p] }] },
+    ]);
+    await expect(resumeCheckout('local', id, charge)).rejects.toThrow('CONFLICT');
+    expect(calls).toEqual(['/api/checkout', `/api/checkout/results?id=${id}`]);
+  }
 });

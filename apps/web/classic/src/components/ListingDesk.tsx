@@ -53,6 +53,11 @@ function Readiness({ sku, branch, version }: { sku: string; branch: boolean; ver
               <p className="mt-1">
                 {t.stock} {result.stock} · {t.held} {result.held} · {t.capacity} {result.capacity} · {t.fee} ¥
                 {decimal(result.fee)}
+                {result.feeRevision !== null && (
+                  <span className="ms-1 font-mono-num" style={{ color: 'var(--ink-secondary)' }}>
+                    v{result.feeRevision}
+                  </span>
+                )}
               </p>
               <ul className="space-y-1 list-disc ps-4 mt-2">
                 {[...result.reasons, ...result.warnings].map((k) => (
@@ -214,6 +219,9 @@ export function ListingDesk({ branch = false }: { branch?: boolean }) {
                 {r.cover && (
                   <img alt={r.title} src={r.cover} className="h-14 w-14 rounded-2xl object-cover" />
                 )}
+                {r.subtitle && <p className="text-sm">{r.subtitle}</p>}
+                {r.summary && <p className="whitespace-pre-wrap">{r.summary}</p>}
+                {r.riskNotice && <p className="whitespace-pre-wrap text-[var(--warning)]">{r.riskNotice}</p>}
                 <p className="whitespace-pre-wrap">{r.description}</p>
                 <div className="flex flex-wrap gap-2">
                   <input

@@ -5,9 +5,9 @@ import type { FormAnswers } from '../../packages/contracts/forms';
 import { catalog, type Offer } from '../../packages/contracts/store';
 import { formatCny } from '../../packages/money';
 import { words } from './AssetsText';
+import { Card } from './Card';
 import { type FormHandle, PurchaseForm } from './Forms';
 import { Notice, type Props, post } from './fields';
-import { Card } from './manage';
 import { api, download, issue } from './shop';
 
 type Local = Props & { lang: string };

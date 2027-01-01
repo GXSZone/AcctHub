@@ -19,6 +19,7 @@ type Part = {
   state: string;
   reason: string;
   created: string;
+  sent_at: string | null;
 };
 type Sale = {
   buyer: string;
@@ -35,14 +36,12 @@ async function read(tx: Db, a: Actor, order: string, lock = false) {
  select p.buyer,(p.price-p.promo_cents)::text as total,x.request_id as payment,x.provider,coalesce(x.cents,0)::text as channel,
  exists(select from order_reversals where tenant=p.tenant and order_id=p.id) as reversed,
  (p.from_collection or p.state<>'claimed' or exists(select from support_credits where tenant=p.tenant and order_id=p.id)
- or exists(select from asset_renewals n join purchases u on u.tenant=n.tenant and u.id=n.order_id
-    where n.tenant=p.tenant and n.source=p.id and u.state<>'refunded'
-    and not exists(select from order_reversals where tenant=u.tenant and order_id=u.id))) as blocked
+ or exists(select from active_asset_renewals n where n.tenant=p.tenant and n.source=p.id)) as blocked
  from purchases p left join payment_parts x on x.tenant=p.tenant and x.buyer=p.buyer and x.checkout_id=p.request_id and x.state='applied'
  where p.tenant=${a.tenant} and p.id=${order} and (p.buyer=${a.buyer} or ${a.role === 'admin' && !a.duty}) ${lock ? sql`for update of p` : sql``}`);
   if (!p) throw new ReturnConflict();
   const rows =
-    await tx.execute<Part>(sql`select tenant,order_id,id,actor,request_id,payment,state,reason,cents::text,channel::text,created_at as created from partial_refunds
+    await tx.execute<Part>(sql`select tenant,order_id,id,actor,request_id,payment,state,reason,sent_at,cents::text,channel::text,created_at as created from partial_refunds
  where tenant=${a.tenant} and order_id=${order} order by created_at desc,id desc`);
   let paid = 0n,
     routed = 0n,
@@ -134,20 +133,25 @@ async function settle(db: Db, r: Part, outcome: Outcome) {
   });
 }
 
-async function verify(db: Db, r: Part, sources: Sources, send = false) {
+async function verify(db: Db, r: Part, sources: Sources) {
   if (r.state !== 'pending') return;
   if (!BigInt(r.channel)) return settle(db, r, { state: 'succeeded', receipt: null });
   if (!r.payment) throw new ReturnConflict();
   const handle = await partialSource(db, sources, r.tenant, r.order_id, r.payment, r.id, r.channel);
   if (!handle) return;
-  if (send) await handle.send().catch(() => null);
+  if (!r.sent_at) {
+    await handle.prepare?.();
+    const [claimed] = await db.execute(sql`update partial_refunds set sent_at=clock_timestamp()
+     where tenant=${r.tenant} and id=${r.id} and state='pending' and sent_at is null returning id`);
+    if (claimed) await handle.send().catch(() => null);
+  }
   const result = await handle.query().catch(() => null);
   if (result) await settle(db, r, result);
 }
 
-export async function startPartial(db: Db, a: Actor, order: string, input: Command, sources: Sources) {
+export async function reservePartial(db: Db, a: Actor, order: string, input: Command, sources: Sources) {
   if (a.role !== 'admin' || a.duty || BigInt(input.cents) <= 0n) throw new ReturnConflict();
-  const { row, fresh } = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     // 锁后重新读取对应订单的退款及补偿记录，避免等待行锁期间沿用旧快照。
     const [locked] = await tx.execute(
       sql`select id from purchases where tenant=${a.tenant} and id=${order} for update`
@@ -158,7 +162,7 @@ export async function startPartial(db: Db, a: Actor, order: string, input: Comma
     if (prior) {
       if (prior.actor !== a.buyer || prior.reason !== input.reason || prior.cents !== input.cents)
         throw new ReturnConflict();
-      return { row: prior, fresh: false };
+      return prior;
     }
     const amount = BigInt(input.cents);
     if (!permitted || amount > available || input.expectedRefunded !== String(paid))
@@ -175,9 +179,12 @@ export async function startPartial(db: Db, a: Actor, order: string, input: Comma
       throw new ReturnConflict();
     await post(tx, a.tenant, `partial_hold:${row.id}`, 'partial_reserve', 'partial_pending', amount);
     if (!share) await settle(tx, row, { state: 'succeeded', receipt: null });
-    return { row, fresh: true };
+    return row;
   });
-  if (BigInt(row.channel)) await verify(db, row, sources, fresh);
+}
+export async function startPartial(db: Db, a: Actor, order: string, input: Command, sources: Sources) {
+  const row = await reservePartial(db, a, order, input, sources);
+  if (BigInt(row.channel)) await verify(db, row, sources);
   return partialHistory(db, a, order, sources);
 }
 

@@ -160,6 +160,9 @@ export async function compare(db: Db, input: z.infer<typeof statement>, actor: s
           cents: r.fee,
         }));
       if (fees.length) {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`fees:${tenant}:${channel}`},0))`
+        );
         const values = sql`select * from jsonb_to_recordset(${JSON.stringify(fees)}::jsonb) as f(reference text,topup uuid,kind text,cents bigint)`;
         await tx.execute(
           sql`insert into processing_fees(tenant,channel,reference,topup,kind,cents) select ${tenant},${channel},reference,topup,kind,cents from (${values}) x order by reference on conflict do nothing`
@@ -175,6 +178,10 @@ export async function compare(db: Db, input: z.infer<typeof statement>, actor: s
     );
     return count;
   });
+}
+export function overBudget(db: Db, tenant: string) {
+  return db.execute(sql`select provider,merchant,version,estimated_fee::text as budget,actual::text,created_at as at from fee_overruns
+    where tenant=${tenant} order by created_at desc limit 30`);
 }
 export function recentChecks(db: Db, tenant: string) {
   return db.execute(

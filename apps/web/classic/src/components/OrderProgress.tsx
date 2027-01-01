@@ -2,9 +2,9 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import { useState } from 'react';
 import { z } from 'zod';
 import { order } from '../../../../../packages/contracts/store';
+import { Card } from '../../../Card';
 import { Delivery, delivery } from '../../../Delivery';
 import { journey } from '../../../JourneyText';
-import { Card } from '../../../manage';
 import { RefundQueue } from '../../../RefundQueue';
 import { api, issue } from '../../../shop';
 import { session } from '../api/orders.api';

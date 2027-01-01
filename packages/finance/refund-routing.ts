@@ -74,45 +74,84 @@ export async function holdRefund(tx: Db, tenant: string, source: { order: string
     );
   }
 }
-async function release(tx: Db, tenant: string, row: Route, to: 'wallet' | 'channel') {
-  await tx.execute(
-    sql`update checkout_refunds set destination=${to},resolved_at=clock_timestamp() where tenant=${tenant} and payment=${row.payment}`
+type Original = { tenant: string; buyer: string; topup: string; attempt: string; cents: string };
+type RouteDecision = { attempt: string; debit: string } | 'existing' | null;
+
+// 调用方已锁定原收款行。再锁退款义务，与买家转钱包共用一个串行化点。
+export async function originalFunds(
+  tx: Db,
+  tenant: string,
+  provider: string,
+  id: string,
+  buyer: string,
+  retryOf?: string
+): Promise<RouteDecision> {
+  const [payment] = await tx.execute(
+    sql`select 1 from checkout_payments where tenant=${tenant} and provider=${provider} and receipt_id=${id}`
   );
-  await tx.execute(
-    sql`update refund_dispatch set next_try='infinity' where tenant=${tenant} and payment=${row.payment}`
-  );
+  const [route] = payment
+    ? await tx.execute(sql`select payment,destination from checkout_refunds
+    where tenant=${tenant} and buyer=${buyer} and provider=${provider} and receipt_id=${id} for update`)
+    : [];
+  const [last] = await tx.execute(sql`select attempt,previous,state from latest_refund_attempts
+    where tenant=${tenant} and provider=${provider} and topup=${id}`);
+  if (last && (!retryOf || last.previous === retryOf)) return 'existing';
+  if (retryOf && (last?.attempt !== retryOf || last.state !== 'failed')) return null;
+  if (payment && (!route || route.destination !== null)) return null;
+  if (route)
+    await tx.execute(
+      sql`update refund_dispatch set next_try='infinity' where tenant=${tenant} and payment=${route.payment}`
+    );
+  return {
+    attempt: retryOf ? crypto.randomUUID() : id,
+    debit: `${payment ? 'return_due' : 'wallet'}:${buyer}`,
+  };
+}
+
+export async function settleOriginal(tx: Db, provider: string, row: Original, success: boolean) {
+  const [r] =
+    await tx.execute(sql`select payment from checkout_refunds where tenant=${row.tenant} and buyer=${row.buyer}
+  and provider=${provider} and receipt_id=${row.topup} and destination is null for update`);
+  if (success && r)
+    await tx.execute(sql`update checkout_refunds set destination='channel',resolved_at=clock_timestamp()
+  where tenant=${row.tenant} and payment=${r.payment}`);
+  const prefix = provider === 'stripe' ? 'return' : provider;
   await post(
     tx,
-    tenant,
-    `route_release:${row.payment}`,
-    `return_due:${row.buyer}`,
-    `wallet:${row.buyer}`,
+    row.tenant,
+    `${prefix}_${success ? 'paid' : 'release'}:${row.attempt}`,
+    `${provider}_refund_pending`,
+    success ? `${provider}_clearance` : `${r ? 'return_due' : 'wallet'}:${row.buyer}`,
     BigInt(row.cents)
   );
 }
+
 export function acceptWalletRefund(db: Db, { tenant, buyer }: { tenant: string; buyer: string }, id: string) {
   return db.transaction(async (tx) => {
     const [row] = await tx.execute<
-      Route & { destination: string | null }
-    >(sql`select payment,buyer,cents::text,destination from checkout_refunds
+      Route & { destination: string | null; provider: string; receipt_id: string }
+    >(sql`select payment,buyer,cents::text,destination,provider,receipt_id from checkout_refunds
     where tenant=${tenant} and buyer=${buyer} and payment=${id} for update`);
     if (!row || row.destination === 'channel') return false;
-    if (!row.destination) await release(tx, tenant, row, 'wallet');
+    if (row.destination === 'wallet') return true;
+    const [active] = await tx.execute(sql`select 1 from latest_refund_attempts where tenant=${tenant}
+      and provider=${row.provider} and topup=${row.receipt_id} and state<>'failed'`);
+    if (active) return false;
+    await tx.execute(sql`update checkout_refunds set destination='wallet',resolved_at=clock_timestamp(),consent_by=${buyer}
+      where tenant=${tenant} and payment=${id}`);
+    await tx.execute(
+      sql`update refund_dispatch set next_try='infinity' where tenant=${tenant} and payment=${id}`
+    );
+    await post(
+      tx,
+      tenant,
+      `route_release:${id}`,
+      `return_due:${buyer}`,
+      `wallet:${buyer}`,
+      BigInt(row.cents)
+    );
     return true;
   });
-}
-// 在渠道冻结事务内调用，普通钱包充值仍按实际可用余额退款。
-export async function useOriginalFunds(tx: Db, tenant: string, provider: string, id: string) {
-  const [source] = await tx.execute(
-    sql`select 1 from checkout_payments where tenant=${tenant} and provider=${provider} and receipt_id=${id}`
-  );
-  if (!source) return true;
-  const [row] =
-    await tx.execute<Route>(sql`select payment,buyer,cents::text from checkout_refunds where tenant=${tenant}
-   and provider=${provider} and receipt_id=${id} and destination is null for update`);
-  if (!row) return false;
-  await release(tx, tenant, row, 'channel');
-  return true;
 }
 export function refundQueue(
   db: Db,
@@ -120,16 +159,13 @@ export function refundQueue(
   checkout?: string
 ) {
   return db.execute(sql`select r.payment,r.provider,r.receipt_id as receipt,r.cents::text,r.created_at as created,
- case when r.destination='wallet' then r.resolved_at else coalesce(s.resolved_at,a.resolved_at,u.resolved_at) end as "resolvedAt",
+ r.resolved_at as "resolvedAt",a.attempt,a.sent_at as "sentAt",a.previous,
  r.buyer=${buyer} as own,c.title,case when p.state='applied' then c.order_id end as "orderId",
- case when r.destination='wallet' then 'wallet' when r.destination is null then 'waiting'
- when coalesce(s.state,a.state,u.state) in ('succeeded','paid') then 'returned'
- when coalesce(s.state,a.state,u.state)='failed' then 'failed' else 'processing' end as status
+ case when r.destination='wallet' then 'wallet' when r.destination='channel' then 'returned'
+ when a.attempt is null then 'waiting' when a.state='failed' then 'failed' else 'processing' end as status
  from checkout_refunds r join checkout_payments p on p.tenant=r.tenant and p.request_id=r.payment
  join checkouts c on c.tenant=p.tenant and c.buyer=p.buyer and c.request_id=p.checkout_id
- left join stripe_returns s on s.tenant=r.tenant and s.topup=r.receipt_id and r.provider='stripe'
- left join channel_returns a on a.tenant=r.tenant and a.topup=r.receipt_id and a.provider=r.provider
- left join usdt_returns u on u.tenant=r.tenant and u.topup=r.receipt_id and r.provider='usdt'
+ left join latest_refund_attempts a on (a.tenant,a.provider,a.topup)=(r.tenant,r.provider,r.receipt_id)
  where r.tenant=${tenant} and ${checkout ? sql`r.buyer=${buyer} and p.checkout_id=${checkout}` : sql`(r.buyer=${buyer} or ${role === 'admin'})`}
  order by (r.destination is null) desc,r.created_at desc limit 100`);
 }
@@ -153,7 +189,7 @@ export async function saveRefundPolicy(
   return row;
 }
 
-// 只领取尚未进入渠道的退款。渠道认领时原子释放暂存款，外部结果未知由各自查单任务接手。
+// 只领取尚未进入渠道的退款。渠道认领时原子转入在途款，外部结果未知由各自查单任务接手。
 export function claimAutomaticRefunds(db: Db) {
   return db.execute<{
     tenant: string;
@@ -167,7 +203,7 @@ export function claimAutomaticRefunds(db: Db) {
     join checkout_refunds f using(tenant,payment)
     join accounts a on (a.tenant,a.buyer)=(p.tenant,p.actor)
     where d.next_try<=clock_timestamp() and p.mode='automatic' and a.role='admin'
-      and not a.suspended and f.destination is null and f.buyer<>p.actor
+      and not a.suspended and f.destination is null and f.buyer<>p.actor and not exists(select from refund_attempts a where a.tenant=f.tenant and a.provider=f.provider and a.topup=f.receipt_id)
     order by d.next_try,d.payment limit 8 for update of d skip locked
    )
    update refund_dispatch d set next_try=clock_timestamp()+interval '5 minutes'

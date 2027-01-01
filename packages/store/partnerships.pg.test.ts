@@ -6,7 +6,6 @@ import { platformDatabase, tenantDatabase, withTenant } from '../database/scope.
 import { inspect } from '../finance/reconcile.ts';
 import { balance, post } from '../ledger/index.ts';
 import { incidents } from '../operations/desk.ts';
-import { storefront } from '../sites/index.ts';
 import { cancelCheckout, openCheckout } from './checkout.ts';
 import { allocateFunds } from './funds.ts';
 import { buy } from './index.ts';
@@ -23,7 +22,7 @@ import {
   terminate,
 } from './partnerships.ts';
 import { previewSale } from './promotions.ts';
-import { snapshot } from './read.ts';
+import { snapshot, storefront } from './read.ts';
 import { listingReadiness } from './readiness.ts';
 import { applyDuePrices } from './supply-price.ts';
 import { preparePayment, receive } from './tenders.ts';
@@ -367,7 +366,7 @@ it('余额不足先确认平台代收，交付抵扣供货与费用，采购退�
       await openCheckout(scoped, actor, initial);
       await cancelCheckout(scoped, actor, initial.requestId);
       await openCheckout(scoped, actor, order);
-      return preparePayment(scoped, actor, order.requestId, { provider: 'alipay', cents: '6500' });
+      return preparePayment(scoped, actor, order.requestId, { provider: 'alipay', cents: '6500' }, undefined);
     });
     const wallet = () => balance(db, root.tenant, `wallet:${b.agent}`);
     expect(await wallet()).toBe(0n);

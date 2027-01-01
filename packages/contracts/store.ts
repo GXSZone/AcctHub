@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MAX_CENTS } from '../money/index.ts';
 import { priceKinds } from '../money/pricing.ts';
 import { formAnswers } from './forms.ts';
+import { collectorProviders, externalProviders } from './payment-policy.ts';
 
 const cents = z
   .string()
@@ -17,7 +18,7 @@ const product = z.object({
 const offer = product.extend({
   collector: z
     .object({
-      providers: z.array(z.enum(['alipay', 'epay'])).optional(),
+      providers: z.array(z.enum(collectorProviders)).optional(),
       standby: z.boolean().optional(),
       id: z.uuid(),
       name: z.string(),
@@ -25,6 +26,7 @@ const offer = product.extend({
     .nullish(),
   instant: z.boolean().optional(),
   warrantyDays: z.number().optional(),
+  salesCount: z.int().nonnegative().optional(),
   hasForm: z.boolean().optional(),
   retail: cents.optional(),
   tags: z.array(z.string()).optional(),
@@ -41,6 +43,9 @@ const offer = product.extend({
     .optional(),
   category: z.string().optional(),
   cover: z.string().optional(),
+  subtitle: z.string().optional(),
+  summary: z.string().optional(),
+  riskNotice: z.string().optional(),
   description: z.string().optional(),
   available: z.number().int().nonnegative(),
 });
@@ -55,9 +60,7 @@ export const order = product.extend({
   createdAt: z.string().optional(),
   finishedAt: z.string().nullish(),
   warrantyDays: z.number().optional(),
-  external: z
-    .object({ provider: z.enum(['stripe', 'alipay', 'epay', 'usdt']), cents: positiveCents })
-    .nullish(),
+  external: z.object({ provider: z.enum(externalProviders), cents: positiveCents }).nullish(),
   pricing: priceSnapshot.nullish(),
   id: z.uuid(),
   promoCents: cents.optional(),

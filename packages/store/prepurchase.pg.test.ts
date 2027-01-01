@@ -10,6 +10,7 @@ import { allocateFunds, operatingFunds } from './funds.ts';
 import { buy, finish } from './index.ts';
 import { decideListing } from './listings.ts';
 import { changePrepurchase, prepurchase, prepurchaseOptions } from './prepurchase.ts';
+import { expireBatches } from './supply.ts';
 
 if (!process.env.ACCT_TEST_URL) throw new Error('缺少隔离测试库');
 
@@ -129,6 +130,27 @@ it('混合到期日预购按原期限分批，重试不延期也不重复入库'
       { quantity: 1, perpetual: false, same: true },
       { quantity: 2, perpetual: true },
     ]);
+    await client`update inventory_batches set acquired_at=now()-interval '3 days',expires_at=now()-interval '2 days'
+    where tenant=${branch} and transfer_id=${receipt.id} and expires_at is not null`;
+    await client`update inventory_batches set acquired_at=now()-interval '3 days',expires_at=now()-interval '1 day'
+    where tenant=${tenant} and id=${batch}`;
+    await Promise.all([expireBatches(db), expireBatches(db)]);
+    await expireBatches(db);
+    expect(
+      await client`select closed_by,withdrawn,close_source from inventory_batches where tenant=${branch} and closed_at is not null`
+    ).toEqual([{ closed_by: null, withdrawn: 1, close_source: 'expiry' }]);
+    expect(await client`select available from offers where tenant=${branch} and sku=${sku}`).toEqual([
+      { available: 2 },
+    ]);
+    expect(
+      await client`select withdrawn from inventory_batches where tenant=${tenant} and id=${batch}`
+    ).toEqual([{ withdrawn: 0 }]);
+    expect(
+      await client`select actor,source from catalog_changes where tenant=${branch} and source='expiry'`
+    ).toEqual([{ actor: null, source: 'expiry' }]);
+    expect(
+      await client`select cents::int as value from ledger_entries where tenant=${branch} and event like 'stock:%' and debit='inventory_adjustment'`
+    ).toEqual([{ value: 1000 }]);
   } finally {
     await close();
   }
@@ -144,6 +166,10 @@ it('两店争用经营额时仅一笔成功，另一店无法透支，专款不�
     await client`insert into branches(parent,agent,branch,administrator) values(${tenant},${agent.buyer},${other},${admin})`;
     const wallet = `wallet:${agent.buyer}`;
     await post(db, tenant, 'fund', 'cash', wallet, 1500n);
+    // 与采购同前缀的个人往来不得被事件名误分配给某一家店。
+    await post(db, tenant, 'wholesale:期初校正', 'cash', wallet, 1n);
+    await post(db, tenant, 'wholesale:撤销期初校正', wallet, 'cash', 1n);
+    expect(await client`select 1 from capital_moves where parent=${tenant}`).toHaveLength(0);
     const set = (b: string, cents: string, revision = 0) =>
       allocateFunds(db, agent, { branch: b, cents, revision });
     const results = await Promise.allSettled([set(branch, '1000'), set(other, '1000')]);
@@ -168,6 +194,9 @@ it('两店争用经营额时仅一笔成功，另一店无法透支，专款不�
       ]),
     });
     expect(await balance(db, tenant, wallet)).toBe(500n);
+    expect(
+      await client`select capital_shop from ledger_entries where tenant=${tenant} and credit='sales' and debit=${wallet}`
+    ).toEqual([{ capital_shop: branch }]);
   } finally {
     await close();
   }

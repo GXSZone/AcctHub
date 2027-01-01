@@ -24,6 +24,7 @@ function words(lang: string) {
       referral: w('外部推荐', '外部推薦', 'Referral', '参照元', '추천'),
       campaign: w('推广活动', '推廣活動', 'Campaign', 'キャンペーン', '캠페인'),
     },
+    inferred: w('其中由订单补记', '其中由訂單補記', 'Inferred from orders', '注文から補完', '주문 기반 추정'),
     visits: w('访客会话', '訪客工作階段', 'Visitor sessions', '訪問セッション', '방문 세션'),
     refundVisits: w('发生退款', '發生退款', 'Refunded', '返金あり', '환불 발생'),
     views: w('详情浏览次数', '詳情瀏覽次數', 'Detail views', '詳細表示回数', '상세 조회 수'),
@@ -82,6 +83,7 @@ const response = z.object({
     z.object({
       source: z.enum(['direct', 'search', 'social', 'referral', 'campaign']),
       visitors: z.number(),
+      inferred: z.number(),
       started: z.number(),
       paid: z.number(),
       claimed: z.number(),
@@ -242,8 +244,8 @@ export default function DeskAnalysis({ session, lang, t }: Props & { lang: strin
                   {(j.paid / j.visitors).toLocaleString(lang, { style: 'percent', maximumFractionDigits: 1 })}
                 </summary>
                 <p>
-                  {labels.started} {j.started} · {labels.paid} {j.paid} · {labels.claimed} {j.claimed} ·{' '}
-                  {labels.refundVisits} {j.refunded}
+                  {labels.inferred} {j.inferred} · {labels.started} {j.started} · {labels.paid} {j.paid} ·{' '}
+                  {labels.claimed} {j.claimed} · {labels.refundVisits} {j.refunded}
                 </p>
               </details>
             ))}

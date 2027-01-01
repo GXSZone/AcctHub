@@ -78,9 +78,10 @@ export function installUsdt(
         case 'recheck':
         case 'refund': {
           if (a.role !== 'admin') return c.json({ code: 'FORBIDDEN' }, 403);
-          const input = z.strictObject({ id: z.uuid() }).safeParse(body);
+          const input = z.strictObject({ id: z.uuid(), retryOf: z.uuid().optional() }).safeParse(body);
           if (!input.success) return c.json({ code: 'INVALID' }, 400);
-          if (c.req.param('action') === 'refund') await refund(db, a, input.data.id, config);
+          if (c.req.param('action') === 'refund')
+            await refund(db, a, input.data.id, config, input.data.retryOf);
           else await recheck(db, a, input.data.id);
           break;
         }

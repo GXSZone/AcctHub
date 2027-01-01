@@ -27,6 +27,7 @@ const readiness = z.object({
   guest: z.boolean(),
   instant: z.boolean(),
   fee: z.string(),
+  feeRevision: z.int().nullable(),
 });
 const policy = z.object({
   branch: z.uuid(),
@@ -45,6 +46,9 @@ const data = z.object({
       title: z.string(),
       price: z.string(),
       cover: z.string(),
+      subtitle: z.string(),
+      summary: z.string(),
+      riskNotice: z.string(),
       description: z.string(),
       category: z.string(),
       family: z.string(),

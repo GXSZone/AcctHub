@@ -24,8 +24,8 @@ export async function configure({ tenant, buyer, sql, seed }) {
   await sql`insert into accounts(tenant,buyer,email,password_hash) values(${tenant},${owner},'client@example.test','-')`;
   await sql`insert into topups(id,tenant,buyer,request_id,cents,live,merchant,created_at,paid_at,state,payment_id,session_id)
  values(${id},${tenant},${owner},gen_random_uuid(),1234,false,${merchant},${paid},${paid},'paid',${payment},${randomUUID()})`;
-  await sql`insert into stripe_returns(topup,tenant,buyer,actor,cents,live,merchant,payment_id,created_at,resolved_at,state,refund_id,reason)
- values(${id},${tenant},${owner},${buyer},1234,false,${merchant},${payment},${held},${resolved},'succeeded',${refund},'临时跨期样本')`;
+  await sql`insert into stripe_returns(attempt,topup,tenant,buyer,actor,cents,live,merchant,payment_id,created_at,sent_at,resolved_at,state,refund_id,reason)
+ values(${id},${id},${tenant},${owner},${buyer},1234,false,${merchant},${payment},${held},${held},${resolved},'succeeded',${refund},'临时跨期样本')`;
   // 只有实验预置连接可明确指定历史入账时间。后续所有业务均以运行角色执行。
   const wallet = `wallet:${owner}`;
   await seed`insert into ledger_entries(tenant,event,debit,credit,cents,posted_at) values

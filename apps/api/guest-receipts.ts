@@ -19,11 +19,20 @@ import { getForm } from '../../packages/store/forms.ts';
 import { guestOrders, guestTender } from '../../packages/store/guest-orders.ts';
 import { guestAllowed } from '../../packages/store/guest-policy.ts';
 import type { Actor } from '../../packages/store/index.ts';
-import { previewSale } from '../../packages/store/promotions.ts';
+import { guestCartResults } from '../../packages/store/journey.ts';
+import { bestQuote } from '../../packages/store/promotions.ts';
 import { clientAddress } from './network.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
 const purchase = credentials.pick({ slug: true }).extend({ sku: z.uuid().toLowerCase() });
+const cart = z.strictObject({
+  slug: credentials.shape.slug,
+  entries: z
+    .array(z.strictObject({ sku: z.uuid().toLowerCase(), id: z.uuid().toLowerCase(), token: z.uuidv4() }))
+    .min(1)
+    .max(10)
+    .refine((entries) => new Set(entries.map((e) => e.id)).size === entries.length),
+});
 const password = z.string().min(8).max(128);
 const email = credentials.shape.email;
 const id = z.uuid().toLowerCase();
@@ -43,6 +52,14 @@ export function installPublicReceipts(app: App, db: Db) {
   app.use('/api/guest/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store');
     await next();
+  });
+  app.post('/api/guest/cart-status', async (c) => {
+    const input = cart.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json(invalid, 400);
+    const { slug, entries } = input.data;
+    const tenant = await shopTenant(db, slug);
+    if (!tenant || (mappedSlug(c.req.url) ?? slug) !== slug) return c.json(denied, 403);
+    return c.json(await guestCartResults(db, tenant, entries));
   });
   app.get('/api/guest/form', async (c) => {
     const data = purchase.safeParse(c.req.query());
@@ -64,15 +81,15 @@ export function installPublicReceipts(app: App, db: Db) {
   });
   app.post('/api/guest/quote', async (c) => {
     const data = purchase
-      .extend({ coupon: coupon.optional() })
+      .extend({ coupons: z.array(coupon).max(3).default([]) })
+      .strict()
       .safeParse(await c.req.json().catch(() => null));
     if (!data.success) return c.json(invalid, 400);
     const { slug, sku } = data.data;
     const tenant = await shopTenant(db, slug);
     if (!tenant || (mappedSlug(c.req.url) ?? slug) !== slug || !(await guestAllowed(db, tenant, sku)))
       return c.json(denied, 403);
-    const sale = await previewSale(db, { tenant, buyer: crypto.randomUUID() }, sku, data.data.coupon);
-    return c.json({ price: sale.price, collector: sale.collector, pricing: { discount: sale.discount } });
+    return c.json(await bestQuote(db, { tenant, buyer: crypto.randomUUID() }, sku, data.data.coupons));
   });
   app.post('/api/guest/start', async (c) => {
     const data = start.safeParse(await c.req.json().catch(() => null));

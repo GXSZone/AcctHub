@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase as Db } from 'drizzle-orm/postgres-js';
-import { paymentRestriction } from '../contracts/payment-policy.ts';
+import { paymentProvider, paymentRestriction } from '../contracts/payment-policy.ts';
 import { Conflict } from './conflict.ts';
 import type { Actor } from './index.ts';
 
@@ -22,7 +22,8 @@ export async function listingReadiness(
     instant: boolean;
     price: string;
     cost: string;
-    fee: string;
+    fee: string | null;
+    fee_revision: number | null;
     restricted: boolean;
     guest: boolean;
     agreement: boolean;
@@ -39,7 +40,7 @@ export async function listingReadiness(
     capital: string | null;
     required: string;
   }>(sql`with item as (
- select o.*,t.paused,o.archived_at is not null as archived,listing_fee(o.tenant,o.sku,o.price) as fee,
+ select o.*,t.paused,o.archived_at is not null as archived,quote.cents as fee,quote.revision as fee_revision,
     collection_target(o.tenant,o.sku,o.price) as collector,
     coalesce(gp.enabled,gs.enabled,true) and not o.restricted and not exists(select from guest_branch_limits l where l.tenant=o.tenant) as guest,
     coalesce(lp.mode='blocked',false) as blocked,
@@ -53,6 +54,7 @@ export async function listingReadiness(
     (select count(*)::int from checkouts where tenant=o.tenant and sku=o.sku and state='pending') as held,
     (select digest from asset_rules where tenant=o.tenant and sku=o.sku order by revision desc limit 1) as digest
  from offers o join tenants t using(tenant)
+ cross join lateral listing_fee(o.tenant,o.sku,o.price) quote
  left join branches b on b.branch=o.tenant
  left join listing_policies lp on lp.branch=o.tenant
  left join guest_products gp on gp.tenant=o.tenant and gp.sku=o.sku
@@ -61,7 +63,7 @@ export async function listingReadiness(
  left join consignment_offers c on c.tenant=o.tenant and c.sku=o.sku
  where o.tenant=${tenant} and o.sku=${sku}
  )
- select published,archived,paused,blocked,instant,price::text,cost::text,fee::text,restricted,guest,agreement,valid,external,
+ select published,archived,paused,blocked,instant,price::text,cost::text,fee::text,fee_revision,restricted,guest,agreement,valid,external,
    available,held,digest,capital::text,(procurement+fee)::text as required,collector->'providers' as collectors,
    case when published and not restricted then supply_capacity(tenant,sku,false) else available end as physical,
    case when published and not restricted then saleable_stock(tenant,sku) else available end as funded,
@@ -69,6 +71,7 @@ export async function listingReadiness(
    (select count(*)::int from sellable_cards where tenant=item.tenant and sku=item.sku and expires_at<=now()+interval '7 days') as expiring
  from item`);
   if (!r) throw new Conflict('NOT_FOUND');
+  if (r.fee === null) throw new Conflict('FEE_UNAVAILABLE');
   const reasons: string[] = [],
     warnings: string[] = [];
   if (r.archived || r.blocked || r.paused) reasons.push('unavailable');
@@ -95,7 +98,7 @@ export async function listingReadiness(
   }
   const external = (r.collectors ?? methods).some(
     (m) =>
-      !paymentRestriction(m.split('_')[0], BigInt(r.price), {
+      !paymentRestriction(paymentProvider(m), BigInt(r.price), {
         collector: r.collectors ?? undefined,
         walletOnly: r.restricted,
       })
@@ -113,5 +116,6 @@ export async function listingReadiness(
     guest: r.guest && external,
     instant: r.instant,
     fee: r.fee,
+    feeRevision: r.fee_revision,
   };
 }

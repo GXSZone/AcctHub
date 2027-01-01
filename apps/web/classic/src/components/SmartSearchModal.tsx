@@ -2,6 +2,7 @@ import { ArrowRight, Loader2, Sparkles, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { shopPath } from '../lib/shop-path';
 import { attachDialogLightDismissFallback, closeDialogSmoothly, openDialogModal } from '../lib/uiHelpers';
 import { useConciergeMatchMutation } from '../queries/storefront.queries';
 import type { Product } from '../types';
@@ -190,7 +191,7 @@ export function SmartSearchModal({ open, onClose }: SmartSearchModalProps) {
                 type="button"
                 onClick={() => {
                   handleClose();
-                  navigate(`/item/${item.slug}`);
+                  navigate(shopPath(`/item/${item.slug}`));
                 }}
                 className="w-full flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 p-3 rounded-xl border text-left cursor-pointer transition-colors"
                 style={{

@@ -157,7 +157,7 @@ export function installFinance(app: Hono<{ Variables: { actor: Actor } }>, db: P
     if (actor.role !== 'admin') return c.json({ code: 'FORBIDDEN' }, 403);
     const id = uuid.optional().safeParse(c.req.query('id'));
     if (!id.success) return c.json({ code: 'INVALID' }, 400);
-    return c.json(await reversals(db, actor.tenant, id.data ?? null));
+    return c.json(await reversals(db, actor, id.data ?? null));
   });
   app.post('/api/finance/reversals', async (c) => {
     const actor = c.get('actor');

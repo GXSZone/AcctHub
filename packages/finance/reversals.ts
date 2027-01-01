@@ -101,11 +101,23 @@ export function reverse(
   });
 }
 
-export async function reversals(db: Db, tenant: string, orderId: string | null) {
+export async function reversals(
+  db: Db,
+  { tenant, buyer }: { tenant: string; buyer: string },
+  orderId: string | null
+) {
   return db.execute(sql`
-   SELECT p.id,p.title,(p.price-p.promo_cents)::text AS price,p.promo_cents::text AS "promoCents",a.email,r.reason,p.finished_at AS at
+   SELECT p.id,p.title,(p.price-p.promo_cents)::text AS price,p.promo_cents::text AS "promoCents",a.email,r.reason,p.finished_at AS at,
+   to_json(links.ids) as renewals,
+   case when r.order_id is not null then 'reversed' when p.buyer=${buyer} then 'self'
+     when cardinality(links.ids)>0 then 'renewal'
+     when exists(select 1 from checkouts c where c.tenant=p.tenant and c.order_id=p.id and c.cart_head is not null)
+       or exists(select 1 from partial_refunds f where f.tenant=p.tenant and f.order_id=p.id and f.state<>'failed') then 'item'
+     else null end as blocked
    FROM purchases p JOIN accounts a ON a.tenant=p.tenant AND a.buyer=p.buyer
    LEFT JOIN order_reversals r ON r.tenant=p.tenant AND r.order_id=p.id
+   CROSS JOIN LATERAL (select array(select n.order_id from active_asset_renewals n
+      where n.tenant=p.tenant and n.source=p.id order by n.created_at desc,n.order_id limit 10) as ids) links
    WHERE p.tenant=${tenant} AND p.state='claimed' AND (${orderId}::uuid IS NULL OR p.id=${orderId})
    ORDER BY p.finished_at DESC,p.id LIMIT 30`);
 }

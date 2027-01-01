@@ -16,7 +16,9 @@ it('游客按单隔离，支付与查单口令、交付退款及邮箱关联保�
   addr.username = 'accthub_runtime';
   addr.password = process.env.STORE_RUNTIME_PASSWORD;
   const runtime = postgres(addr.href, { max: 3 }),
-    app = createApp(drizzle(runtime));
+    app = createApp(drizzle(runtime), {
+      checkoutMethods: { available: () => ['alipay'], merchant: () => 'guest-test' },
+    });
   const tenant = randomUUID(),
     sku = randomUUID(),
     slug = tenant,
@@ -69,6 +71,17 @@ it('游客按单隔离，支付与查单口令、交付退款及邮箱关联保�
       expect(await ok('/checkout', secret, input)).toMatchObject({ requestId });
       expect(await ok('/checkout', secret, input)).toMatchObject({ requestId });
       expect((await call('/checkout', secret, { ...input, requestId: randomUUID() })).status).toBe(403);
+      const ticket = { sku, id: requestId, token: secret };
+      const batch = (entries: unknown[]) => ok('/guest/cart-status', '', { slug, entries });
+      expect(await batch([ticket, { sku, id: reservation, token: cancelled }])).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: requestId, state: 'pending' }),
+          expect.objectContaining({ id: reservation, state: 'cancelled' }),
+        ]),
+      });
+      expect(await batch([{ ...ticket, token: cancelled }])).toEqual({ items: [] });
+      expect(await batch([{ ...ticket, sku: randomUUID() }])).toEqual({ items: [] });
+      expect((await call('/guest/cart-status', '', { slug, entries: [ticket, ticket] })).status).toBe(400);
       expect(await ok('/guest/receipt', secret)).toMatchObject({
         checkout: { requestId, state: 'pending', cents: '500' },
         orders: [],

@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fmt } from '../../i18n';
 import type { useStorefrontI18n } from '../../i18n/namespaces/storefront';
 import { toast } from '../../lib/toast';
@@ -74,6 +74,15 @@ export function useCheckoutCoupon(params: {
     []
   );
 
+  const changeCoupon = useCallback(
+    (value: string) => {
+      // 修改输入即撤销原报价和未结束的比价，迟到结果不得更改新选择。
+      invalidateCouponState();
+      setCouponInput(value);
+    },
+    [invalidateCouponState]
+  );
+
   const handleServerCouponInvalid = useMemo(
     () => (msg: string) => {
       couponReqSeqRef.current += 1;
@@ -105,28 +114,18 @@ export function useCheckoutCoupon(params: {
         ),
       ];
       if (!codes.length || codes.length > 3) throw new Error(sf.couponPlaceholder);
-      let res: Awaited<ReturnType<typeof validateCouponMutation.mutateAsync>> | undefined;
-      for (const candidate of codes) {
-        if (couponReqSeqRef.current !== reqSeq || latestScopeRef.current !== reqScope) return;
-        try {
-          const offer = await validateCouponMutation.mutateAsync({
-            code: candidate,
-            subtotal: ctx.preCouponTotal,
-            product_id: ctx.productId,
-            spec_id: ctx.specId,
-            quantity: ctx.quantity,
-            selected_card_id: ctx.selectedCardId,
-            use_promo_balance: ctx.usePromoBalance || undefined,
-            group_buy_mode: ctx.effectiveGroupBuyMode,
-            group_buy_code: ctx.effectiveGroupBuyCode,
-            ...(ctx.trimmedAccessCode ? { access_code: ctx.trimmedAccessCode } : {}),
-          });
-          if (!res || offer.discount_amount > res.discount_amount) res = offer;
-        } catch (err) {
-          if (!(err instanceof Error) || !['UNAVAILABLE', 'INVALID'].includes(err.message)) throw err;
-        }
-      }
-      if (!res) throw new Error(sf.errCouponInvalid);
+      const res = await validateCouponMutation.mutateAsync({
+        code: codes.join(','),
+        subtotal: ctx.preCouponTotal,
+        product_id: ctx.productId,
+        spec_id: ctx.specId,
+        quantity: ctx.quantity,
+        selected_card_id: ctx.selectedCardId,
+        use_promo_balance: ctx.usePromoBalance || undefined,
+        group_buy_mode: ctx.effectiveGroupBuyMode,
+        group_buy_code: ctx.effectiveGroupBuyCode,
+        ...(ctx.trimmedAccessCode ? { access_code: ctx.trimmedAccessCode } : {}),
+      });
       if (couponReqSeqRef.current !== reqSeq || latestScopeRef.current !== reqScope) return;
       setAppliedCoupon({
         collector: res.collector,
@@ -142,7 +141,8 @@ export function useCheckoutCoupon(params: {
       );
     } catch (err) {
       if (couponReqSeqRef.current !== reqSeq || latestScopeRef.current !== reqScope) return;
-      const msg = err instanceof Error ? err.message : sf.errCouponInvalid;
+      const msg =
+        err instanceof Error && err.message === sf.couponPlaceholder ? err.message : sf.errCouponInvalid;
       setAppliedCoupon(null);
       setCouponError(msg);
       toast.error(msg, { alertRole: false });
@@ -156,11 +156,9 @@ export function useCheckoutCoupon(params: {
 
   return {
     couponInput,
-    setCouponInput,
+    setCouponInput: changeCoupon,
     appliedCoupon,
-    setAppliedCoupon,
     couponError,
-    setCouponError,
     validatingCoupon,
     invalidateCouponState,
     handleServerCouponInvalid,

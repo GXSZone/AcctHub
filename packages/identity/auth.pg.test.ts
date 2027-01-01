@@ -50,6 +50,9 @@ it('同邮箱跨租户注册与登录独立，注销仅撤销当前会话，修�
     email,
     role: 'admin',
     guest: false,
+    balance: '0',
+    promoBalance: '0',
+    checkout: null,
   });
   const updateName = (display_name: string) =>
     app.request('/api/account/profile', {

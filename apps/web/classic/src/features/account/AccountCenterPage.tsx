@@ -358,6 +358,7 @@ export function AccountCenterPage({
               {activeSection === 'orders' && (
                 <CommerceTools
                   area="account"
+                  buyer={user.buyer}
                   primaryLabel={acc.navOrders}
                   support={(id) => startOrderTicket(id, '')}
                 >
@@ -373,7 +374,15 @@ export function AccountCenterPage({
                   onError={showError}
                 />
               )}
-              {activeSection === 'billing' && <AccountBillingTab />}
+              {activeSection === 'billing' && (
+                <CommerceTools
+                  area="billing"
+                  primaryLabel={acc.navBilling}
+                  support={(id) => startOrderTicket(id, '')}
+                >
+                  <AccountBillingTab />
+                </CommerceTools>
+              )}
               {activeSection === 'tickets' && (
                 <AccountTicketsTab
                   presetTicket={presetTicket}

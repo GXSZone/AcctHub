@@ -20,6 +20,9 @@ export const editProduct = z
     published: z.boolean(),
     featured: z.boolean(),
     category: z.string().max(50),
+    subtitle: z.string().trim().max(160),
+    summary: z.string().trim().max(600),
+    riskNotice: z.string().trim().max(600),
     description: z.string().max(2000),
     tags: z.array(z.string().trim().min(1).max(32)).max(12),
     guestPolicy: z.enum(['inherit', 'allow', 'members']).optional(),
@@ -62,7 +65,8 @@ export async function saveProduct(db: Db, a: Actor, input: z.infer<typeof editPr
         ? { mode: 'update', sku: input.sku, version: input.version, item }
         : { mode: 'create', item, kind: card ? 'card' : undefined }
     );
-    await tx.execute(sql`update offers set instant=${input.instant},published=${input.published},featured=${input.featured},category=${input.category},description=${input.description},tags=${JSON.stringify(input.tags)}::jsonb,warranty_days=${input.warranty}
+    await tx.execute(sql`update offers set instant=${input.instant},published=${input.published},featured=${input.featured},category=${input.category},
+  subtitle=${input.subtitle},summary=${input.summary},risk_notice=${input.riskNotice},description=${input.description},tags=${JSON.stringify(input.tags)}::jsonb,warranty_days=${input.warranty}
   where tenant=${a.tenant} and sku=${sku}`);
     if (input.guestPolicy === 'inherit') {
       await tx.execute(sql`delete from guest_products where tenant=${a.tenant} and sku=${sku}`);

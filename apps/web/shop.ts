@@ -1,16 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef } from 'react';
 import { z } from 'zod';
-import type { FormAnswers } from '../../packages/contracts/forms';
-import { catalog, order } from '../../packages/contracts/store.ts';
-import { type Action, snapshot } from './order-intent';
-
+export const ok = z.object({ ok: z.literal(true) });
 const errors = [
   'STORAGE',
   'BELOW_COST',
   'SOLD_OUT',
   'REQUEST_CHANGED',
   'PRICE_CHANGED',
+  'FEE_UNAVAILABLE',
   'ORDER_FINAL',
   'INSUFFICIENT',
   'UNAUTHORIZED',
@@ -59,12 +55,30 @@ function visitHeaders(): Record<string, string> {
     return {};
   }
 }
+// WebKit 会在 pagehide 前取消请求。阻止旧文档的后续回调在卸载期间再发单或查询。
+// 不主动终止已提交的交易。后退缓存恢复或用户取消了离开时，允许新的操作。
+let leaving = false;
+if (typeof window !== 'undefined' && window.addEventListener) {
+  const resume = () => {
+    leaving = false;
+  };
+  const leave = () => {
+    leaving = true;
+  };
+  window.addEventListener('beforeunload', leave);
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('pageshow', resume);
+  window.addEventListener('pointerdown', resume, true);
+  window.addEventListener('keydown', resume, true);
+}
+
 export async function api<T>(
   schema: z.ZodType<T>,
   session: string,
   path: string,
   init?: RequestInit
 ): Promise<T> {
+  if (leaving || init?.signal?.aborted) throw new DOMException('页面已离开或操作已取消', 'AbortError');
   try {
     const attribution = visitHeaders();
     const context = requestHeaders?.(path)['X-Store-Context'];
@@ -95,74 +109,6 @@ export async function api<T>(
 
 export const issue = (error: Error): Issue => errors.find((code) => code === error.message) ?? 'INTERNAL';
 
-export function useShop(session: string, key: string) {
-  // 答案只随当前请求发送，不进入 React Query 的操作记录。
-  const answers = useRef<FormAnswers | undefined>(undefined);
-  const client = useQueryClient();
-  const store = useQuery<z.infer<typeof catalog>>({
-    queryKey: ['store'],
-    queryFn: ({ signal }) => api(catalog, session, '/store', { signal }),
-    networkMode: 'always',
-    retry: false,
-  });
-  const action = useMutation({
-    networkMode: 'always',
-    retry: false,
-    mutationFn: async (cmd: Action) => {
-      const buy = cmd.kind === 'buy';
-      let intent: ReturnType<typeof snapshot>;
-      try {
-        intent = snapshot(cmd.kind === 'buy' ? { ...cmd, form: answers.current } : cmd);
-      } catch {
-        throw new Error('INVALID');
-      }
-      const { body, saved } = intent;
-      try {
-        sessionStorage.setItem(key, saved);
-      } catch {
-        throw new Error('STORAGE');
-      }
-      try {
-        const path = buy ? '/orders' : `/orders/${encodeURIComponent(cmd.item.id)}/${cmd.kind}`;
-        const result = await api(order, session, path, { method: 'POST', body: JSON.stringify(body) });
-        if (sessionStorage.getItem(key) === saved) sessionStorage.removeItem(key);
-        return result;
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          !['INTERNAL', 'UNAUTHORIZED', 'RATE_LIMITED'].includes(issue(error)) &&
-          sessionStorage.getItem(key) === saved
-        )
-          sessionStorage.removeItem(key);
-        throw error;
-      }
-    },
-    onSettled: () => {
-      answers.current = undefined;
-      return Promise.all([
-        client.invalidateQueries({ queryKey: ['store'] }),
-        client.invalidateQueries({ queryKey: ['orders'] }),
-        client.invalidateQueries({ queryKey: ['results'] }),
-        client.invalidateQueries({ queryKey: ['assets'] }),
-        client.invalidateQueries({ queryKey: ['seats'] }),
-      ]);
-    },
-  });
-  return {
-    store,
-    answers,
-    action,
-    refresh: () =>
-      Promise.all([
-        store.refetch(),
-        client.invalidateQueries({ queryKey: ['results'] }),
-        client.invalidateQueries({ queryKey: ['orders'] }),
-        client.invalidateQueries({ queryKey: ['groups'] }),
-      ]),
-  };
-}
-
-// 文件与 JSON 请求使用相同会话和错误码，失败后由调用方沿用原下载号。
 export async function download(session: string, id: string, requestId: string, digest: string) {
   const response = await fetch(`/api/assets/${encodeURIComponent(id)}/download`, {
     method: 'POST',

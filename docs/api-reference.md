@@ -31,18 +31,22 @@
 - `GET /api/checkout/cart-plan?skus=...` 按逗号分隔的 1 至 50 个不同 SKU 查询本店会员支付分组。返回分组商品与分价、收款主体、拆单原因及各支付协议的限制。对照店铺已启用渠道展示，未列出的商品不可合并。预检不预留库存，不返回渠道商户资料。
 - `POST /api/orders/cart` 用 `id,items` 发起钱包合并购买。`POST /api/checkout/cart` 用 `items` 和可选的 `collector` 预留外部合并支付。每组 2 至 10 个不同规格，逐件传 `requestId,sku,expectedCents,instant`。外部支付按服务端返回的主请求号和整组金额执行，取消释放整组。
 - `POST /api/checkout/preflight` 提交 `sku` 和可选的 `coupon`。返回基础报价、余额、可售数、期限、表单要求、能否预留及是否预计审核。试算不生成订单。
+- `GET /api/store/catalog` 获取当前身份的商品、分类、展示信息和可用渠道标识 `methods`。渠道由店铺、当前角色、商户及手续费规则共同决定。目录不包含商户号和合同费率。身份、钱包和最近预留由 `GET /api/auth/me` 提供。身份暂时不可用时保留会话并提示重新验证，禁止自动切换到游客支付。
+- 游客目录 `GET /api/shops/:slug` 与会员目录共用商品读取逻辑。商品的 `hasForm` 为真时，游客从 `GET /api/guest/form?slug=...&sku=...`、会员从 `GET /api/forms/:sku` 读取当前表单。购买时提交版本和按顺序填写的答案。目录不包含答案。质保天数取 `warrantyDays`，从领取开始计算，0 表示没有约定质保。`salesCount` 只统计本店商城已经领取的订单，不包含尚未付款、待领取或领取前退款的订单。
+- 会员用 `GET /api/checkout/cart-status?ids=...` 批量读取预留和购买结果。游客用 `POST /api/guest/cart-status` 提交 `slug` 和 `entries` 数组，每项为 `id,sku,token`，每批最多 10 个不同的预留号。只返回匹配的记录，遗漏项状态应保留为未知。
 - `GET /api/checkout/results?page=0` 每页 10 笔预留，传 `id` 精确查询购买请求号。`GET /api/refunds?checkout=<购买请求号>` 定位本人的关联退款。
 - `GET /api/orders/:id` 用订单号读取本人的商城订单、交付快照、最近售后动作和补偿。
 - `GET /api/manage/desk/analysis` 的统计口径见[经营工作台](desk.md)。`GET /api/manage/supply/trace` 的批次查询见[库存与供应](supply.md)。
 - `POST /api/checkout` 使用下面的购买命令预留商品，`GET /api/checkout` 恢复并返回剩余秒数 `secondsLeft`，无有效预留时返回 `null`，`POST /api/checkout/:id/cancel` 取消。此处 id 为购买请求号。
-- `POST /api/checkout/:id/payments` 提交 `provider,cents` 取得渠道请求号，金额为现金应付全额或钱包缺口。易支付还需 `method` 指定 alipay 或 wxpay，USDT 指定 TRC20、ERC20 或 BEP20。继续用返回的请求号与金额调用对应渠道接口，保留原支付方式。
-- `GET /api/refunds` 读取退款队列。买家明确同意改退钱包时调用 `POST /api/refunds/:id/wallet`，id 为队列中的 payment。管理员按 receipt 发起渠道原退。
+- `POST /api/checkout/:id/payments` 提交 `provider,cents` 取得渠道请求号，金额为现金应付全额或钱包缺口。易支付还需 `method` 指定 alipay 或 wxpay，USDT 指定 TRC20、ERC20 或 BEP20。继续用返回的请求号与金额调用对应渠道接口，保留原支付方式。首次登记外部回执前再次校验履约条件和费率。若返回 `PAUSED`、`FULFILLMENT_LIMIT`、`PRICE_CHANGED` 或 `FEE_UNAVAILABLE`，不要再向该渠道提交，先核对原预留及已有支付。恢复时核对 `payments[].head`、`total` 与 `id`，不按子单分摊额 `cents` 重新开单。支付尝试被关闭时返回 `closed`，保留关闭依据和时间。
+- 管理员 `GET /api/finance/reversals` 查询最近 30 笔已领取订单，可用 `id` 精确定位。`blocked` 为 `self`、`item`、`renewal`、`reversed` 时分别需要其他管理员复核、按明细处理、先处理续费单或核对既有冲正。`renewals` 列出最近十笔未结的关联续费单编号。仅当其为 `null` 时才展示例外退款操作。`POST /api/finance/reversals` 提交 `id,reason` 后，服务端在事务中重新核对。销售冲正与渠道到账分别跟踪。
+- `GET /api/refunds` 读取退款队列。买家明确同意改退钱包时调用 `POST /api/refunds/:id/wallet`，id 为队列中的 payment。管理员按 `receipt` 发起渠道原退。首次申请省略 `retryOf`，只有渠道明确失败才可提交服务端返回的上次 `attempt` 为 `retryOf`。处理中的原单只允许核对。在 `status=processing` 时，`sentAt` 为空表示等待派发，非空表示已取得发送资格。
 - `POST /api/support` 新会话可选 `category`，支持 missing、invalid、description、exchange、refund、other。管理员关闭时可传 `decision` 为 refund 或 credit，后者同时传入分字符串 `creditCents`。两种资金操作都需要 1 至 500 字理由。
 - `GET /api/staff` 查询岗位邀请，`POST /api/staff` 提交 invite、accept 或 revoke 操作，字段见[岗位契约](../packages/contracts/staff.ts)。另见[开发者接口](developer.md)、[供应](supply.md)、[表单](forms.md)、[工作台](desk.md)、[通知](notifications.md)与[资产](assets.md)。
 
 ## 钱包与购买
 
-1. 用 `GET /api/store` 获取 `balance,offers,orders,checkout,due`，按登录后的实际报价选择 SKU。用券时先 `POST /api/quote` 提交 `sku,coupon` 读取 `price`，试算不占名额。
+1. 用 `GET /api/store` 获取 `balance,offers,orders,checkout,due`，按登录后的实际报价选择 SKU。试算时 `POST /api/quote` 提交 `sku` 和可选的 `coupons` 数组，最多三张。游客用 `POST /api/guest/quote`，另传 `slug`。同一快照返回 `selected`、`price` 和 `alternatives`，不占名额。下单只传选中的 `coupon`。
 2. `POST /api/orders` 提交下面的请求，示例金额为 12.50 元。实际请求使用店铺返回的 SKU 和价格。无券时省略 `coupon`。
 
 ```json
@@ -58,6 +62,7 @@
 | 方法与路径                                                                                   | 请求或约束                                                                                                                                                                                               |
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | POST `/api/redeem`                                                                           | `code` 兑换余额                                                                                                                                                                                          |
+| GET `/api/recharges`                                                                         | 一次获取当前账户的充值方式及本人记录，返回 `Stripe,Alipay,Epay,USDT`。个别渠道读取失败时对应项为 `null`，与没有记录不同。商品付款只显示在商品支付记录中。管理端待核单不进入个人账单。                    |
 | GET、POST `/api/topups`、`/api/alipay`、`/api/epay`                                          | GET 读取 `enabled,items`。POST 提交 `requestId,cents`，Stripe 至少 500 分。易支付另传 `channel`，取 `alipay` 或 `wxpay`                                                                                  |
 | POST `/api/topups/:id/check`、`/api/alipay/:id/check`、`/api/epay/:id/check`                 | 使用充值 ID 主动复核。浏览器回跳不代表入账                                                                                                                                                               |
 | GET `/api/usdt`，POST `/api/usdt/{quote,proof,review,recheck,refund}`                        | 非管理员报价传 `requestId,network,whole`，关联收银台时用 `cents` 替代 `whole`。提交凭证传 `id,hash`。管理员复核传 `id,action`，`confirm` 另带 `amount,confirmations,eventIndex,at`，`reject` 带 `reason` |
@@ -80,16 +85,17 @@
 
 以下接口仅限管理员。
 
-| 方法与路径                                                                                     | 用途                                                                                                                                      |
-| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| GET `/api/manage`，POST `/api/offers`，PATCH `/api/offers/:sku`，POST `/api/offers/:sku/cards` | 商品、价格与库存。新建传 `title,price,cost,available`，可带 `published,codes`。卡密数量须与库存一致，每批 1 至 500 条。修改需带 `version` |
-| GET、PATCH `/api/manage/site`，GET、POST `/api/manage/articles`、`/api/manage/seats`           | 站点、商品展示、文章、服务期限                                                                                                            |
-| GET `/api/manage/locales/:sku`，POST `/api/manage/locales/{draft,review}`                      | 商品译文、草稿与审核                                                                                                                      |
-| GET、POST `/api/coupons`，POST `/api/vouchers`                                                 | 优惠券传 `code,cents,days,limit`，充值码传 `cents`                                                                                        |
-| GET `/api/manage/orders`、`/api/manage/orders/:id`，POST `/api/manage/orders/:id/refund`       | 搜索传 `q,state,page`，第一页为 1。符合条件的未领取订单退款传 `reason`                                                                    |
-| GET、POST `/api/manage/trading`、`/api/manage/fulfillment`                                     | 交易开关写入 `version,paused,reason`，交付限额写入 `version,minutes,capacity,reviewCents`。容量和普通购买审核起点分别设零关闭             |
-| GET `/api/manage/fulfillment/reviews?page=0`、POST `/api/manage/fulfillment/approve`           | 查看待审列表，按 `id` 放行非本人订单                                                                                                      |
-| GET `/api/manage/hooks`，POST `/api/manage/hooks/retry`                                        | 分页从 0 起。重试传 `id,generation`                                                                                                       |
+| 方法与路径                                                                                     | 用途                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST `/api/manage/products`                                                                    | 全量编辑商品。需传 `navigation,title,subtitle,summary,riskNotice,description,price,cost,kind,available,instant,published,featured,category,tags,warranty`。更新时另传 `sku,version`。副标题上限 160 字，摘要和购买提示各 600 字，正文 2000 字，未填写的文案传空字符串。 |
+| GET `/api/manage`，POST `/api/offers`，PATCH `/api/offers/:sku`，POST `/api/offers/:sku/cards` | 商品、价格与库存。新建传 `title,price,cost,available`，可带 `published,codes`。卡密数量须与库存一致，每批 1 至 500 条。修改需带 `version`                                                                                                                               |
+| GET、PATCH `/api/manage/site`，GET、POST `/api/manage/articles`、`/api/manage/seats`           | 站点、商品展示、文章、服务期限                                                                                                                                                                                                                                          |
+| GET `/api/manage/locales/:sku`，POST `/api/manage/locales/{draft,review}`                      | 商品译文、草稿与审核                                                                                                                                                                                                                                                    |
+| GET、POST `/api/coupons`，POST `/api/vouchers`                                                 | 优惠券传 `code,cents,days,limit`，充值码传 `cents`                                                                                                                                                                                                                      |
+| GET `/api/manage/orders`、`/api/manage/orders/:id`，POST `/api/manage/orders/:id/refund`       | 搜索传 `q,state,page`，第一页为 1。符合条件的未领取订单退款传 `reason`                                                                                                                                                                                                  |
+| GET、POST `/api/manage/trading`、`/api/manage/fulfillment`                                     | 交易开关写入 `version,paused,reason`，交付限额写入 `version,minutes,capacity,reviewCents`。容量和普通购买审核起点分别设零关闭                                                                                                                                           |
+| GET `/api/manage/fulfillment/reviews?page=0`、POST `/api/manage/fulfillment/approve`           | 查看待审列表，按 `id` 放行非本人订单                                                                                                                                                                                                                                    |
+| GET `/api/manage/hooks`，POST `/api/manage/hooks/retry`                                        | 分页从 0 起。重试传 `id,generation`                                                                                                                                                                                                                                     |
 
 ## 财务与审计
 

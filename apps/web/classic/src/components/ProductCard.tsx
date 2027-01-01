@@ -12,6 +12,7 @@ import { useStorefrontI18n } from '../i18n/namespaces/storefront';
 import { classifyProductTagTone } from '../i18n/namespaces/storefront/tag-filters';
 import { useDisplayCurrency } from '../lib/currency';
 import { prefetchProductDetailRoute } from '../lib/routePrefetch';
+import { shopPath } from '../lib/shop-path';
 import type { AgentTierInfo, Product } from '../types';
 import { BrandBadge } from './BrandIcon';
 
@@ -66,7 +67,7 @@ export const ProductCard = memo(function ProductCard({
   const pc = useExtensionsI18n();
   const { currency, formatMoney } = useDisplayCurrency();
   const formatCardPrice = (cny: number) => (currency === 'CNY' ? formatYuanPrice(cny) : formatMoney(cny));
-  const detailUrl = `/item/${product.slug}`;
+  const detailUrl = shopPath(`/item/${product.slug}`);
   const isFlashActive = product.flash_sale?.status === 'active';
   const isBundle = Boolean(product.bundle_items && product.bundle_items.length > 0);
   const isGroupBuy = Boolean(product.group_buy?.enabled);

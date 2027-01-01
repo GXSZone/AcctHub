@@ -71,7 +71,7 @@ export async function checkFinance(db: PostgresJsDatabase, tenant: string) {
     SELECT x.kind||':'||r.payment,x.debit,x.credit,r.cents FROM checkout_refunds r
     CROSS JOIN LATERAL (VALUES
      ('route_hold','wallet:'||r.buyer,'return_due:'||r.buyer,true),
-     ('route_release','return_due:'||r.buyer,'wallet:'||r.buyer,r.destination IS NOT NULL)
+     ('route_release','return_due:'||r.buyer,'wallet:'||r.buyer,r.destination='wallet')
     ) x(kind,debit,credit,required) WHERE r.tenant=${tenant} AND x.required
     UNION ALL
     SELECT 'service_credit:'||r.order_id,'service_cost','wallet:'||p.buyer,r.cents FROM support_credits r
@@ -88,22 +88,14 @@ export async function checkFinance(db: PostgresJsDatabase, tenant: string) {
     SELECT 'topup:'||id,'stripe_clearance','wallet:'||buyer,cents
     FROM topups WHERE tenant=${tenant} AND state='paid'
     UNION ALL
-    SELECT x.kind||':'||r.topup,x.debit,x.credit,r.cents
-    FROM stripe_returns r CROSS JOIN LATERAL (VALUES
-      ('return_hold','wallet:'||r.buyer,'stripe_refund_pending',true),
-      ('return_paid','stripe_refund_pending','stripe_clearance',r.state='succeeded'),
-      ('return_release','stripe_refund_pending','wallet:'||r.buyer,r.state='failed')
+    SELECT (case when r.provider='stripe' then 'return' else r.provider end)||'_'||x.kind||':'||r.attempt,x.debit,x.credit,r.cents
+    FROM refund_attempts r LEFT JOIN checkout_refunds f ON (f.tenant,f.provider,f.receipt_id)=(r.tenant,r.provider,r.topup)
+    CROSS JOIN LATERAL (SELECT (case when f.payment is null then 'wallet:' else 'return_due:' end)||r.buyer AS account) src
+    CROSS JOIN LATERAL (VALUES
+      ('hold',src.account,r.provider||'_refund_pending',true),
+      ('paid',r.provider||'_refund_pending',r.provider||'_clearance',r.state in ('succeeded','paid')),
+      ('release',r.provider||'_refund_pending',src.account,r.state='failed')
     ) x(kind,debit,credit,required) WHERE r.tenant=${tenant} AND x.required
-    UNION ALL
-    SELECT r.provider||'_'||x.kind||':'||r.topup,x.debit,x.credit,r.cents
-    FROM (
-      SELECT provider,topup,buyer,cents,state='succeeded' AS paid,state='failed' AS failed FROM channel_returns WHERE tenant=${tenant}
-      UNION ALL SELECT 'usdt',topup,buyer,cents,state='paid',state='failed' FROM usdt_returns WHERE tenant=${tenant}
-    ) r CROSS JOIN LATERAL (VALUES
-      ('hold','wallet:'||r.buyer,r.provider||'_refund_pending',true),
-      ('paid',r.provider||'_refund_pending',r.provider||'_clearance',r.paid),
-      ('release',r.provider||'_refund_pending','wallet:'||r.buyer,r.failed)
-    ) x(kind,debit,credit,required) WHERE x.required
     UNION ALL
     SELECT 'tier_fee:'||u.request_id,'wallet:'||u.buyer,'tier_income',c.cents
     FROM tier_upgrades u JOIN tier_configs c USING(tenant,level,version) WHERE u.tenant=${tenant}
@@ -209,6 +201,8 @@ export async function checkFinance(db: PostgresJsDatabase, tenant: string) {
   LEFT JOIN checkout_refunds r ON r.tenant=cp.tenant AND r.payment=cp.request_id
   WHERE cp.tenant=${tenant} AND (
     (cp.state='unallocated' OR (cp.state='applied' AND (p.state='refunded' OR rev.order_id IS NOT NULL))) IS DISTINCT FROM (r.payment IS NOT NULL)
+    OR (r.destination IS NOT DISTINCT FROM 'channel') IS DISTINCT FROM EXISTS(
+      SELECT 1 FROM refund_attempts f WHERE (f.tenant,f.provider,f.topup)=(cp.tenant,cp.provider,cp.receipt_id) AND f.state IN ('succeeded','paid'))
     OR (r.payment IS NOT NULL AND (cp.buyer,cp.cents,cp.provider,cp.receipt_id)
       IS DISTINCT FROM (r.buyer,r.cents,r.provider,r.receipt_id)))
   UNION ALL

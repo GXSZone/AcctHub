@@ -5,6 +5,7 @@ export type LocaleInput = SupportedLocale | 'zh' | string | null | undefined;
 export interface TranslationEntry {
   title?: string;
   subtitle?: string;
+  description?: string;
   content?: string;
   summary_markdown?: string;
   detail_markdown?: string;

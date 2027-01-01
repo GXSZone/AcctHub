@@ -32,6 +32,9 @@ export async function configure({ tenant, db, sql }) {
   const stripe = { secretKey: `sk_test_${nonce()}`, webhookSecret: `whsec_${nonce()}` };
   return {
     env: {
+      STORE_PAYMENT_FEES: JSON.stringify(
+        providers.map((provider) => ({ provider, tenant, merchant: merchants[provider], version: 1, bps: 0 }))
+      ),
       PAYOUT_GATEWAYS: JSON.stringify([payout]),
       STRIPE_MERCHANTS: JSON.stringify([{ tenant, merchant: merchants.stripe, origin: store, ...stripe }]),
       ALIPAY_MERCHANTS: JSON.stringify([
@@ -112,7 +115,10 @@ function stripe(req, url, form, c) {
     path = url.pathname;
   if (req.method === 'GET' && path === '/v1/account') return { id: merchants.stripe, object: 'account' };
   const metadata = Object.fromEntries(
-    ['merchant', 'tenant', 'buyer', 'topup'].map((k) => [k, form[`metadata[${k}]`]])
+    ['merchant', 'tenant', 'buyer', 'topup', ...(path === '/v1/refunds' ? ['attempt'] : [])].map((k) => [
+      k,
+      form[`metadata[${k}]`],
+    ])
   );
   if (req.method === 'POST' && path === root) {
     const id = form.client_reference_id;
@@ -146,7 +152,7 @@ function stripe(req, url, form, c) {
   if (req.method === 'POST' && path === '/v1/refunds') {
     const row = find('stripe', (r) => r.id === metadata.topup);
     assert.equal(req.headers.get('idempotency-key'), `accthub-return-${row.id}`);
-    assert.deepEqual(metadata, row.fields.metadata);
+    assert.deepEqual(metadata, { ...row.fields.metadata, attempt: row.id });
     assert.equal(form.payment_intent, status(row).payment_intent);
     assert.equal(Number(form.amount), row.fields.amount_total);
     reserve(row, {

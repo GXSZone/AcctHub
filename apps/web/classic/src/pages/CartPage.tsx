@@ -1,15 +1,21 @@
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { CartGroup } from '../../../../../packages/contracts/payment-policy';
+import {
+  type CartGroup,
+  groupedProvider,
+  paymentProvider,
+} from '../../../../../packages/contracts/payment-policy';
 import { resolveLocalizedField } from '../../shared/domain/i18n';
 import { cartStatus, cartToken, checkoutPlan, payWalletCart } from '../api/cart';
-import { cancelPayment, directMethods, methods, resumeCheckout, startCart } from '../api/direct-payment';
+import { cancelPayment, collectionMethods, resumeCheckout, startCart } from '../api/direct-payment';
 import { getAuthScope, getCurrentHostScope } from '../api/http';
 import { session } from '../api/orders.api';
 import { yuan } from '../api/platform';
+import { queryClient } from '../app/query-client';
 import { type CartProps, useCart } from '../components/CartLink';
 import { openConfirm } from '../components/ConfirmDialog';
+import { checkoutIssue } from '../components/commerce-copy';
 import { readCheckoutProof, saveCheckoutProof } from '../features/storefront/checkout-proof';
 import { host as cartHost } from '../host';
 import { useI18n } from '../i18n';
@@ -36,7 +42,7 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
   const shop = bootstrap?.tenant.brandName || parties.own;
   const scope = getAuthScope();
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(false),
+    [error, setError] = useState<Error | boolean>(false),
     [released, setReleased] = useState(false);
   const [cashier, setCashier] = useState<{ intent: PaymentIntentInfo; guestToken?: string }>();
   const running = useRef(false),
@@ -49,12 +55,6 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
   }, []);
   const same = () => mounted.current && scope === getAuthScope();
   const products = useProductsQuery({ category: 'all' });
-  const channels = useQuery({
-    queryKey: ['cart-methods', key],
-    enabled: !!user && rows.length > 1,
-    retry: false,
-    queryFn: async () => cartHost.checkout?.methods ?? (await directMethods(session())),
-  });
   const statuses = useQuery({
     queryKey: ['cart', key, rows.map((row) => row.requestId).filter(Boolean)],
     queryFn: ({ signal }) => cartStatus(!!user, slug ?? '', rows, signal),
@@ -85,49 +85,58 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
     }
   }, [key, rows, statuses.data, statuses.isFetching]);
   const loading = busy || statuses.isFetching || products.isFetching;
-  async function refresh() {
+  async function refresh(check = true) {
     setError(false);
     setReleased(false);
-    if (rows.some((r) => r.requestId)) await statuses.refetch();
-    if (same()) await products.refetch();
+    if (check && rows.some((r) => r.requestId)) await statuses.refetch();
+    if (same()) {
+      queryClient.removeQueries({ queryKey: ['storefront', 'directory', scope] });
+      await products.refetch();
+    }
     if (same() && user && selected.length) await plan.refetch();
-    if (same() && user && rows.length > 1) await channels.refetch();
   }
   async function act(row: CartItem, cancel = false) {
     if (!slug || !row.requestId || running.current || !same() || loading) return;
     running.current = true;
-    setBusy(true);
-    setError(false);
     try {
+      const status = statuses.data?.get(row.requestId);
+      const sale = status?.state === 'pending' ? status.sale : null;
+      if (!sale) return;
       if (
         cancel &&
         (!(await openConfirm({
           title: t.cancel,
-          description: t.confirm,
-          detail: row.requestId,
+          description: sale.cartHead ? t.releaseGroup : t.confirm,
+          detail: sale.cartHead
+            ? `${t.group} × ${sale.groupSize} · ${formatMoneyFixed(yuan(sale.groupTotal))} · ${sale.cartHead}`
+            : row.requestId,
+          cancelLabel: t.keep,
           confirmLabel: t.cancel,
           tone: 'danger',
         })) ||
           !same())
       )
         return;
+      // 只有确认后才进入忙碌态，放弃操作时不能让查询重新挂载或抢走原按钮的焦点。
+      setError(false);
+      setBusy(true);
       const token = cartToken(!!user, slug, row);
       if (cancel) {
-        await cancelPayment(token, row.requestId);
-        if (same()) await refresh();
+        await cancelPayment(token, sale.cartHead ?? row.requestId);
+        if (same()) await refresh(false);
       } else {
-        const status = statuses.data?.get(row.requestId);
         const pending = await resumeCheckout(
           token,
-          status?.state === 'pending' ? (status.sale.cartHead ?? row.requestId) : row.requestId
+          row.requestId,
+          sale.payments.find((p) => p.state === 'pending')?.id
         );
         if (!pending?.payment_intent) throw new Error('NOT_FOUND');
         if (same()) setCashier({ intent: pending.payment_intent, guestToken: user ? undefined : token });
       }
-    } catch {
+    } catch (cause) {
       if (same()) {
-        setError(true);
-        void statuses.refetch();
+        setError(cause instanceof Error ? cause : true);
+        // 解除忙碌态时按原请求号重新核对。
       }
     } finally {
       running.current = false;
@@ -210,7 +219,9 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
     // 平台代收使用商品签约的支付渠道，不依赖分店是否自己配置该渠道。
     const list =
       cartHost.checkout?.methods ??
-      (group.collector ? [{ id: 'alipay', name: methods.alipay, enabled: 1 }] : (channels.data ?? []));
+      (group.collector
+        ? collectionMethods.filter((m) => groupedProvider(paymentProvider(m.id)))
+        : (products.data?.channels ?? []));
     return list
       .filter(
         (m) =>
@@ -221,7 +232,7 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
       )
       .flatMap((m) => {
         const provider =
-          cartHost.checkout?.protocol?.(m.id) ?? (cartHost.checkout?.channel(m.id) ?? m.id).split('_')[0];
+          cartHost.checkout?.protocol?.(m.id) ?? paymentProvider(cartHost.checkout?.channel(m.id) ?? m.id);
         const rule = group.channels.find((c) => c.provider === provider);
         return rule ? [{ ...m, reason: rule.reason }] : [];
       });
@@ -262,8 +273,8 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
       if (!same()) return;
       for (const item of items) updateCart(key, item.sku, 'paid', item.requestId);
       onPaid();
-    } catch {
-      if (same()) setError(true);
+    } catch (cause) {
+      if (same()) setError(cause instanceof Error ? cause : true);
     } finally {
       running.current = false;
       if (same()) setBusy(false);
@@ -295,9 +306,9 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
       <p className="leading-relaxed">
         {t.hint} <span style={muted}>{t.scope}</span>
       </p>
-      {(error || products.isError || statuses.isError || plan.isError || channels.isError) && (
+      {(error || products.isError || statuses.isError || plan.isError) && (
         <p role="alert" className="text-[var(--danger)]">
-          {t.retry}
+          {checkoutIssue(error, locale, t.retry)}
         </p>
       )}
       {loading ? <p role="status">{t.checking}</p> : released && <p role="status">{t.again}</p>}
@@ -477,7 +488,7 @@ export function CartPage({ user, bootstrap, onPaid }: CartProps & { onPaid: () =
                     <span style={muted}>{t.combine}</span>
                   ) : sale ? (
                     <>
-                      {sale.payments.length > 0 && (
+                      {sale.payments.some((p) => p.state === 'pending') && (
                         <button
                           type="button"
                           className="acct-btn-primary"

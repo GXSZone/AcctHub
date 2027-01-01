@@ -10,12 +10,17 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 // Windows 上本地构建、数据库和浏览器共用宿主内存。只在扩容前等待，清理路径不等待。
 export async function waitForMemory(stage: string) {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32' || process.env.ACCT_TEST_MEMORY_WAIT_SECONDS === '0') return;
   const minimum = Math.min(3 * 1024 ** 3, totalmem() / 5);
   if (freemem() >= minimum) return;
   console.info(`等待宿主机释放内存，再启动${stage}`);
-  for (let i = 0; i < 60; i++) {
-    await wait(3000);
+  // 本机可在扩容前排队，复用已隔离的临时库，不影响请求、断言及交互的超时。
+  const seconds = Number(process.env.ACCT_TEST_MEMORY_WAIT_SECONDS ?? 180);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800)
+    throw new Error('内存排队时长应为 0 至 1800 秒');
+  const deadline = Date.now() + seconds * 1000;
+  while (Date.now() < deadline) {
+    await wait(Math.min(3000, deadline - Date.now()));
     if (freemem() >= minimum) return;
   }
   throw new Error(`宿主机可用内存不足，未启动${stage}`);

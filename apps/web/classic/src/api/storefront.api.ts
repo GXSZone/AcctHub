@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { collectorProviders } from '../../../../../packages/contracts/payment-policy';
 import { findOffer } from '../../../find';
 import { api } from '../../../shop';
 import type { HelpArticle } from '../types/storefront';
@@ -20,15 +21,16 @@ import { session } from './orders.api';
 
 async function quote(id: number | undefined, code: string, signal?: AbortSignal) {
   const token = getAuthToken();
-  const payload = { sku: skuFor(id), coupon: code };
-  const { price, pricing, collector } = await api(
+  const payload = { sku: skuFor(id), coupons: code.split(',') };
+  const { price, pricing, collector, selected } = await api(
     z.object({
       price: z.string(),
+      selected: z.string(),
       collector: z
         .object({
           id: z.uuid(),
           name: z.string(),
-          providers: z.array(z.enum(['alipay', 'epay'])).optional(),
+          providers: z.array(z.enum(collectorProviders)).optional(),
           standby: z.boolean(),
         })
         .nullable(),
@@ -40,6 +42,7 @@ async function quote(id: number | undefined, code: string, signal?: AbortSignal)
   );
   return {
     collector,
+    selected,
     total: yuan(price),
     discount: yuan(pricing.discount),
     subtotal: yuan(String(BigInt(price) + BigInt(pricing.discount))),
@@ -47,13 +50,16 @@ async function quote(id: number | undefined, code: string, signal?: AbortSignal)
 }
 
 export const storefrontApi = {
-  bootstrap: async (_bypassCache = false) => {
-    const { bootstrap } = await loadDirectory();
-    return { ...bootstrap, announcements: [...(await content()).announcements, ...bootstrap.announcements] };
+  bootstrap: async (force = false) => {
+    const { bootstrap } = await loadDirectory(force);
+    return bootstrap;
   },
+  announcements: async (slug: string, signal: AbortSignal) =>
+    (await content(false, signal, undefined, slug)).announcements,
   listProducts: async ({ category, q, tag }: { category?: string; q?: string; tag?: string }) => {
-    const { items } = await loadDirectory();
+    const { items, bootstrap } = await loadDirectory();
     return {
+      channels: bootstrap.payment_methods.filter((method) => method.id !== 'balance'),
       items: items.filter(
         (p) =>
           (!category ||
@@ -64,20 +70,19 @@ export const storefrontApi = {
       ),
     };
   },
+  recordView: (slug: string, sku: string) =>
+    api(z.object({ ok: z.literal(true) }), '', '/guest/view', {
+      method: 'POST',
+      keepalive: true,
+      body: JSON.stringify({ slug, sku }),
+    }),
   getProduct: async (
     slug: string,
     _accessCode?: string
   ): Promise<{ product: Product; access_locked?: boolean; open_group_buys?: PublicGroupBuySessionDto[] }> => {
-    const product = (await loadDirectory()).items.find((p) => p.slug === slug);
+    const { items: directory } = await loadDirectory();
+    const product = directory.find((p) => p.slug === slug);
     if (!product) throw new Error('NOT_FOUND');
-    void shop()
-      .then((slug) =>
-        api(z.object({ ok: z.literal(true) }), '', '/guest/view', {
-          method: 'POST',
-          body: JSON.stringify({ slug, sku: skuFor(product.id) }),
-        })
-      )
-      .catch(() => undefined);
     const token = getAuthToken();
     if (!token || product.collector) return { product };
     const { items } = await api(
@@ -164,7 +169,7 @@ export const storefrontApi = {
     if (result.subtotal !== subtotal) throw new Error('PRICE_CHANGED');
     return {
       ok: true,
-      coupon: { name: code, code },
+      coupon: { name: result.selected, code: result.selected },
       collector: result.collector,
       discount_amount: result.discount,
       final_amount: result.total,

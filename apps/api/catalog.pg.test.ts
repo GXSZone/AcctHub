@@ -66,7 +66,10 @@ it('优惠码限额原子占用、错误价格回滚、退款归还与历史查�
   await admin('redeem', (await (await admin('vouchers', { cents: '3000' })).json()) as object);
   const coupon = 'NEW100';
   expect((await admin('coupons', { code: coupon, cents: '100', limit: 1, days: 3 })).ok).toBe(true);
-  expect(await (await admin('quote', { sku, coupon })).json()).toEqual({
+  expect((await admin('quote', { sku, coupon })).status).toBe(400);
+  expect(await (await admin('quote', { sku, coupons: [coupon] })).json()).toEqual({
+    selected: coupon,
+    alternatives: [],
     price: '700',
     collector: null,
     pricing: { retail: '800', kind: 'retail', premium: '0', discount: '100' },

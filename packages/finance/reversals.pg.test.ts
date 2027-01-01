@@ -55,11 +55,15 @@ it('并发撤销只退款一次，保留原成本，后续佣金按先后顺序�
   }
   const first = await claim(),
     second = await claim();
+  const status = async (id: string) =>
+    (await (await app.request(`/api/finance/reversals?id=${id}`)).json())[0];
+  expect(await status(first)).toMatchObject({ id: first, blocked: null, reason: null });
   await requestWithdrawal(db, agent, randomUUID(), 40n);
   const [{ id }] = await db.execute<{ id: string }>(sql`SELECT id FROM withdrawals WHERE tenant=${tenant}`);
   await review(db, admin, id, 'approve', null);
   const race = await Promise.all([refund(first), refund(first)]);
   expect(race.map((r) => r.status)).toEqual([200, 200]);
+  expect(await status(first)).toMatchObject({ blocked: 'reversed', reason: '售后撤销' });
   expect((await refund(second)).status).toBe(200);
   expect(await balance(db, tenant, `wallet:${member.buyer}`)).toBe(600n);
   expect(await outstanding(db, tenant, agent.buyer)).toBe(40n);

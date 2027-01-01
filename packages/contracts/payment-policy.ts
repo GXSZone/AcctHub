@@ -2,6 +2,41 @@ import { z } from 'zod';
 
 export const externalProviders = ['stripe', 'alipay', 'epay', 'usdt'] as const;
 export const collectorProviders = ['alipay', 'epay'] as const;
+// 代码用于界面和恢复支付，provider 与 method 是收款凭证原值。协议变体只在这里声明一次。
+export const checkoutChannels = {
+  stripe: { provider: 'stripe', method: '' },
+  alipay: { provider: 'alipay', method: '' },
+  epay_alipay: { provider: 'epay', method: 'alipay' },
+  epay_wxpay: { provider: 'epay', method: 'wxpay' },
+  usdt_trc20: { provider: 'usdt', method: 'TRC20' },
+  usdt_erc20: { provider: 'usdt', method: 'ERC20' },
+  usdt_bep20: { provider: 'usdt', method: 'BEP20' },
+} as const satisfies Record<string, { provider: (typeof externalProviders)[number]; method: string }>;
+export type CheckoutChannel = keyof typeof checkoutChannels;
+export const checkoutIds = Object.keys(checkoutChannels) as CheckoutChannel[];
+export const channelCode = z.enum(checkoutIds);
+export function paymentProvider(code: string) {
+  return Object.hasOwn(checkoutChannels, code) ? checkoutChannels[code as CheckoutChannel].provider : code;
+}
+export const tender = z
+  .strictObject({
+    provider: z.enum(externalProviders),
+    method: z
+      .enum(
+        Object.values(checkoutChannels)
+          .map((entry) => entry.method)
+          .filter((method) => method !== '')
+      )
+      .optional(),
+    cents: z.string().regex(/^[1-9]\d{0,7}$/),
+  })
+  .refine(({ provider, method }) =>
+    Object.values(checkoutChannels).some((row) => row.provider === provider && row.method === (method ?? ''))
+  );
+export function groupedProvider(provider: string) {
+  return provider === 'stripe' || provider === 'alipay';
+}
+
 const restrictions = z.enum(['minimum', 'single', 'merchant', 'full', 'limit', 'walletOnly']);
 export type Restriction = z.infer<typeof restrictions>;
 
@@ -17,8 +52,9 @@ export function paymentRestriction(
   }
 ): Restriction | null {
   if (input.walletOnly) return 'walletOnly';
+  if (!externalProviders.some((p) => p === provider)) return 'merchant';
   if (input.collector && !input.collector.includes(provider)) return 'merchant';
-  if (input.cart && (provider === 'usdt' || provider === 'epay')) return 'single';
+  if (input.cart && !groupedProvider(provider)) return 'single';
   if ((input.cart || input.collector) && input.due !== undefined && input.due !== cents) return 'full';
   if (cents < 1n || cents > 99999999n) return 'limit';
   if (provider === 'stripe' && cents < 500n) return 'minimum';

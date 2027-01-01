@@ -15,7 +15,7 @@ export async function economySnapshot(tx: Db, tenant: string, available: string,
    where h.tenant=${tenant} and p.state='reserved' and not p.from_collection
   union all select cents from supply_steps where retailer=${tenant} and state='held' and not withheld
  ), required as (
-  select o.sku,coalesce(a.cents,c.cents,0)+listing_fee(o.tenant,o.sku,o.price) as amount
+  select o.sku,coalesce(a.cents,c.cents,0)+(listing_fee(o.tenant,o.sku,o.price)).cents as amount
   from offers o
   left join supply_agreements a on (a.retailer,a.sku)=(o.tenant,o.sku)
   left join consignment_offers c on (c.tenant,c.sku)=(o.tenant,o.sku)

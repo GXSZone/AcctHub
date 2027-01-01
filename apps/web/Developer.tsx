@@ -155,7 +155,7 @@ const issued = z.object({ id: z.uuid(), key: z.string() });
 type Action = { action: 'create'; data: FormData } | { action: 'rotate' | 'revoke'; id: string };
 export default function Developer({ session, t, lang }: Props & { lang: string }) {
   const w = locales[lang as keyof typeof locales] ?? locales.en;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [key, setKey] = useState('');
   const [sandbox, setSandbox] = useState(true);
   const list = useQuery({
@@ -193,6 +193,7 @@ export default function Developer({ session, t, lang }: Props & { lang: string }
   return (
     <details
       id="developer"
+      open={open}
       onToggle={(e) => {
         setOpen(e.currentTarget.open);
         if (!e.currentTarget.open) setKey('');

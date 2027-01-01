@@ -27,6 +27,7 @@ import { assign, staff } from '../../packages/identity/staff.ts';
 import * as vault from '../../packages/identity/vault.ts';
 import { agentOrigin, mappedSlug } from '../../packages/sites/index.ts';
 import type { Actor } from '../../packages/store/index.ts';
+import { sessionSummary } from '../../packages/store/read.ts';
 import { scopedReceipt } from './guest-receipts.ts';
 
 const change = z
@@ -170,7 +171,8 @@ export function installIdentity(app: Hono<{ Variables: { actor: Actor } }>, root
       return c.json({ code: 'RATE_LIMITED' }, 429);
     return (await resetMember(db, admin, input.data)) ? c.json({ ok: true }) : c.json({ code: 'STALE' }, 409);
   });
-  app.get('/api/auth/me', (c) => {
+  app.get('/api/auth/me', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
     const { buyer, email, slug, role, guest, duty, displayName } = c.get('actor') as SignedIn;
     return c.json({
       buyer,
@@ -178,6 +180,7 @@ export function installIdentity(app: Hono<{ Variables: { actor: Actor } }>, root
       slug,
       role,
       guest,
+      ...(await sessionSummary(db, c.get('actor'))),
       displayName: displayName ?? undefined,
       duty: duty ?? undefined,
     });

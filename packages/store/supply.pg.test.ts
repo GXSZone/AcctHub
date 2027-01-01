@@ -288,3 +288,27 @@ it('订单反查跨批次和同批换卡，受影响订单去重，普通买家�
   for (const code of codes) expect(text).not.toContain(code);
   expect(JSON.parse(text)).toMatchObject({ items: [{ active: true }, { active: false }] });
 });
+
+it('异常批次单独退避，仍关闭另一店到期批次，修正后恢复', async () => {
+  const bad = await shop(),
+    good = await shop();
+  const { sku } = await change(db, bad.actor, {
+    mode: 'create',
+    item: { title: '待核对批次', price: '1000', cost: '200', available: 2 },
+    codes: [randomUUID(), randomUUID()],
+  });
+  await client`update inventory_batches set quantity=1,actor=${bad.actor.buyer}, acquired_at=now()-interval '4 days',expires_at=now()-interval '3 days' where tenant=${bad.tenant} and sku=${sku}`;
+  await client`update inventory_batches set actor=${good.actor.buyer},acquired_at=now()-interval '2 days',expires_at=now()-interval '1 day' where tenant=${good.tenant}`;
+  await expect(expireBatches(db)).rejects.toThrow('批次');
+  expect(await client`select available from offers where tenant=${good.tenant}`).toEqual([{ available: 0 }]);
+  await expireBatches(db);
+  expect(
+    await client`select expiry_failures from inventory_batches where tenant=${bad.tenant} and sku=${sku}`
+  ).toEqual([{ expiry_failures: 1 }]);
+  await client`update inventory_batches set quantity=2,next_expiry_check=now() where tenant=${bad.tenant} and sku=${sku}`;
+  await expireBatches(db);
+  expect(
+    await client`select withdrawn from inventory_batches where tenant=${bad.tenant} and sku=${sku}`
+  ).toEqual([{ withdrawn: 2 }]);
+  expect((await inspect(db, bad.tenant)).count).toBe(0);
+});

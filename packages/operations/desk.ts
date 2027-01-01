@@ -75,6 +75,7 @@ function sources(tenant: string) {
    from checkout_refunds r join checkout_payments x on (x.tenant,x.buyer,x.request_id)=(r.tenant,r.buyer,r.payment)
    join checkouts c on (c.tenant,c.buyer,c.request_id)=(x.tenant,x.buyer,x.checkout_id)
    where r.tenant=${tenant} and r.destination is null
+    and not exists(select from refund_attempts a where (a.tenant,a.provider,a.topup)=(r.tenant,r.provider,r.receipt_id))
    union all
    select kind,ref,case when actionable then 0 else 1 end,opened,cents::text,0,null,null,purchase,null,kind from trade_tasks where tenant=${tenant}
    union all
@@ -90,14 +91,11 @@ function sources(tenant: string) {
    select 'chain',id::text,1,created_at,cents::text,checks,id,'usdt',null,null,case when automatic then 'late' else 'chain' end from usdt_topups
     where tenant=${tenant} and state='review' and (not automatic or next_check<=now()-interval '5 minutes' or expires_at<=now())
    union all
-   select 'refund','stripe:'||topup,0,created_at,cents::text,attempts,topup,'stripe',null,null,case when state='failed' then 'failed' else 'refund' end from stripe_returns
-    where tenant=${tenant} and (state='failed' or (resolved_at is null and created_at<=now()-interval '10 minutes'))
-   union all
-   select 'refund',provider||':'||topup,0,created_at,cents::text,attempts,topup,provider,null,null,case when state='failed' then 'failed' else 'refund' end from channel_returns
-    where tenant=${tenant} and (state='failed' or (resolved_at is null and created_at<=now()-interval '10 minutes'))
-   union all
-   select 'refund','usdt:'||topup,0,created_at,cents::text,checks,topup,'usdt',null,null,case when state='failed' then 'failed' else 'refund' end from usdt_returns
-    where tenant=${tenant} and (state='failed' or (resolved_at is null and created_at<=now()-interval '10 minutes'))
+   select 'refund',a.provider||':'||a.topup,0,a.created_at,a.cents::text,a.attempts,a.topup,a.provider,null,null,
+    case when a.state='failed' then 'failed' else 'refund' end from latest_refund_attempts a
+    left join checkout_refunds f on (f.tenant,f.provider,f.receipt_id)=(a.tenant,a.provider,a.topup)
+    where a.tenant=${tenant} and f.destination is null
+      and ((a.state='failed' and f.payment is not null) or (a.resolved_at is null and a.created_at<=now()-interval '10 minutes'))
    union all
    select 'supply',request_id::text,0,created_at,cents::text,0,null,null,null,sku,case when state='review' then 'review' else 'supply' end from upstream_orders
     where tenant=${tenant} and (state='review' or (state='unknown' and created_at<=now()-interval '2 minutes'))
@@ -251,15 +249,13 @@ export function orderFunds(db: Db, tenant: string, id: string) {
     h.collector_name as collector,h.cart_head as cart,x.total::text as "channelTotal",
     case when r.order_id is not null then 'revoked' else p.state end as state,p.created_at as created,
     coalesce(x.cents,0)::text as external,(p.price-p.promo_cents-coalesce(x.cents,0))::text as wallet,
-    x.provider,x.receipt_id as receipt,coalesce(sr.state,cr.state,ur.state,f.destination,case when f.payment is not null then 'waiting' end) as "returnState"
+    x.provider,x.receipt_id as receipt,case when f.destination='wallet' then 'wallet' else coalesce(a.state, f.destination,case when f.payment is not null then 'waiting' end) end as "returnState"
    from purchases p left join order_reversals r on (r.tenant,r.order_id)=(p.tenant,p.id)
    join order_charges ch on ch.tenant=p.tenant and ch.id=p.id
    left join checkouts h on (h.tenant,h.buyer,h.order_id)=(p.tenant,p.buyer,p.id)
    left join payment_parts x on (x.tenant,x.buyer,x.checkout_id)=(h.tenant,h.buyer,h.request_id) and x.state='applied'
    left join checkout_refunds f on (f.tenant,f.buyer,f.payment)=(x.tenant,x.buyer,x.request_id)
-   left join stripe_returns sr on (sr.tenant,sr.topup)=(x.tenant,x.receipt_id) and x.provider='stripe'
-   left join channel_returns cr on (cr.tenant,cr.topup,cr.provider)=(x.tenant,x.receipt_id,x.provider)
-   left join usdt_returns ur on (ur.tenant,ur.topup)=(x.tenant,x.receipt_id) and x.provider='usdt'
+   left join latest_refund_attempts a on (a.tenant,a.provider,a.topup)=(x.tenant,x.provider,x.receipt_id)
    where p.tenant=${tenant} and p.id=${id}`);
     if (!order) return null;
     // 凭证通过订单精确匹配。不把钱包历史充值、无订单关联的采购或其他客户的分佣算作该单收入。
@@ -279,12 +275,10 @@ export function orderFunds(db: Db, tenant: string, id: string) {
     where tenant=${tenant} and purchase=${id}
    union all select 'warranty:'||order_id||':'||revision from support_events where tenant=${tenant} and order_id=${id} and action='replace'
    union all select 'offset:'||id from commission_offsets where tenant=${tenant} and order_id=${id}
-   union all select name||':'||${order.receipt}::text from (values
-     (case when ${order.provider}::text='stripe' then 'topup' else ${order.provider}::text end),
-     (case when ${order.provider}::text='stripe' then 'return_hold' else ${order.provider}::text||'_hold' end),
-     (case when ${order.provider}::text='stripe' then 'return_paid' else ${order.provider}::text||'_paid' end),
-     (case when ${order.provider}::text='stripe' then 'return_release' else ${order.provider}::text||'_release' end)
-   ) n(name) where ${order.receipt}::text is not null
+   union all select (case when ${order.provider}::text='stripe' then 'topup' else ${order.provider}::text end)||':'||${order.receipt}::text where ${order.receipt}::text is not null
+   union all select (case when a.provider='stripe' then 'return' else a.provider end)||'_'||n.name||':'||a.attempt
+   from refund_attempts a cross join (values ('hold'),('paid'),('release')) n(name)
+   where a.tenant=${tenant} and a.provider=${order.provider} and a.topup=${order.receipt}
   ), book as (
    select event,split_part(debit,':',1) as debit,split_part(credit,':',1) as credit,cents,posted_at
    from refs join ledger_entries using(event) where tenant=${tenant}

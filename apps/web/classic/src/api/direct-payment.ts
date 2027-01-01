@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { collectorProviders, paymentRestriction } from '../../../../../packages/contracts/payment-policy';
+import {
+  type CheckoutChannel,
+  channelCode as channel,
+  checkoutChannels,
+  checkoutIds,
+  collectorProviders,
+  externalProviders,
+  paymentRestriction,
+} from '../../../../../packages/contracts/payment-policy';
 import { type BuyCommand, checkout } from '../../../../../packages/contracts/store';
 import { api } from '../../../shop';
 import { paymentRequest } from '../../../tender';
@@ -15,34 +23,42 @@ export const methods = {
   usdt_trc20: 'USDT · TRC20',
   usdt_erc20: 'USDT · ERC20',
   usdt_bep20: 'USDT · BEP20',
-};
-const channel = z.enum([
-  'stripe',
-  'alipay',
-  'epay_alipay',
-  'epay_wxpay',
-  'usdt_trc20',
-  'usdt_erc20',
-  'usdt_bep20',
-]);
-export async function directMethods(token: string) {
-  const ids = await api(z.array(channel), token, '/checkout/methods');
+} satisfies Record<CheckoutChannel, string>;
+export const collectionMethods = checkoutIds
+  .filter((id) => collectorProviders.some((p) => p === checkoutChannels[id].provider))
+  .map((id) => ({ id, name: methods[id], enabled: 1 as const, description: '' }));
+export function directMethods(ids: CheckoutChannel[]) {
   return ids.map((id) => ({ id, name: methods[id], enabled: 1, description: '' }));
 }
 const post = (body: object) => ({ method: 'POST', body: JSON.stringify(body) });
-const source = z.enum(['stripe', 'alipay', 'epay', 'usdt']);
-function method(name: string): Method {
-  if (name === 'stripe') return 'Stripe';
-  if (name === 'alipay') return 'Alipay';
-  if (name.startsWith('epay_')) return 'Epay';
-  return z.enum(['TRC20', 'ERC20', 'BEP20']).parse(name.slice(5).toUpperCase());
+const source = z.enum(externalProviders);
+function method(code: CheckoutChannel): Method {
+  const route = checkoutChannels[code];
+  switch (route.provider) {
+    case 'stripe':
+      return 'Stripe';
+    case 'alipay':
+      return 'Alipay';
+    case 'epay':
+      return 'Epay';
+    case 'usdt':
+      return route.method;
+  }
+}
+function fromPayment(row: { provider: string; method: string }) {
+  const code = checkoutIds.find((id) => {
+    const route = checkoutChannels[id];
+    return route.provider === row.provider && route.method === row.method;
+  });
+  if (!code) throw new Error('CONFLICT');
+  return code;
 }
 export async function startCheckout(token: string, command: BuyCommand, name: string, wallet = '0') {
   const selected = channel.parse(host.checkout?.channel(name) ?? name);
   const external = String(BigInt(command.expectedCents) - BigInt(command.promoCents ?? 0) - BigInt(wallet));
   if (command.collector && wallet !== '0') throw new Error('FORBIDDEN');
   const reason = paymentRestriction(
-    host.checkout?.protocol?.(name) ?? selected.split('_')[0],
+    host.checkout?.protocol?.(name) ?? checkoutChannels[selected].provider,
     BigInt(external),
     { collector: command.collector ? collectorProviders : undefined }
   );
@@ -64,23 +80,20 @@ async function payHeld(
   held: z.infer<typeof checkout>,
   selected: z.infer<typeof channel>,
   methodName?: string,
-  external = held.expectedCents
+  external = held.expectedCents,
+  attempt?: string
 ) {
   if (
-    paymentRestriction(selected.split('_')[0], BigInt(external), {
+    paymentRestriction(checkoutChannels[selected].provider, BigInt(external), {
       collector: held.collector ? collectorProviders : undefined,
     })
   )
     throw new Error('CONFLICT');
-  const [type, variant] = selected.split('_');
-  const provider = source.parse(type);
+  const { provider, method: variant } = checkoutChannels[selected];
   const network = method(selected);
-  const request = await paymentRequest(
-    token,
-    { id: held.requestId, cents: external },
-    provider,
-    provider === 'usdt' ? network : variant
-  );
+  const request = attempt
+    ? { requestId: attempt, cents: external }
+    : await paymentRequest(token, { id: held.requestId, cents: external }, provider, variant || undefined);
   if (request.cents !== external) throw new Error('CONFLICT');
   const receipt: import('./recharge.api').Receipt = host.checkout
     ? { id: request.requestId, method: network, cents: request.cents, state: 'pending' }
@@ -133,7 +146,7 @@ const payment = z.object({
   provider: source,
   method: z.string(),
   cents: z.string(),
-  state: z.enum(['pending', 'applied', 'unallocated']),
+  state: z.enum(['pending', 'applied', 'unallocated', 'closed']),
   checkout: z.enum(['pending', 'paid', 'expired', 'cancelled']),
   expires: z.string(),
   chainState: z.enum(['open', 'review', 'paid', 'rejected']).nullish(),
@@ -148,7 +161,7 @@ export async function inspectPayment(
   const path = `/checkout/intents/${z.uuid().parse(id)}`;
   const row = await api(payment, token, path);
   if (row.id !== id) throw new Error('CONFLICT');
-  const selected = channel.parse(row.method ? `${row.provider}_${row.method.toLowerCase()}` : row.provider);
+  const selected = fromPayment(row);
   if (receiptId && row.state === 'pending' && row.checkout === 'pending' && row.provider !== 'usdt') {
     await currentReceipt(
       { method: method(selected), id: z.uuid().parse(receiptId), state: 'pending', cents: row.cents },
@@ -173,37 +186,58 @@ export async function inspectPayment(
     chainState: row.chainState ?? undefined,
     paid_at: row.paidAt,
     status:
-      row.state !== 'pending'
-        ? 'paid'
-        : row.checkout === 'pending' && row.chainState !== 'rejected'
-          ? 'pending'
-          : 'expired',
+      row.state === 'closed'
+        ? 'expired'
+        : row.state !== 'pending'
+          ? 'paid'
+          : row.checkout === 'pending' && row.chainState !== 'rejected'
+            ? 'pending'
+            : 'expired',
     fulfill_status: row.state === 'applied' ? 'done' : row.state === 'unallocated' ? 'failed' : 'pending',
   };
   return { intent, orderId: row.orderId };
 }
 
-export async function resumeCheckout(token: string, id: string) {
+const paymentLine = payment
+  .pick({ provider: true, method: true, state: true, cents: true, id: true })
+  .extend({ head: z.uuid(), total: z.string().regex(/^[1-9]\d{0,7}$/) });
+export async function resumeCheckout(token: string, id: string, attempt?: string) {
   const held = await api(checkout.nullable(), token, '/checkout');
-  if (!held || held.requestId !== id) return null;
+  if (!held) return null;
   const results = await api(
     z.object({
       items: z.array(
         z.object({
-          payments: z.array(payment.pick({ provider: true, method: true, state: true, cents: true })),
+          id: z.uuid(),
+          cartHead: z.uuid().nullish(),
+          payments: z.array(paymentLine),
         })
       ),
     }),
     token,
-    `/checkout/results?id=${id}`
+    `/checkout/results?id=${z.uuid().parse(id)}`
   );
-  const candidate = results.items[0]?.payments[0];
-  if (candidate?.state !== 'pending') return null;
-  const selected = candidate.method
-    ? `${candidate.provider}_${candidate.method.toLowerCase()}`
-    : candidate.provider;
-  // 恢复只复用已锁定的结算和渠道单，不能用缺少购买表单的指令重建结算。
-  return payHeld(token, held, channel.parse(selected), undefined, candidate.cents);
+  const row = results.items.find((r) => r.id === id);
+  if (
+    !row ||
+    (row.cartHead ?? row.id) !== held.requestId ||
+    row.payments.some((p) => p.state === 'applied' || p.state === 'unallocated')
+  )
+    return null;
+  const candidate = row.payments.find((p) => p.state === 'pending' && (!attempt || p.id === attempt));
+  if (!candidate || candidate.head !== held.requestId) return null;
+  const due = BigInt(held.expectedCents) - BigInt(held.promoCents ?? '0');
+  const external = BigInt(candidate.total);
+  const mixed = due - BigInt(held.walletHeld ?? '0');
+  if (
+    row.cartHead
+      ? external !== due
+      : candidate.cents !== candidate.total || (external !== due && external !== mixed)
+  )
+    throw new Error('CONFLICT');
+  const selected = fromPayment(candidate);
+  // 恢复按原尝试和渠道总额打开收银台，子单分摊只用于对账与退款。
+  return payHeld(token, held, selected, undefined, candidate.total, candidate.id);
 }
 
 export async function startCart(
@@ -223,6 +257,9 @@ export async function startCart(
   return payHeld(token, held, selected, name);
 }
 const entry = z.object({
+  sku: z.uuid(),
+  groupSize: z.int(),
+  groupTotal: z.string(),
   cartHead: z.uuid().nullish(),
   id: z.uuid(),
   title: z.string(),
@@ -230,16 +267,28 @@ const entry = z.object({
   state: payment.shape.checkout,
   orderId: z.uuid().nullable(),
   price: z.string(),
-  payments: z.array(payment.pick({ provider: true, state: true, id: true })),
+  payments: z.array(paymentLine),
 });
-export async function cartPayment(token: string, id: string, signal: AbortSignal) {
-  const { items } = await api(
-    z.object({ items: z.array(entry) }),
+export type CartSale = z.infer<typeof entry>;
+export async function guestCartPayments(
+  slug: string,
+  entries: { id: string; sku: string; token: string }[],
+  signal: AbortSignal
+) {
+  const { items } = await api(z.object({ items: z.array(entry) }), '', '/guest/cart-status', {
+    method: 'POST',
+    body: JSON.stringify({ slug, entries }),
+    signal,
+  });
+  return items;
+}
+export function cartPayments(token: string, ids: string[], signal: AbortSignal) {
+  return api(
+    z.object({ items: z.array(entry), orders: z.array(z.object({ id: z.uuid(), sku: z.uuid() })) }),
     token,
-    `/checkout/results?id=${z.uuid().parse(id)}`,
+    `/checkout/cart-status?ids=${ids.map((id) => z.uuid().parse(id)).join(',')}`,
     { signal }
   );
-  return items.find((item) => item.id === id);
 }
 export function checkoutHistory(token: string, page: number, signal: AbortSignal) {
   return api(

@@ -153,6 +153,9 @@ it('栏目版本与实物库存联动，退库与归档保留记录', async () =
     category: '',
     tags: ['订阅'],
     warranty: 7,
+    subtitle: '新用户',
+    summary: '仅限本人使用',
+    riskNotice: '激活后无法转让',
     description: '月卡',
     featured: true,
     instant: false,
@@ -168,6 +171,14 @@ it('栏目版本与实物库存联动，退库与归档保留记录', async () =
   expect(response.status).toBe(200);
   const { sku } = (await response.json()) as { sku: string };
   const path = `/manage/products/${sku}`;
+  for (const route of ['/manage', '/store/catalog']) {
+    const { offers } = await (await call(route, f.admin)).json();
+    expect(offers.find((row: { sku: string }) => row.sku === sku)).toMatchObject({
+      subtitle: data.subtitle,
+      summary: data.summary,
+      riskNotice: data.riskNotice,
+    });
+  }
   expect((await call(`/offers/${sku}/cards`, f.admin, { codes: [randomUUID()] })).status).toBe(200);
   expect((await call(catalog, f.admin, { ...data, sku, version: 1 })).status).toBe(409);
   expect((await call(`${path}/archive`, f.admin, { version: 2 })).status).toBe(409);

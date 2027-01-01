@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase as Db } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
+import { checkReservedCart } from './cart-plan.ts';
 import { currentCheckout, lockRequest, openCheckout } from './checkout.ts';
 import { type Actor, buy, Conflict } from './index.ts';
 
@@ -75,10 +76,7 @@ export function reserveCart(db: Db, actor: Actor, cmd: z.infer<typeof channelCar
     if (prior.n && prior.n !== items.length) throw new Conflict('REQUEST_CHANGED');
     for (const item of items)
       await openCheckout(tx, actor, { ...item, collector: cmd.collector }, address, head);
-    const groups = await tx.execute(
-      sql`select count(*)::int as n from checkouts where tenant=${tenant} and buyer=${buyer} and cart_head=${head} and state='pending' group by collector,collection_merchant,collection_providers`
-    );
-    if (groups.length !== 1 || groups[0].n !== items.length) throw new Conflict('REQUEST_CHANGED');
+    await checkReservedCart(tx, actor, head, items.length);
     return currentCheckout(tx, actor);
   });
 }

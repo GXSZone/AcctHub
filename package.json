@@ -19,8 +19,6 @@
   "scripts": {
     "dev": "pnpm run build && node --watch apps/api/main.ts",
     "build": "vite build apps/web/classic --outDir ../dist --emptyOutDir",
-    "build:fixture": "vite build apps/web --outDir build",
-    "test:classic": "pnpm run build && node scripts/test-pg.mjs --classic-install",
     "release:pack": "pnpm run build && node scripts/selfhost/build.mjs",
     "start": "node apps/api/main.ts",
     "keys": "node scripts/keys.ts",
@@ -50,11 +48,11 @@
     "check:commit-msg": "node scripts/check-commit-msg.mjs",
     "audit:dependencies": "node scripts/dependency-audit.mjs",
     "test:unit": "vitest run && node --test --test-concurrency=1 scripts/archive-assets.test.mjs scripts/store-edge.test.mjs scripts/store-guard.test.mjs scripts/engineering.test.mjs",
-    "test:e2e": "pnpm run test:pg --browser-only",
-    "test:pg": "pnpm run build:fixture && node scripts/test-pg.mjs",
-    "test:integration": "pnpm run test:pg && pnpm run test:classic",
+    "test:e2e": "pnpm run build && node scripts/test-pg.mjs --browser-only",
+    "test:pg": "node scripts/test-pg.mjs --db-only",
+    "test:integration": "pnpm run test:pg && pnpm run test:e2e",
     "test": "pnpm run test:unit && pnpm run test:integration",
-    "check:static": "pnpm run lint && pnpm run typecheck && pnpm run arch:check && pnpm run check:repo",
+    "check:static": "pnpm run lint && pnpm run typecheck && pnpm run arch:check && node scripts/classic-coverage.mjs && pnpm run check:repo",
     "check": "pnpm run check:static && pnpm run test"
   },
   "dependencies": {

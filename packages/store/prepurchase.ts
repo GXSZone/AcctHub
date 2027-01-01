@@ -172,7 +172,7 @@ export function prepurchase(db: Db, a: Actor, input: Input) {
     );
     await tx.execute(sql`insert into prepurchase_receipts(tenant,agent,request_id,branch,sku,source,id,quantity,unit_cost,source_cost)
       values(${tenant},${buyer},${requestId},${branch},${sku},${source},${id},${quantity},${cents},${item.cost})`);
-    await post(tx, tenant, `wholesale:${id}`, `wallet:${buyer}`, 'sales', amount);
+    await post(tx, tenant, `wholesale:${id}`, `wallet:${buyer}`, 'sales', amount, branch);
     return { id };
   });
 }

@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { paymentRestriction, type Restriction } from '../../../../../../packages/contracts/payment-policy';
+import {
+  paymentProvider,
+  paymentRestriction,
+  type Restriction,
+} from '../../../../../../packages/contracts/payment-policy';
 import type { StorefrontCheckoutPreviewDto } from '../../../shared/contracts/storefront.contract';
 import { resolveFlashSaleSpecUnitPrice } from '../../../shared/domain/commerce-modes';
 import { roundCurrency } from '../../../shared/domain/money';
 import { computePaymentFee } from '../../../shared/domain/payment-plugin-settings';
 import { normalizeTierPricingRules, resolveEffectiveUnitPrice } from '../../../shared/domain/pricing';
+import { collectionMethods } from '../../api/direct-payment';
 import { host } from '../../host';
 import { useCheckoutPreviewMutation } from '../../queries/storefront.queries';
 import type { BootstrapPayload, Product, UserProfile } from '../../types';
@@ -298,7 +303,10 @@ export function useCheckoutPricingPreview(params: {
   const totalAmount = matchedServerPreview
     ? matchedServerPreview.total_amount
     : Math.max(0, Number((payableAfterCoupon - promoUsedPreview).toFixed(2)));
-  const totalSaved = Math.max(0, Number(((retailUnitPrice - unitPrice) * quantity + couponOff).toFixed(2)));
+  // 目录价可能已包含会员价格。摘要单独拆出商品价差、选品附加费和券，不能二次折扣。
+  const original = activeSpec ? activeSpec.original_price : product.original_price;
+  const displayUnit = Math.max(original ?? 0, retailUnitPrice, unitPrice);
+  const itemSavings = roundCurrency((displayUnit - unitPrice) * quantity);
 
   const hasSignedInUser = Boolean(user);
   const { availablePayments, blockedPayments } = useMemo(() => {
@@ -306,11 +314,7 @@ export function useCheckoutPricingPreview(params: {
     const own = bootstrap?.tenant_payment_methods ?? [];
     const all = bootstrap?.payment_methods ?? [];
     const methods = collector
-      ? (host.checkout?.methods ?? [
-          { id: 'alipay', name: 'Alipay', enabled: 1, description: '' },
-          { id: 'epay_alipay', name: 'Epay · Alipay', enabled: 1, description: '' },
-          { id: 'epay_wxpay', name: 'Epay · WeChat Pay', enabled: 1, description: '' },
-        ])
+      ? (host.checkout?.methods ?? collectionMethods)
       : isPrivateProduct
         ? own.length
           ? own
@@ -328,7 +332,7 @@ export function useCheckoutPricingPreview(params: {
       if (collector && host.checkout?.collectorMethods && !host.checkout.collectorMethods.includes(m.id))
         continue;
       const provider =
-        host.checkout?.protocol?.(m.id) ?? (host.checkout?.channel(m.id) ?? m.id).split('_')[0];
+        host.checkout?.protocol?.(m.id) ?? paymentProvider(host.checkout?.channel(m.id) ?? m.id);
       const reason = paymentRestriction(provider, cents, {
         collector: collector ? (collector.providers ?? []) : undefined,
         walletOnly: !!effectiveGroupBuyMode || !!selectedCardId,
@@ -358,7 +362,7 @@ export function useCheckoutPricingPreview(params: {
   return {
     userIsAgent,
     agentTier,
-    retailUnitPrice,
+    retailUnitPrice: displayUnit,
     tierRules,
     bulkDisplayTiers,
     unitEval,
@@ -370,7 +374,8 @@ export function useCheckoutPricingPreview(params: {
     trimmedAccessCode,
     promoUsedPreview,
     totalAmount,
-    totalSaved,
+    itemSavings,
+    couponOff,
     availablePayments,
     blockedPayments,
     paymentFeeRatePct,

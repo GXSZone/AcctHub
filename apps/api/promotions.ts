@@ -4,13 +4,13 @@ import { z } from 'zod';
 import { coupon, uuid } from '../../packages/contracts/store.ts';
 import type { Actor } from '../../packages/store/index.ts';
 import {
+  bestQuote,
   byRequest,
   campaign,
   coupons,
   couponsForAdmin,
   createCoupon,
   history,
-  previewSale,
   setCampaign,
 } from '../../packages/store/promotions.ts';
 export function installPromotions(app: Hono<{ Variables: { actor: Actor } }>, db: PostgresJsDatabase) {
@@ -85,14 +85,10 @@ export function installPromotions(app: Hono<{ Variables: { actor: Actor } }>, db
     return c.json({ ok: true });
   });
   app.post('/api/quote', async (c) => {
-    const input = z.strictObject({ sku: uuid, coupon }).safeParse(await c.req.json().catch(() => null));
+    const input = z
+      .strictObject({ sku: uuid, coupons: z.array(coupon).min(1).max(3) })
+      .safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ code: 'INVALID' }, 400);
-    const { price, retail, discount, kind, premium, collector } = await previewSale(
-      db,
-      c.get('actor'),
-      input.data.sku,
-      input.data.coupon
-    );
-    return c.json({ price, collector, pricing: { retail, discount, kind, premium } });
+    return c.json(await bestQuote(db, c.get('actor'), input.data.sku, input.data.coupons));
   });
 }

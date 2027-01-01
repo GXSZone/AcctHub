@@ -19,14 +19,14 @@ export function installListings(
   app: Hono<{ Variables: { actor: Actor } }>,
   platform: Db,
   db: Db,
-  methods: (tenant: string) => string[]
+  methods: (tenant: string) => Promise<string[]>
 ) {
   app.get('/api/manage/listings/:sku/readiness', async (c) => {
     const sku = z.uuid().safeParse(c.req.param('sku'));
     if (!sku.success) return c.json({ code: 'INVALID' }, 400);
     const actor = c.get('actor');
     c.header('Cache-Control', 'private, no-store');
-    return c.json(await listingReadiness(platform, actor, sku.data, methods(actor.tenant), readObject));
+    return c.json(await listingReadiness(platform, actor, sku.data, await methods(actor.tenant), readObject));
   });
   app.get('/api/manage/listings', async (c) => c.json(await listings(platform, c.get('actor'))));
   app.post('/api/manage/listings', async (c) => {

@@ -114,8 +114,8 @@ export function Tiers({ t, session, lang }: Props & { lang: string }) {
   );
   const busy = change.isPending || query.isFetching;
   return (
-    <details>
-      <summary>{title}</summary>
+    <section>
+      <h2>{title}</h2>
       <p>
         {benefits} {note}
       </p>
@@ -221,6 +221,6 @@ export function Tiers({ t, session, lang }: Props & { lang: string }) {
         </>
       )}
       <Notice result={change} t={t} />
-    </details>
+    </section>
   );
 }

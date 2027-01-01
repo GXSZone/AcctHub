@@ -186,7 +186,8 @@ export async function buy(
       `reserve:${order.id}`,
       channel === 'reseller' && input.fromCollection ? `collection_pending:${order.id}` : `wallet:${buyer}`,
       'unearned',
-      sale.cash
+      sale.cash,
+      channel === 'reseller' && !input.fromCollection ? input.procurementBranch : null
     );
     if (promo > 0n && !(await spendCredit(tx, tenant, buyer, order.id, promo)))
       throw new Conflict('INSUFFICIENT');

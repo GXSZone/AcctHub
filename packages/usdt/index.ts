@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { z } from 'zod';
-import { receive } from '../store/tenders.ts';
+import { receiptScope, receive, registerReceipt } from '../store/tenders.ts';
 import { validTron } from './chain.ts';
 import { marketRate } from './rate.ts';
 
@@ -68,9 +68,14 @@ export const decision = z.discriminatedUnion('action', [
 ]);
 export class Invalid extends Error {}
 export type Chain = ReturnType<typeof networks>[number];
-const cols = sql`id,network,address,contract,required,units::text,rate::text,cents::text,created_at AS created,expires_at AS expires,state,hash,reason,automatic,payer,source,
- (SELECT r.state FROM usdt_returns r WHERE r.topup=usdt_topups.id) AS "refund",
- (SELECT r.hash FROM usdt_returns r WHERE r.topup=usdt_topups.id) AS "refundHash"`;
+const receiptFields = sql`id,network,address,contract,required,units::text,cents::text,expires_at AS expires,state,hash,reason`;
+export function personalHistory(db: Db, { tenant, buyer }: Actor) {
+  return db.execute(sql`select ${receiptFields},true as own,request_id as "requestId" from usdt_topups
+ where ${receiptScope({ tenant, buyer }, 'wallet')} order by (state='review') desc,created_at desc,id limit 100`);
+}
+const cols = sql`${receiptFields},rate::text,created_at AS created,automatic,payer,source,
+ (SELECT r.state FROM usdt_returns r JOIN latest_refund_attempts a ON a.attempt=r.attempt AND a.provider='usdt' WHERE r.tenant=usdt_topups.tenant AND r.topup=usdt_topups.id) AS "refund",
+ (SELECT r.hash FROM usdt_returns r JOIN latest_refund_attempts a ON a.attempt=r.attempt AND a.provider='usdt' WHERE r.tenant=usdt_topups.tenant AND r.topup=usdt_topups.id) AS "refundHash"`;
 export async function history(db: Db, { tenant, buyer, role }: Actor) {
   return db.execute(sql`SELECT ${cols},buyer=${buyer} AS own,case when buyer=${buyer} then request_id end AS "requestId",
     (SELECT a.email FROM accounts a WHERE a.tenant=usdt_topups.tenant AND a.buyer=usdt_topups.buyer) AS email
@@ -128,8 +133,10 @@ export async function quote(
     if (!candidate || BigInt(candidate.units) > 1000009999n) throw new Invalid();
     const cents = (BigInt(candidate.units) * BigInt(rate.value) + 500000n) / 1000000n;
     if (input.cents && cents !== requested) throw new Invalid();
-    await tx.execute(sql`INSERT INTO usdt_topups(tenant,buyer,request_id,network,address,contract,required,units,rate,cents,automatic,source)
-   VALUES(${tenant},${buyer},${input.requestId},${n.network},${address},${n.contract},${n.confirmations},${candidate.units},${rate.value},${cents.toString()},${!!n.rpc},${rate.source})`);
+    await registerReceipt(tx, { tenant, buyer }, input.requestId, async (receipt) =>
+      receipt.execute(sql`INSERT INTO usdt_topups(tenant,buyer,request_id,network,address,contract,required,units,rate,cents,automatic,source)
+   VALUES(${tenant},${buyer},${input.requestId},${n.network},${address},${n.contract},${n.confirmations},${candidate.units},${rate.value},${cents.toString()},${!!n.rpc},${rate.source})`)
+    );
   });
 }
 export async function proof(db: Db, a: Actor, input: z.infer<typeof proofInput>) {

@@ -76,8 +76,7 @@ it('游客收银不使用会员会话，不将查单口令、表单答案或渠�
     request,
     provider,
     hold,
-    { items: [{ payments: [intent] }] },
-    request,
+    { items: [{ id: command.requestId, payments: [{ ...intent, head: command.requestId, total: '1200' }] }] },
     provider,
     intent,
     { state: 'pending' },
@@ -155,4 +154,29 @@ it('查单记录仅保留最近 30 笔，忽略本地篡改的支付链接', () 
   injected[0].payment_intent = { pay_url: 'https://example.org/' };
   vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(injected) });
   expect(guestReceipts()[0].payment_intent).toBeUndefined();
+});
+
+it('游客购物车按店铺分组，十笔恢复只读一个响应，缺少有效查单凭据时保留原记录', async () => {
+  browser();
+  const { cartStatus } = await import('../../api/cart');
+  const rows = Array.from({ length: 10 }, () => ({
+    sku: crypto.randomUUID(),
+    requestId: crypto.randomUUID(),
+  }));
+  for (const row of rows)
+    saveGuestReceipt({ ...row, slug: 'main', token: crypto.randomUUID(), email: 'user@example.invalid' });
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    calls.push(url);
+    expect(options.method).toBe('POST');
+    const { entries, slug } = JSON.parse(String(options.body));
+    expect(entries.length).toBe(10);
+    expect(slug).toBe('main');
+    return Response.json({ items: [] });
+  });
+  const states = await cartStatus(false, 'main', rows, new AbortController().signal);
+  expect(calls).toEqual(['/api/guest/cart-status']);
+  expect([...states.values()].map((s) => s.state)).toEqual(Array(10).fill('unknown'));
+  await cartStatus(false, 'other', rows, new AbortController().signal);
+  expect(calls).toHaveLength(1);
 });

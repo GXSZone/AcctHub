@@ -131,7 +131,11 @@ it('受限角色保留预留时的订阅与设备配额，续费重放和冲正�
   const next = await items();
   expect(next).toHaveLength(1);
   expect(Date.parse(next[0].expiresAt) - Date.parse(asset.expiresAt)).toBe(10 * 86400000);
+  const original = async () => (await (await owner(`finance/reversals?id=${id}`)).json())[0];
+  expect(await original()).toMatchObject({ blocked: 'renewal', renewals: [child.id] });
+  expect((await owner('finance/reversals', { id, reason: '存在续费' })).status).toBe(409);
   expect((await owner('finance/reversals', { id: child.id, reason: '续费退回' })).status).toBe(200);
+  expect(await original()).toMatchObject({ blocked: null, renewals: [] });
   expect((await items())[0].expiresAt).toEqual(asset.expiresAt);
   expect((await owner('finance/reversals', { id, reason: '撤销授权' })).status).toBe(200);
   expect((await items())[0].state).toBe('revoked');

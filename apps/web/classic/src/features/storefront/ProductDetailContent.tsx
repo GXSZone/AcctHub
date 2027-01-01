@@ -6,7 +6,6 @@ import { Cpu, HelpCircle, ShieldAlert, ShieldCheck, ShieldOff, Users } from 'luc
 import { lazy, memo, Suspense, useState } from 'react';
 import { BUSINESS_LIMITS } from '../../../shared/constants/limits';
 import { resolveLocalizedField } from '../../../shared/domain/i18n';
-import { formatWarrantyTypeShort } from '../../../shared/domain/warranty';
 import { BrandBadge } from '../../components/BrandIcon';
 import { fmt, useI18n } from '../../i18n';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
@@ -103,7 +102,14 @@ export const ProductDetailContent = memo(function ProductDetailContent({
   });
   const hasFlashSale = Boolean(product.flash_sale);
   const hasBundleItems = Boolean(product.bundle_items && product.bundle_items.length > 0);
-  const hasDetailMarkdown = Boolean(product.detail_markdown?.trim());
+  const detail = resolveLocalizedField({
+    locale,
+    baseZh: product.detail_markdown,
+    translationsJson: product.translations_json,
+    field: 'description',
+  });
+  const summary = product.summary_markdown.trim() === detail.trim() ? '' : product.summary_markdown;
+  const hasDetailMarkdown = Boolean(detail.trim());
 
   return (
     <article className="lg:col-span-7 xl:col-span-8 space-y-6">
@@ -132,7 +138,9 @@ export const ProductDetailContent = memo(function ProductDetailContent({
                 </span>
               ))}
             </div>
-            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold leading-snug">{displayTitle}</h1>
+            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold leading-snug text-balance [overflow-wrap:anywhere]">
+              {displayTitle}
+            </h1>
             <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
               {displaySubtitle}
             </p>
@@ -164,7 +172,7 @@ export const ProductDetailContent = memo(function ProductDetailContent({
               className="text-sm font-semibold mt-0.5"
               style={{ color: product.warranty_type === 'none' ? 'var(--ink-muted)' : 'var(--success)' }}
             >
-              {formatWarrantyTypeShort(product.warranty_type, product.warranty_days)}
+              {product.warranty_days ? fmt(sf.coverageDays, { days: product.warranty_days }) : sf.noCoverage}
             </div>
           </div>
           <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--bg-canvas)' }}>
@@ -172,10 +180,11 @@ export const ProductDetailContent = memo(function ProductDetailContent({
               {sf.liveStock}
             </div>
             <div
+              data-live-stock
               className="text-sm font-mono-num font-semibold mt-0.5"
               style={{ color: product.available_stock <= 0 ? 'var(--danger)' : 'var(--success)' }}
             >
-              {product.stock_label} ({product.available_stock})
+              {product.stock_label}
             </div>
           </div>
           <div className="p-3 rounded-xl" style={{ backgroundColor: 'var(--bg-canvas)' }}>
@@ -183,7 +192,7 @@ export const ProductDetailContent = memo(function ProductDetailContent({
               {sf.totalDelivered}
             </div>
             <div className="text-sm font-mono-num font-semibold mt-0.5">
-              {product.sales_count} {sf.salesUnit}
+              <span data-delivered>{product.sales_count}</span> {sf.salesUnit}
             </div>
           </div>
         </div>
@@ -226,7 +235,7 @@ export const ProductDetailContent = memo(function ProductDetailContent({
               style={{ color: product.warranty_type === 'none' ? 'var(--ink-secondary)' : 'var(--success)' }}
             >
               {sf.warrantyTitlePrefix} ·{' '}
-              {formatWarrantyTypeShort(product.warranty_type, product.warranty_days)}
+              {product.warranty_days ? fmt(sf.coverageDays, { days: product.warranty_days }) : sf.noCoverage}
             </span>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--ink-primary)' }}>
               {product.warranty_summary ||
@@ -308,19 +317,19 @@ export const ProductDetailContent = memo(function ProductDetailContent({
         {product.delivery_type === 'api_key' && <ApiCostEstimator />}
 
         {/* 图文详情正文 */}
-        {(product.summary_markdown || hasDetailMarkdown) && (
+        {(summary || hasDetailMarkdown) && (
           <div className="mt-8 pt-6 border-t" style={{ borderColor: 'var(--border-color)' }}>
-            {product.summary_markdown && (
+            {summary && (
               <p
                 className="font-editorial text-lg leading-relaxed mb-5 pb-4 border-b"
                 style={{ color: 'var(--ink-primary)', borderColor: 'var(--border-color)' }}
               >
-                {product.summary_markdown}
+                {summary}
               </p>
             )}
             {hasDetailMarkdown && (
               <Suspense fallback={<div className="h-16 rounded-xl animate-pulse bg-[var(--bg-subtle)]" />}>
-                <LazyRichContentRenderer content={product.detail_markdown} />
+                <LazyRichContentRenderer content={detail} />
               </Suspense>
             )}
           </div>

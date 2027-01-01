@@ -61,13 +61,13 @@ export function installReturns(
             : await channelReturn(db, selected, actor, id.data),
         });
       const input = z
-        .strictObject({ reason: z.string().trim().min(1).max(240) })
+        .strictObject({ retryOf: z.uuid().optional(), reason: z.string().trim().min(1).max(240) })
         .safeParse(await c.req.json().catch(() => null));
       if (!input.success) return c.json({ code: 'INVALID' }, 400);
       return c.json({
         state: g
-          ? await start(db, g, actor, id.data, input.data.reason)
-          : await channelReturn(db, selected, actor, id.data, input.data.reason),
+          ? await start(db, g, actor, id.data, input.data.reason, input.data.retryOf)
+          : await channelReturn(db, selected, actor, id.data, input.data.reason, input.data.retryOf),
       });
     } catch (err) {
       if (err instanceof PaymentUnknown) return c.json({ code: 'UNKNOWN' }, 503);

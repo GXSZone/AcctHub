@@ -2,19 +2,20 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Registration } from '../../packages/branches/collection.ts';
-import { cartPlan, cartSelection } from '../../packages/contracts/payment-policy.ts';
+import { cartPlan, cartSelection, tender } from '../../packages/contracts/payment-policy.ts';
 import { catalog, command, coupon, uuid } from '../../packages/contracts/store.ts';
 import { unavailable } from '../../packages/database/availability.ts';
 import { platformDatabase, tenantDatabase, withVisit } from '../../packages/database/scope.ts';
 import { grantAgent } from '../../packages/identity/agents.ts';
-import { channelGateways } from '../../packages/returns/channels.ts';
+import { alipaySource, epaySource, type Source } from '../../packages/returns/channels.ts';
 import { channelCart, checkoutCart, reserveCart, walletCart } from '../../packages/store/cart.ts';
 import { planCart } from '../../packages/store/cart-plan.ts';
 import { cancelCheckout, currentCheckout, openCheckout, preflight } from '../../packages/store/checkout.ts';
+import { pricedMethods } from '../../packages/store/fee-policy.ts';
 import { type Actor, buy, Conflict, finish } from '../../packages/store/index.ts';
-import { orderDetail, paymentIntent, paymentResults } from '../../packages/store/journey.ts';
-import { snapshot } from '../../packages/store/read.ts';
-import { preparePayment, tender } from '../../packages/store/tenders.ts';
+import { cartResults, orderDetail, paymentIntent, paymentResults } from '../../packages/store/journey.ts';
+import { memberCatalog, snapshot } from '../../packages/store/read.ts';
+import { preparePayment } from '../../packages/store/tenders.ts';
 import { installAlipay, installAlipayWebhook } from './alipay.ts';
 import { installAssets } from './assets.ts';
 import { installAudit } from './audit.ts';
@@ -31,7 +32,7 @@ import { installFulfillment } from './fulfillment.ts';
 import { installFx } from './fx.ts';
 import { installGovernanceGate } from './governance.ts';
 import { installGroup } from './group.ts';
-import { createCheckoutMethods } from './guest-methods.ts';
+import { createCheckoutMethods, paymentDirectory } from './guest-methods.ts';
 import { installGuestPolicy, installPublicGuestPolicy } from './guest-policy.ts';
 import { installPublicReceipts, installReceipts } from './guest-receipts.ts';
 import { installHooks } from './hooks.ts';
@@ -48,6 +49,7 @@ import { installPartnerships } from './partnerships.ts';
 import { installPayments, installWebhook } from './payments.ts';
 import { installPricing } from './pricing.ts';
 import { installPromotions } from './promotions.ts';
+import { rechargeOverview } from './recharges.ts';
 import { installReferrals } from './referrals.ts';
 import { installKeys, installReseller } from './reseller.ts';
 import { installReturns } from './returns.ts';
@@ -62,12 +64,24 @@ import { installUpstream } from './upstream.ts';
 import { installUsdt } from './usdt.ts';
 export function createApp(
   root: PostgresJsDatabase,
-  channels = channelGateways(),
-  registrations?: Registration[],
-  checkoutMethods = createCheckoutMethods()
+  options: {
+    gateways?: ReturnType<typeof paymentDirectory>;
+    channels?: Source[];
+    registrations?: Registration[];
+    checkoutMethods?: ReturnType<typeof createCheckoutMethods>;
+  } = {}
 ) {
+  const gateways = options.gateways ?? paymentDirectory();
+  const checkoutMethods = options.checkoutMethods ?? createCheckoutMethods(gateways);
+  const channels = options.channels ?? [
+    ...gateways.alipay.map(alipaySource),
+    ...gateways.epay.map(epaySource),
+  ];
+  const registrations = options.registrations;
   const platform = platformDatabase(root);
   const db = tenantDatabase(root);
+  const methods = (tenant: string, role?: string) =>
+    pricedMethods(platform, tenant, checkoutMethods.available(tenant, role), checkoutMethods.merchant);
   const app = new Hono<{ Variables: { actor: Actor } }>();
   app.use('/api/*', async (c, next) => {
     const visit = c.req.method === 'POST' ? c.req.header('X-Visit') : undefined;
@@ -77,16 +91,16 @@ export function createApp(
   });
   installGovernanceGate(app, platform, db);
   installReseller(app, platform);
-  installEpayWebhook(app, platform);
-  installWebhook(app, platform);
-  installAlipayWebhook(app, platform);
+  installEpayWebhook(app, platform, gateways.epay);
+  installWebhook(app, platform, gateways.stripe);
+  installAlipayWebhook(app, platform, gateways.alipay);
   installPublicSites(app, platform);
   installMail(app, platform);
   installOidc(app, platform);
   installPublicContent(app, platform);
   installFx(app);
   installOpenApi(app, platform);
-  installPublicGuestPolicy(app, platform);
+  installPublicGuestPolicy(app, platform, methods);
   installPublicReceipts(app, platform);
   installIdentity(app, root);
   installGuestPolicy(app, db);
@@ -106,17 +120,22 @@ export function createApp(
   installContent(app, db);
   installBranches(app, platform, db, registrations);
   installPartnerships(app, platform);
-  installListings(app, platform, db, checkoutMethods);
+  installListings(app, platform, db, methods);
   installLocales(app, db);
-  installReturns(app, db, undefined, channels);
-  installPartialRefunds(app, db, undefined, channels);
+  installReturns(app, db, gateways.stripe, channels);
+  installPartialRefunds(app, db, gateways.stripe, channels);
   installReferrals(app, db);
+  app.get('/api/recharges', async (c) => {
+    const actor = c.get('actor');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(await rechargeOverview(db, actor, checkoutMethods.available(actor.tenant, actor.role)));
+  });
   installUsdt(app, db);
   installSites(app, db);
   installKeys(app, db);
-  installEpay(app, db);
-  installPayments(app, db);
-  installAlipay(app, db);
+  installEpay(app, db, gateways.epay);
+  installPayments(app, db, gateways.stripe);
+  installAlipay(app, db, gateways.alipay);
   app.post('/api/agents', async (c) => {
     const actor = c.get('actor');
     if (actor.role !== 'admin') return c.json({ code: 'FORBIDDEN' }, 403);
@@ -156,7 +175,9 @@ export function createApp(
     if (
       cause instanceof Error &&
       'constraint_name' in cause &&
-      (cause.constraint_name === 'partnership_stale' || cause.constraint_name === 'collector_changed')
+      (cause.constraint_name === 'partnership_stale' ||
+        cause.constraint_name === 'collector_changed' ||
+        cause.constraint_name === 'payment_changed')
     )
       return c.json({ code: 'STALE' }, 409);
     if (cause instanceof Error && 'constraint_name' in cause && cause.constraint_name === 'renewal_active')
@@ -177,6 +198,13 @@ export function createApp(
     console.error('交易处理异常', err.name);
     return c.json({ code: 'INTERNAL' }, 500);
   });
+  app.get('/api/store/catalog', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    const actor = c.get('actor');
+    const catalog = await memberCatalog(db, actor);
+    const available = await methods(actor.tenant, actor.role);
+    return c.json({ ...catalog, methods: available });
+  });
   app.get('/api/store', async (c) => {
     const { tenant, buyer } = c.get('actor');
     const data = await snapshot(db, { tenant, buyer });
@@ -194,10 +222,6 @@ export function createApp(
       .safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ code: 'INVALID' }, 400);
     return c.json(await preflight(db, c.get('actor'), input.data.sku, input.data.coupon));
-  });
-  app.get('/api/checkout/methods', (c) => {
-    const { tenant, role } = c.get('actor');
-    return c.json(checkoutMethods(tenant, role));
   });
   app.get('/api/checkout/intents/:id', async (c) => {
     const id = uuid.safeParse(c.req.param('id'));
@@ -217,6 +241,13 @@ export function createApp(
     return c.json(await paymentResults(db, c.get('actor'), page.data, id.data));
   });
   app.get('/api/checkout', async (c) => c.json(await currentCheckout(db, c.get('actor'))));
+  app.get('/api/checkout/cart-status', async (c) => {
+    const ids = cartSelection.safeParse(c.req.query('ids')?.split(','));
+    if (!ids.success) return c.json({ code: 'INVALID' }, 400);
+    const actor = c.get('actor');
+    if (actor.receiptSku) return c.json({ code: 'FORBIDDEN' }, 403);
+    return c.json(await cartResults(db, actor, ids.data));
+  });
   app.get('/api/checkout/cart-plan', async (c) => {
     const input = cartSelection.safeParse(c.req.query('skus')?.split(','));
     if (!input.success) return c.json({ code: 'INVALID' }, 400);
@@ -236,7 +267,9 @@ export function createApp(
     const id = uuid.safeParse(c.req.param('id'));
     const input = tender.safeParse(await c.req.json().catch(() => null));
     if (!id.success || !input.success) return c.json({ code: 'INVALID' }, 400);
-    return c.json(await preparePayment(db, c.get('actor'), id.data, input.data));
+    const actor = c.get('actor');
+    const merchant = checkoutMethods.merchant(actor.tenant, input.data.provider, input.data.method);
+    return c.json(await preparePayment(db, actor, id.data, input.data, merchant));
   });
   app.post('/api/checkout/:id/cancel', async (c) => {
     const id = uuid.safeParse(c.req.param('id'));

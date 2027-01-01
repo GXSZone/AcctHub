@@ -9,11 +9,11 @@ const event = z.object({
 });
 
 /** 每轮每个有到期任务的租户只取一项，积压租户不会长期占据全部处理机会。 */
-export async function dueTenants(db: PostgresJsDatabase) {
+export async function dueTenants(db: PostgresJsDatabase, limit = 64) {
   const rows = await db.execute<{ tenant: string }>(sql`
-    SELECT DISTINCT tenant FROM jobs
+    SELECT tenant FROM jobs
     WHERE status IN ('ready','leased') AND available_at <= statement_timestamp()
-    ORDER BY tenant
+    GROUP BY tenant ORDER BY min(available_at),tenant limit ${limit}
   `);
   return rows.map((row) => row.tenant);
 }

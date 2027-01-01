@@ -35,10 +35,15 @@ type Edit = {
 const drafts = new Map<number, Article>();
 subscribeAuthChanges(() => drafts.clear());
 
-export async function content(admin = false, signal?: AbortSignal, branchToken?: () => string) {
+export async function content(
+  admin = false,
+  signal?: AbortSignal,
+  branchToken?: () => string,
+  storeSlug?: string
+) {
   const token = branchToken?.();
   const revision = getAuthRevision();
-  const slug = admin ? '' : await shop();
+  const slug = admin ? '' : (storeSlug ?? (await shop()));
   const rows = await api(
     z.array(article),
     admin ? (token ?? session()) : '',

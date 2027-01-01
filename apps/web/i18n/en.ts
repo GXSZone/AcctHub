@@ -34,6 +34,8 @@ export default {
   unknown: 'Result unconfirmed. Retry this action without placing a new order.',
   SOLD_OUT: 'Sold out',
   REQUEST_CHANGED: 'Request changed. Check your orders first.',
+  FEE_UNAVAILABLE:
+    'This payment method is under fee review. Cancel any pending reservation before choosing another method.',
   PRICE_CHANGED: 'Price changed. Review the new price.',
   ORDER_FINAL: 'Order updated. Check its status.',
   INSUFFICIENT: 'Insufficient balance',

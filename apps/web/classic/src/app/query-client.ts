@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
+import { getActivePrivateQueryClient } from './PrivateSession';
 
 export function createQueryClient() {
   return new QueryClient({
@@ -23,6 +24,14 @@ export function getSessionQueryClient(): QueryClient {
   return queryClient;
 }
 
+// 列表和详情挂载在当前身份的私有缓存，目录原始响应与站点配置位于外层缓存。
+export async function invalidateProducts() {
+  const client = getActivePrivateQueryClient() ?? queryClient;
+  await Promise.all(
+    ['products', 'product'].map((name) => client.invalidateQueries({ queryKey: ['storefront', name] }))
+  );
+}
+
 /**
  * 供 PrivateSession 内部 Mutation 联动刷新外层 sessionClient 缓存：
  * - me: 刷新当前登录态用户信息与余额
@@ -38,13 +47,11 @@ export async function invalidateOuterStorefrontQueries(
   }
 ): Promise<void> {
   const tasks: Array<Promise<void>> = [];
+  if (opts.catalog || opts.bootstrap) queryClient.removeQueries({ queryKey: ['storefront', 'directory'] });
   if (opts.me) {
     tasks.push(queryClient.invalidateQueries({ queryKey: ['auth', 'me'] }));
   }
-  if (opts.catalog) {
-    tasks.push(queryClient.invalidateQueries({ queryKey: ['storefront', 'products'] }));
-    tasks.push(queryClient.invalidateQueries({ queryKey: ['storefront', 'product'] }));
-  }
+  if (opts.catalog) tasks.push(invalidateProducts());
   if (opts.bootstrap) {
     tasks.push(queryClient.invalidateQueries({ queryKey: ['storefront', 'bootstrap'] }));
   }
