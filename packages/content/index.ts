@@ -24,7 +24,10 @@ export const article = z
       .optional(),
   })
   .refine((data) => !data.popup || data.kind === 'notice');
-export async function articles(db: Db, scope: { slug: string } | { tenant: string }) {
+export async function articles(
+  db: Db,
+  scope: { slug: string; kind?: 'help' | 'notice' } | { tenant: string }
+) {
   // 先取每篇的末版，再检查发布状态，避免下架后露出旧稿。
   const admin = 'tenant' in scope;
   const rows = await db.execute(sql`
@@ -32,7 +35,8 @@ export async function articles(db: Db, scope: { slug: string } | { tenant: strin
  SELECT DISTINCT ON (id) id,kind,title,body,version,published,popup,presentation,changed_at
  FROM shop_articles WHERE tenant=${admin ? scope.tenant : sql`(SELECT tenant FROM tenants WHERE slug=${scope.slug})`}
  ORDER BY id,version DESC) latest
- WHERE (published AND coalesce(presentation->>'audience','storefront')='storefront') OR ${admin} ORDER BY changed_at DESC,id`);
+ WHERE ((published AND coalesce(presentation->>'audience','storefront')='storefront') OR ${admin})
+  ${!admin && scope.kind ? sql`and kind=${scope.kind}` : sql``} ORDER BY changed_at DESC,id`);
   return rows.map(({ presentation, changed_at, ...row }) =>
     presentation ? { ...row, presentation, changed_at } : row
   );

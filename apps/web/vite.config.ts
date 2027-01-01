@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
@@ -5,6 +6,17 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: 'theme-first-paint',
+      apply: 'build',
+      transformIndexHtml(html) {
+        // 在首帧前恢复设置，无需等待另一次回源。只内联仓库中固定的初始化脚本。
+        const source = readFileSync(new URL('./classic/public/theme-preload.js', import.meta.url), 'utf8')
+          .replaceAll('\r\n', '\n')
+          .trim();
+        return html.replace('<script src="/theme-preload.js"></script>', () => `<script>${source}</script>`);
+      },
+    },
     tailwindcss(),
     {
       name: 'script-size-budget',

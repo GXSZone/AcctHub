@@ -32,7 +32,9 @@
 - `POST /api/orders/cart` 用 `id,items` 发起钱包合并购买。`POST /api/checkout/cart` 用 `items` 和可选的 `collector` 预留外部合并支付。每组 2 至 10 个不同规格，逐件传 `requestId,sku,expectedCents,instant`。外部支付按服务端返回的主请求号和整组金额执行，取消释放整组。
 - `POST /api/checkout/preflight` 提交 `sku` 和可选的 `coupon`。返回基础报价、余额、可售数、期限、表单要求、能否预留及是否预计审核。试算不生成订单。
 - `GET /api/store/catalog` 获取当前身份的商品、分类、展示信息和可用渠道标识 `methods`。渠道由店铺、当前角色、商户及手续费规则共同决定。目录不包含商户号和合同费率。身份、钱包和最近预留由 `GET /api/auth/me` 提供。身份暂时不可用时保留会话并提示重新验证，禁止自动切换到游客支付。
-- 游客目录 `GET /api/shops/:slug` 与会员目录共用商品读取逻辑。商品的 `hasForm` 为真时，游客从 `GET /api/guest/form?slug=...&sku=...`、会员从 `GET /api/forms/:sku` 读取当前表单。购买时提交版本和按顺序填写的答案。目录不包含答案。质保天数取 `warrantyDays`，从领取开始计算，0 表示没有约定质保。`salesCount` 只统计本店商城已经领取的订单，不包含尚未付款、待领取或领取前退款的订单。
+- 游客首屏调用 `GET /api/storefront?shop=main`。已绑定域名的店铺优先，未绑定时使用 `shop`，缺省为 `main`。响应在同一只读快照中给出店铺公布的信息、`offers`、默认游客资格 `enabled`、单品例外 `overrides` 和可用渠道 `methods`。上级限制生效时，默认资格为关，例外和渠道为空。暂停营业时前端停止展示可购列表。下单、发起支付时仍要实时核验。
+- 店铺公告和帮助中心分别请求 `GET /api/shops/:slug/articles?kind=notice` 和 `GET /api/shops/:slug/articles?kind=help`。省略 `kind` 返回两种公开文章。每篇先取最新版本，再判断受众、发布状态和类型，已撤下或改类的旧稿不会出现。
+- 单独读取公开商品可用 `GET /api/shops/:slug`，与会员目录共用商品读取逻辑。商品的 `hasForm` 为真时，游客从 `GET /api/guest/form?slug=...&sku=...`、会员从 `GET /api/forms/:sku` 读取当前表单。购买时提交版本和按顺序填写的答案。目录不包含答案。质保天数取 `warrantyDays`，从领取开始计算，0 表示没有约定质保。`salesCount` 只统计本店商城已经领取的订单，不包含尚未付款、待领取或领取前退款的订单。
 - 会员用 `GET /api/checkout/cart-status?ids=...` 批量读取预留和购买结果。游客用 `POST /api/guest/cart-status` 提交 `slug` 和 `entries` 数组，每项为 `id,sku,token`，每批最多 10 个不同的预留号。只返回匹配的记录，遗漏项状态应保留为未知。
 - `GET /api/checkout/results?page=0` 每页 10 笔预留，传 `id` 精确查询购买请求号。`GET /api/refunds?checkout=<购买请求号>` 定位本人的关联退款。
 - `GET /api/orders/:id` 用订单号读取本人的商城订单、交付快照、最近售后动作和补偿。

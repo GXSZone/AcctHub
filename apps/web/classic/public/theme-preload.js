@@ -9,15 +9,7 @@
     if (savedLang && ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'].includes(savedLang)) {
       document.documentElement.lang = savedLang;
     }
-    const fontsLink = document.getElementById('google-fonts');
-    if (fontsLink) {
-      const activate = () => {
-        fontsLink.media = 'all';
-      };
-      if (fontsLink.sheet) activate();
-      else fontsLink.addEventListener('load', activate, { once: true });
-    }
-  } catch (err) {
-    console.warn('Theme preload skipped:', err);
+  } catch {
+    // 存储不可用时保留页面的默认配色与语言。
   }
 })();

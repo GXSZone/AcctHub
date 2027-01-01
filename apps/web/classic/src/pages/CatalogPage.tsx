@@ -1,11 +1,9 @@
 import { LayoutGrid, LayoutList, Loader2, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveLocalizedField } from '../../shared/domain/i18n';
 import { invalidateOuterStorefrontQueries } from '../app/query-client';
 
-const AnnouncementTicker = lazy(() =>
-  import('../components/AnnouncementTicker').then((m) => ({ default: m.AnnouncementTicker }))
-);
+import { AnnouncementTicker } from '../components/AnnouncementTicker';
 
 import { CartLink } from '../components/CartLink';
 import { CategorySidebar } from '../components/CategorySidebar';
@@ -14,7 +12,7 @@ import { getStorefrontAgentRate } from '../features/storefront/agent-pricing';
 import { fmt, useI18n } from '../i18n';
 import { useStorefrontI18n } from '../i18n/namespaces/storefront';
 import { CATALOG_TAG_FILTERS } from '../i18n/namespaces/storefront/tag-filters';
-import { prefetchSmartSearchChunk, scheduleStorefrontIdlePrefetch } from '../lib/routePrefetch';
+import { prefetchSmartSearchChunk } from '../lib/routePrefetch';
 import { useProductsQuery } from '../queries/storefront.queries';
 import type { Announcement, BootstrapPayload, UserProfile } from '../types';
 
@@ -85,12 +83,6 @@ export function CatalogPage({
   useEffect(() => {
     setVisibleCount(CATALOG_RENDER_BATCH);
   }, [activeCategory, appliedQuery, activeTag]);
-
-  // 目录首屏数据就绪后，利用浏览器空闲帧仅预热商品详情，查单按需加载
-  useEffect(() => {
-    if (loading) return;
-    return scheduleStorefrontIdlePrefetch();
-  }, [loading]);
 
   const hasMoreProducts = products.length > visibleCount;
   const visibleProducts = useMemo(
@@ -200,16 +192,14 @@ export function CatalogPage({
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
       {/* 多公告滚动条 */}
       {tickerEnabled && hasTickerContent && (
-        <Suspense fallback={null}>
-          <AnnouncementTicker
-            announcements={tickerAnnouncements}
-            extraBannerText={banner}
-            mode={bootstrap?.settings?.ticker_mode || 'vertical'}
-            onOpenAll={onOpenAnnouncements}
-            onSelectAnnouncement={onSelectAnnouncement}
-            onOpenWelcomePopup={onOpenWelcomePopup}
-          />
-        </Suspense>
+        <AnnouncementTicker
+          announcements={tickerAnnouncements}
+          extraBannerText={banner}
+          mode={bootstrap?.settings?.ticker_mode || 'vertical'}
+          onOpenAll={onOpenAnnouncements}
+          onSelectAnnouncement={onSelectAnnouncement}
+          onOpenWelcomePopup={onOpenWelcomePopup}
+        />
       )}
 
       {/* 主双栏布局：分组分类侧栏与主商品区 */}

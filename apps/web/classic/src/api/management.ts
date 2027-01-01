@@ -102,7 +102,7 @@ export async function overview(signal?: AbortSignal): Promise<AdminOverview> {
     }
   }
   const { levels } = await api(z.object({ levels: z.array(tier) }), token, '/tiers', { signal });
-  const notices = await content(true, signal);
+  const notices = await content('manage', signal);
   const { config: notify_config } = await notifySettings();
   const { revision: prefVersion, settings } = await preferences(token);
   const { plugins } = await listPlugins(token);

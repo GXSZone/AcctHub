@@ -6,12 +6,15 @@ import type { Actor } from '../../packages/store/index.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
 export function installPublicContent(app: App, db: Db) {
+  const filter = article.shape.kind.optional();
   app.get('/api/shops/:slug/articles', async (c) => {
     c.header('Cache-Control', 'no-store');
     const slug = slugSchema.safeParse(c.req.param('slug'));
     const mapped = mappedSlug(c.req.url);
     if (!slug.success || (mapped && mapped !== slug.data)) return c.json({ code: 'NOT_FOUND' }, 404);
-    return c.json(await articles(db, { slug: slug.data }));
+    const kind = filter.safeParse(c.req.query('kind'));
+    if (!kind.success) return c.json({ code: 'INVALID' }, 400);
+    return c.json(await articles(db, { slug: slug.data, kind: kind.data }));
   });
 }
 export function installContent(app: App, db: Db) {

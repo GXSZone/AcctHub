@@ -22,13 +22,44 @@ import { prefetchProductCheckoutChunk } from '../../lib/routePrefetch';
 import { shopPath } from '../../lib/shop-path';
 import { useProductQuery, useProductsQuery } from '../../queries/storefront.queries';
 import type { BootstrapPayload, OrderRecord, PaymentIntentInfo, UserProfile } from '../../types';
+import { guestMessages } from './guest-messages';
 import { notifyOrderCompletionToast } from './orderCompletionToast';
 import type { MobileCheckoutSummary } from './ProductCheckoutForm';
 import { ProductDetailContent } from './ProductDetailContent';
 
-const LazyProductCheckoutForm = lazy(() =>
-  import('./ProductCheckoutForm').then((m) => ({ default: m.ProductCheckoutForm }))
-);
+function CheckoutUnavailable() {
+  const { locale } = useI18n();
+  const text = guestMessages(locale);
+  return (
+    <aside
+      data-checkout-unavailable=""
+      className="lg:col-span-5 xl:col-span-4 paper-card rounded-2xl p-6 space-y-4"
+    >
+      <p className="text-sm text-[var(--ink-secondary)]" role="alert">
+        {text.formUnavailable}
+      </p>
+      <button type="button" className="acct-btn-secondary" onClick={() => window.location.reload()}>
+        <RefreshCw className="size-4" aria-hidden="true" />
+        {text.reload}
+      </button>
+    </aside>
+  );
+}
+
+// 浏览器可能缓存失败的模块导入。保留商品和购物车，用户主动重载时重新取得入口，不重放交易。
+const LazyProductCheckoutForm = lazy(async () => {
+  try {
+    const { ProductCheckoutForm } = await import('./ProductCheckoutForm');
+    return { default: ProductCheckoutForm };
+  } catch (error) {
+    if (
+      !(error instanceof TypeError) &&
+      !(error instanceof Error && /Unable to preload CSS/.test(error.message))
+    )
+      throw error;
+    return { default: CheckoutUnavailable };
+  }
+});
 const LazyProductAccessGate = lazy(() =>
   import('../commerce/ProductAccessGate').then((m) => ({ default: m.ProductAccessGate }))
 );

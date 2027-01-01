@@ -122,6 +122,38 @@ async function measure(load: Awaited<ReturnType<typeof stressFrame>>, label: str
   assert.ok(result.frames > 1);
   console.log('WebKit 主线程负载', label, '帧数', result.frames, '最大间隔毫秒', Math.round(result.worst));
 }
+async function checkoutFailure(page: Page, origin: string, sku: string) {
+  const chunk = '**/assets/ProductCheckoutForm-*.js';
+  const writes: string[] = [];
+  const track = (r: import('@playwright/test').Request) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() === 'POST' && (path === '/api/checkout' || path.endsWith('/payments'))) writes.push(path);
+  };
+  const fail = (r: Route) => r.abort('failed');
+  page.on('request', track);
+  await page.route(chunk, fail);
+  const retry = page.locator('[data-checkout-unavailable]');
+  try {
+    await Promise.all([
+      page.waitForEvent('requestfailed', (r) => r.url().includes('/assets/ProductCheckoutForm-')),
+      page.goto(`${origin}/item/${sku}`),
+    ]);
+    await expect(retry.getByRole('alert')).toBeVisible();
+    await expect(page.locator('main h1').first()).toBeVisible();
+    await expect(page.locator('[data-cart-entry]')).toBeVisible();
+    await expect(page.locator('[data-guest-submit]')).toHaveCount(0);
+  } finally {
+    await page.unroute(chunk, fail);
+  }
+  try {
+    await retry.getByRole('button').click();
+    await expect(page.locator('[data-guest-email]')).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    assert.deepEqual(writes, []);
+  } finally {
+    page.off('request', track);
+  }
+}
 async function guest(page: Page, origin: string, f: Fixture) {
   await page.goto(`${origin}/item/${f.sku}`);
   await page.locator('[data-guest-email]').fill('checkout@example.invalid');
@@ -224,7 +256,7 @@ async function pricing(page: Page, origin: string, f: Fixture) {
     await blocked;
     await route.continue();
   };
-  await page.route('**/articles', articles);
+  await page.route('**/api/shops/*/articles?kind=notice', articles);
   const before = Date.now();
   try {
     await page.goto(`${origin}/item/${f.sku}`, { waitUntil: 'domcontentloaded' });
@@ -269,11 +301,11 @@ async function pricing(page: Page, origin: string, f: Fixture) {
     return ready;
   } finally {
     release();
-    await page.unroute('**/articles', articles);
+    await page.unroute('**/api/shops/*/articles?kind=notice', articles);
   }
 }
 async function delayedCoupon(page: Page, origin: string, f: Fixture) {
-  const notices = '**/api/shops/*/articles';
+  const notices = '**/api/shops/*/articles?kind=notice';
   const quote = '**/api/quote';
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => {
@@ -589,6 +621,8 @@ export async function tradeParity(origin: string, setup: Setup) {
       );
       const { traffic, errors, started } = observe(page);
       console.log(kind, '游客支付、恢复和退款');
+      // 先在冷上下文验证真实断载。跨店浏览会预热同一分块，WebKit 命中内存时不经过路由拦截。
+      await checkoutFailure(page, origin, f.sku);
       await f.visitOtherShop?.(page);
       await guest(page, origin, f);
       console.log(kind, '会话错误恢复');

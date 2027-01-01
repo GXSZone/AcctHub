@@ -315,44 +315,36 @@ async function readMemberDirectory(session: string, assertCurrent: () => void, s
   return result;
 }
 async function readGuestDirectory(assertCurrent: () => void, signal: AbortSignal) {
-  const slug = await shop();
-  const [data, policy] = await Promise.all([
-    api(
-      z.object({
-        offers: catalog.shape.offers,
-        brand: z.string(),
-        announcement: z.string(),
-        paused: z.boolean(),
-        sections: navigation.nullish(),
-        presentation: z.record(z.string(), z.string()).optional(),
-      }),
-      '',
-      `/shops/${slug}`,
-      { signal }
-    ),
-    api(
-      z.object({
-        enabled: z.boolean(),
-        overrides: z.record(z.string(), z.boolean()),
-        methods: z.array(channelCode),
-      }),
-      '',
-      `/guest/policy?slug=${encodeURIComponent(slug)}`,
-      { signal }
-    ),
-  ]);
+  const requested = new URLSearchParams(location.search).get('shop') ?? 'main';
+  const data = await api(
+    catalog.pick({ offers: true }).extend({
+      slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
+      brand: z.string(),
+      announcement: z.string(),
+      paused: z.boolean(),
+      sections: navigation.nullish(),
+      presentation: z.record(z.string(), z.string()).optional(),
+      enabled: z.boolean(),
+      overrides: z.record(z.string(), z.boolean()),
+      methods: z.array(channelCode),
+    }),
+    '',
+    `/storefront?shop=${encodeURIComponent(requested)}`,
+    { signal }
+  );
   assertCurrent();
+  tenantIdentity = { slug: data.slug, scope: getAuthScope() };
   const result = directory(
     data.paused ? [] : data.offers,
     data.brand,
     data.announcement,
     data.sections ?? [],
     data.presentation,
-    policy.methods
+    data.methods
   );
-  result.bootstrap.tenant.slug = slug;
+  result.bootstrap.tenant.slug = data.slug;
   for (const item of result.items)
-    item.require_login = !!item.require_login || !(policy.overrides[item.slug] ?? policy.enabled);
+    item.require_login = !!item.require_login || !(data.overrides[item.slug] ?? data.enabled);
   return result;
 }
 export function icon(title: string) {

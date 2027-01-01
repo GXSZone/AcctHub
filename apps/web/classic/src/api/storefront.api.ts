@@ -55,7 +55,7 @@ export const storefrontApi = {
     return bootstrap;
   },
   announcements: async (slug: string, signal: AbortSignal) =>
-    (await content(false, signal, undefined, slug)).announcements,
+    (await content('notice', signal, undefined, slug)).announcements,
   listProducts: async ({ category, q, tag }: { category?: string; q?: string; tag?: string }) => {
     const { items, bootstrap } = await loadDirectory();
     return {
@@ -141,7 +141,7 @@ export const storefrontApi = {
     return { prompt, reasoning: '', items: items.filter((_, index) => matches(offers[index])) };
   },
   getHelp: async (): Promise<{ articles: HelpArticle[] }> => ({
-    articles: (await content()).help_articles,
+    articles: (await content('help')).help_articles,
   }),
 
   validateCoupon: async (

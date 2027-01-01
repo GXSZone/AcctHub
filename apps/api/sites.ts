@@ -7,10 +7,22 @@ import { changes, edit, mappedSlug, settings, slugSchema } from '../../packages/
 import { arrange } from '../../packages/sites/navigation.ts';
 import { changeTrading, pauseCommand, trading } from '../../packages/sites/pause.ts';
 import type { Actor } from '../../packages/store/index.ts';
-import { storefront } from '../../packages/store/read.ts';
+import { guestCatalog, storefront } from '../../packages/store/read.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
-export function installPublicSites(app: App, db: PostgresJsDatabase) {
+export function installPublicSites(
+  app: App,
+  db: PostgresJsDatabase,
+  methods: (tenant: string, tx: PostgresJsDatabase) => Promise<string[]>
+) {
+  app.get('/api/storefront', async (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    // 被绑定的独立域名优先，不能用查询参数改看另一家店。
+    const parsed = slugSchema.safeParse(mappedSlug(c.req.url) ?? c.req.query('shop') ?? 'main');
+    if (!parsed.success) return c.json({ code: 'INVALID' }, 400);
+    const data = await guestCatalog(db, parsed.data, methods);
+    return data ? c.json(data) : c.json({ code: 'NOT_FOUND' }, 404);
+  });
   app.get('/api/site', (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({ slug: mappedSlug(c.req.url) });

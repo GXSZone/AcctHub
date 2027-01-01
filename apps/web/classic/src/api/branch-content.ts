@@ -140,7 +140,7 @@ export async function notices() {
   if (branch !== currentBranch()) throw new Error('STALE');
   return {
     settings,
-    announcements: branch ? (await content(true, undefined, branchSession)).announcements : [],
+    announcements: branch ? (await content('manage', undefined, branchSession)).announcements : [],
     upstream_notices: data.notices.map((n) => ({
       id: key(n.id),
       title: n.title,
@@ -163,7 +163,7 @@ export async function notices() {
   };
 }
 export async function help(): Promise<{ items: AgentHelpItem[] }> {
-  const { help_articles } = await content(true, undefined, branchSession);
+  const { help_articles } = await content('manage', undefined, branchSession);
   return {
     items: help_articles.map((a) => ({
       ...a,

@@ -22,6 +22,9 @@ export function useBootstrapQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.bootstrap(host),
     queryFn: () => storefrontApi.bootstrap(),
+    // 仅匿名入口可用公开初始目录占位，不写入身份或商品查询缓存。
+    placeholderData: () =>
+      enabled && !getAuthToken() ? storefrontHost.initialDirectory?.()?.bootstrap : undefined,
     enabled,
     gcTime: 0,
     staleTime: 60_000,
@@ -51,8 +54,12 @@ export function useProductsQuery(params: { category?: string; q?: string; tag?: 
     initialData: () => {
       const { category, tag, q } = params;
       if (tag || q || getAuthToken() || (category !== 'featured' && category !== 'all')) return;
-      const items = storefrontHost.initialProducts?.(category);
-      return items ? { items, channels: [] } : undefined;
+      const data = storefrontHost.initialDirectory?.();
+      if (!data) return;
+      return {
+        items: category === 'all' ? data.items : data.items.filter((item) => item.is_featured),
+        channels: [],
+      };
     },
     initialDataUpdatedAt: 0,
   });
@@ -68,7 +75,7 @@ export function useProductQuery(idOrSlug: string | undefined, accessCode = '') {
 
 export function useHelpArticlesQuery() {
   return useQuery({
-    queryKey: queryKeys.helpArticles(),
+    queryKey: [...queryKeys.helpArticles(), getAuthScope()],
     queryFn: () => storefrontApi.getHelp(),
     staleTime: 60_000,
   });

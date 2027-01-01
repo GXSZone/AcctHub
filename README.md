@@ -12,6 +12,8 @@
 
 主分支包含完整的商城、管理后台、代理中心、API、任务进程和数据库迁移。直接克隆或从 GitHub 下载源码即可构建，无需额外仓库或云服务账号。准备支持 Linux 容器的 Docker 和 Compose v2，首次构建需要联网。
 
+Beta 2 的五套字体随源码和安装包一起交付。商城按页面用字从本站加载 WOFF2，无需向外部字体服务发送请求。可查看[字体许可](apps/web/classic/public/fonts-OFL.txt)及[首屏验收方法](docs/browser.md#首屏和字体)。
+
 ```shell
 git clone https://github.com/GXSZone/AcctHub.git
 cd AcctHub

@@ -67,6 +67,7 @@ https://${host} {
     header_up Host ${host}
     header_up X-AcctHub-Client-IP {remote_host}
   }
+  encode /assets/* zstd gzip
 }`
   );
   return `{

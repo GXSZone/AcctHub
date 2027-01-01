@@ -1,7 +1,12 @@
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import type { Hono } from 'hono';
 import { mappedSlug, slugSchema } from '../../packages/sites/index.ts';
-import { guestPolicy, guestSettings, setGuestPolicy } from '../../packages/store/guest-policy.ts';
+import {
+  buyerPolicy,
+  guestPolicy,
+  guestSettings,
+  setGuestPolicy,
+} from '../../packages/store/guest-policy.ts';
 import type { Actor } from '../../packages/store/index.ts';
 
 type App = Hono<{ Variables: { actor: Actor } }>;
@@ -18,11 +23,7 @@ export function installPublicGuestPolicy(
     if (mapped && mapped !== slug.data) return c.json({ code: 'NOT_FOUND' }, 404);
     const data = await guestPolicy(db, { slug: slug.data });
     if (!data) return c.json({ code: 'NOT_FOUND' }, 404);
-    return c.json({
-      enabled: !data.restricted && data.enabled,
-      overrides: data.restricted ? {} : data.overrides,
-      methods: data.restricted ? [] : await checkoutMethods(data.tenant),
-    });
+    return c.json(await buyerPolicy(data, checkoutMethods));
   });
 }
 export function installGuestPolicy(app: App, db: PostgresJsDatabase) {

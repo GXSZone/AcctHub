@@ -21,20 +21,35 @@ export async function guestAllowed(db: Db, tenant: string, sku: string) {
   return row?.enabled === true;
 }
 
-export async function guestPolicy(db: Db, target: { slug: string } | { tenant: string }) {
-  const admin = 'tenant' in target;
-  const [row] = await db.execute<{
-    tenant: string;
-    enabled: boolean;
-    allowBranches: boolean;
-    version: number;
-    restricted: boolean;
-    overrides: Record<string, boolean>;
-  }>(sql`
- select t.tenant,coalesce(g.enabled,true) as enabled,coalesce(g.allow_branches,true) as "allowBranches",
+export type GuestPolicy = {
+  tenant: string;
+  enabled: boolean;
+  allowBranches: boolean;
+  version: number;
+  restricted: boolean;
+  overrides: Record<string, boolean>;
+};
+
+// 管理页、单独查询与首屏使用同一份上级限制及商品例外规则。
+export function policyFields(admin: boolean) {
+  return sql`coalesce(g.enabled,true) as enabled,coalesce(g.allow_branches,true) as "allowBranches",
  coalesce(g.version,0) as version,not (${allowed}) as restricted,
  coalesce((select jsonb_object_agg(p.sku,p.enabled) from guest_products p join offers o using(tenant,sku)
- where p.tenant=t.tenant and o.archived_at is null and (${admin} or (${sellable}))), '{}'::jsonb) as overrides
+ where p.tenant=t.tenant and o.archived_at is null and (${admin} or (${sellable}))), '{}'::jsonb) as overrides`;
+}
+
+export async function buyerPolicy(data: GuestPolicy, methods: (tenant: string) => Promise<string[]>) {
+  return {
+    enabled: !data.restricted && data.enabled,
+    overrides: data.restricted ? {} : data.overrides,
+    methods: data.restricted ? [] : await methods(data.tenant),
+  };
+}
+
+export async function guestPolicy(db: Db, target: { slug: string } | { tenant: string }) {
+  const admin = 'tenant' in target;
+  const [row] = await db.execute<GuestPolicy>(sql`
+ select t.tenant,${policyFields(admin)}
  from tenants t left join guest_settings g using(tenant)
  where ${admin ? sql`t.tenant=${target.tenant}` : sql`t.slug=${target.slug}`}`);
   return row;

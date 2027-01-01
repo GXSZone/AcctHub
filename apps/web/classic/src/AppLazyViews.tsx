@@ -18,9 +18,6 @@ export const WelcomePopupModal = lazy(() =>
 export const AgentSessionBridge = lazy(() =>
   import('./components/AgentSessionBridge').then((m) => ({ default: m.AgentSessionBridge }))
 );
-export const FloatingSupport = lazy(() =>
-  import('./components/FloatingSupport').then((m) => ({ default: m.FloatingSupport }))
-);
 
 export const ProductDetailPage = lazy(() =>
   import('./features/storefront/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))

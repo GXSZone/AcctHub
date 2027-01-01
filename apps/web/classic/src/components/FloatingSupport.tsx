@@ -1,13 +1,13 @@
 import { ExternalLink, MessageCircle, X, ZoomIn } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
+import { parseSupportLinks, parseSupportMedia } from '../lib/support';
 import {
   attachDialogLightDismissFallback,
   closeDialogSmoothly,
   isSafeNavigateUrl,
   openDialogModal,
 } from '../lib/uiHelpers';
-import { parseSupportLinks, parseSupportMedia } from './SupportConfigEditor';
 
 export function FloatingSupport({
   label,

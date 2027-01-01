@@ -1,5 +1,6 @@
 import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { resolveLocalizedField } from '../shared/domain/i18n';
 import {
@@ -12,7 +13,6 @@ import {
   AuthModal,
   CartPage,
   ConfirmDialogHost,
-  FloatingSupport,
   FormValidationHost,
   HelpCenterPage,
   LegalPage,
@@ -33,6 +33,7 @@ import { TenantProvider } from './app/TenantContext';
 import { useAppSession } from './app/use-app-session';
 import { useStorefrontEffects, type WelcomePopupState } from './app/use-storefront-effects';
 import { subscribeConfirm } from './components/ConfirmDialog';
+import { FloatingSupport } from './components/FloatingSupport';
 import { Header } from './components/Header';
 import { ToastHost } from './components/ToastHost';
 import { host } from './host';
@@ -462,14 +463,17 @@ function AppShell() {
           </div>
         </footer>
 
+        {/* 退场动画完成后原生弹窗已归还焦点。同步卸载，避免快速再次激活时两次状态更新被合并。 */}
         <Suspense fallback={null}>
-          {searchOpen && <SmartSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />}
+          {searchOpen && (
+            <SmartSearchModal open={searchOpen} onClose={() => flushSync(() => setSearchOpen(false))} />
+          )}
           {authOpen && (
             <AuthModal
               key={authScope}
               open={authOpen}
               bootstrap={bootstrap}
-              onClose={() => setAuthOpen(false)}
+              onClose={() => flushSync(() => setAuthOpen(false))}
               onSuccess={(user) => {
                 actions.setUserCache(user);
                 setAuthOpen(false);
@@ -479,7 +483,7 @@ function AppShell() {
           {noticeOpen && (
             <AnnouncementDrawer
               open={noticeOpen}
-              onClose={() => setNoticeOpen(false)}
+              onClose={() => flushSync(() => setNoticeOpen(false))}
               announcements={visibleAnnouncements}
             />
           )}
@@ -490,7 +494,7 @@ function AppShell() {
               content={popupState.content}
               badge={popupState.badge}
               showDismissToday={popupState.isWelcome}
-              onClose={() => setPopupState((prev) => ({ ...prev, open: false }))}
+              onClose={() => flushSync(() => setPopupState((prev) => ({ ...prev, open: false })))}
               onDismissToday={() => {
                 try {
                   const version = bootstrap?.settings?.popup_version || '1';

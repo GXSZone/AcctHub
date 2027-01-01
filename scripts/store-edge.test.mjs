@@ -8,12 +8,14 @@ const main = { STORE_ORIGIN: 'https://main.invalid' };
 test('主站独立部署，未列出的域名不代理、不重定向', () => {
   const text = caddyfile(main);
   assert.match(text, /strict_sni_host/);
+  assert.ok(text.includes('encode /assets/* zstd gzip'));
   assert.match(text, /auto_https disable_redirects/);
   assert.match(text, /http:\/\/main\.invalid \{\s+redir https:\/\/main\.invalid\{uri\} 308/);
   assert.match(text, /https:\/\/main\.invalid \{\s+reverse_proxy api:3100 \{\s+header_up Host main\.invalid/);
   assert.match(text, /:80 \{\s+respond 421\s+\}\s+:443 \{\s+respond 421\s+\}/);
   assert.equal(text.match(/reverse_proxy/g).length, 1);
-  assert.doesNotMatch(text, /on_demand|\*/);
+  // 静态资源的路径通配不扩大受信域名范围。
+  assert.doesNotMatch(text.replace('encode /assets/* zstd gzip', ''), /on_demand|\*/);
 });
 
 test('多域名按主机名去重、排序，店铺名只传给 API', () => {

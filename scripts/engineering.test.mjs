@@ -1,7 +1,47 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { validateCommitMessage } from './check-commit-msg.mjs';
 import { Latency } from './latency.ts';
+
+test('首页不连接外部字体，原版字体族及许可随自部署包交付', () => {
+  const root = 'apps/web/classic/';
+  const read = (p) => readFileSync(root + p, 'utf8');
+  const html = read('index.html');
+  assert.doesNotMatch(
+    html + read('public/theme-preload.js'),
+    /fonts\.(googleapis|gstatic)\.com|google-fonts/
+  );
+  const css = read('src/fonts/faces.css');
+  const license = read('public/fonts-OFL.txt');
+  for (const name of ['Inter', 'JetBrains Mono', 'Newsreader', 'Noto Sans SC', 'Noto Serif SC']) {
+    assert.ok(css.includes(`font-family: "${name}"`));
+    assert.ok(license.includes(name));
+  }
+  assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.equal(css.match(/@font-face/g)?.length, css.match(/font-display: swap/g)?.length);
+  assert.doesNotMatch(css, /https?:|local\(/);
+  const files = Array.from(css.matchAll(/url\(["']?\.\/([\w-]+\.woff2)["']?\)/g), (m) => m[1]);
+  const primary = files.filter((name) =>
+    /^(?:(?:inter|jetbrainsmono|newsreader)-latin|noto(?:sans|serif)sc-home)\.woff2$/.test(name)
+  );
+  assert.equal(primary.length, 5);
+  assert.equal(new Set(files).size, files.length);
+  assert.deepEqual(
+    [...files].sort(),
+    readdirSync(`${root}src/fonts`)
+      .filter((name) => name.endsWith('.woff2'))
+      .sort()
+  );
+  let first = 0;
+  for (const file of files) {
+    const bytes = readFileSync(`${root}src/fonts/${file}`);
+    assert.equal(bytes.toString('ascii', 0, 4), 'wOF2');
+    assert.equal(bytes.readUInt32BE(8), bytes.length);
+    if (primary.includes(file)) first += bytes.length;
+  }
+  assert.ok(first <= 350 * 1024, `五个首屏字体合计 ${first} 字节，超出 350 KiB 预算`);
+});
 
 test('提交标题和正文遵守仓库约定', () => {
   for (const msg of [

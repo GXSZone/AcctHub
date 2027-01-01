@@ -73,12 +73,18 @@ it('店铺公告和帮助只展示末版公开稿，冲突编辑只能提交一�
     expect.objectContaining({ id: internal.id, presentation: expect.objectContaining(internal.presentation) })
   );
   expect((await call('/shops/other/articles')).status).toBe(404);
+  const byKind = async (kind: string) => (await call(`/shops/${f.slug}/articles?kind=${kind}`)).json();
+  expect(await byKind('notice')).toEqual([{ ...item, version: 1 }]);
+  expect(await byKind('help')).toEqual([]);
+  expect((await call(`/shops/${f.slug}/articles?kind=other`)).status).toBe(400);
   const edit = () => call(path, f.admin, { ...item, version: 1, published: false });
   expect((await Promise.all([edit(), edit()])).map((r) => r.status).sort()).toEqual([200, 409]);
   expect(await read()).toEqual([]);
   expect((await call(path, f.admin, { ...item, version: 2, kind: 'help' })).status).toBe(400);
   expect((await call(path, f.admin, { ...item, version: 2, kind: 'help', popup: false })).status).toBe(200);
   expect(await read()).toEqual([{ ...item, kind: 'help', popup: false, version: 3 }]);
+  expect(await byKind('notice')).toEqual([]);
+  expect(await byKind('help')).toEqual(await read());
 });
 it('同一缺货登记可取消，补货并发轮询仅投递一封加密排队邮件', async () => {
   const f = await fixture();

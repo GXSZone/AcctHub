@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
 import { chromium, expect, webkit } from '@playwright/test';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { createApp } from '../apps/api/app.ts';
+import { installWeb } from '../apps/api/web.ts';
 import { classicSupply } from './classic-supply.ts';
 import { waitForMemory } from './temporary-postgres.ts';
 
@@ -18,17 +18,34 @@ if (
   throw new Error('只允许临时本地数据库');
 const client = postgres(process.env.ACCT_TEST_URL, { max: 3 });
 const app = createApp(drizzle(client));
-const root = './apps/web/dist';
-app.use('/*', serveStatic({ root }));
-app.get('*', (c) =>
-  c.req.path.startsWith('/api/') ? c.notFound() : c.html(readFileSync(`${root}/index.html`, 'utf8'))
-);
+installWeb(app);
 const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
 try {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;
+  // 用自部署的真实静态入口检查缓存边界，缺少的资源不能回退成 HTML。
+  const home = await fetch(origin);
+  assert.equal(home.headers.get('cache-control'), 'no-store');
+  const html = await home.text();
+  assert.doesNotMatch(html, /fonts\.(googleapis|gstatic)\.com|theme-preload\.js/);
+  const style = html.match(/href="(\/assets\/[\w.-]+\.css)"/)?.[1];
+  assert.ok(style);
+  const sheet = await fetch(origin + style);
+  assert.match(sheet.headers.get('cache-control') ?? '', /immutable/);
+  const font = (await sheet.text()).match(/\/assets\/notosanssc-home-[\w-]+\.woff2/)?.[0];
+  assert.ok(font);
+  const asset = await fetch(origin + font);
+  assert.equal(asset.headers.get('content-type'), 'font/woff2');
+  assert.match(asset.headers.get('cache-control') ?? '', /immutable/);
+  assert.equal(Buffer.from(await asset.arrayBuffer()).toString('ascii', 0, 4), 'wOF2');
+  const missing = await fetch(`${origin}/assets/missing-deadbeef.woff2`, {
+    headers: { accept: 'text/html' },
+  });
+  assert.equal(missing.status, 404);
+  assert.doesNotMatch(missing.headers.get('cache-control') ?? '', /immutable/);
+  assert.match(await (await fetch(`${origin}/fonts-OFL.txt`)).text(), /SIL OPEN FONT LICENSE/);
   const path = '/api/setup/initialize';
   const submit = () =>
     fetch(origin + path, {

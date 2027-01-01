@@ -17,7 +17,7 @@ export interface HostedCheckout {
   }>;
 }
 interface StorefrontHost {
-  initialProducts?: (category: 'all' | 'featured') => Product[] | undefined;
+  initialDirectory?: () => { items: Product[]; bootstrap: BootstrapPayload } | undefined;
   Banner?: ComponentType<{ lang: string; session: string; exit: () => void }>;
   Login?: ComponentType<{ signIn: (authenticate: () => Promise<string>) => void }>;
   orderCode?: (request: { slug: string; email: string; lang: string }) => Promise<string>;

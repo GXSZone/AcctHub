@@ -12,6 +12,7 @@ import { fmt, useI18n } from '../../i18n';
 
 import { collectionText } from '../../i18n/collection';
 import { creditNotice, fundsText } from '../../i18n/funds';
+import { preloadCommerceI18n } from '../../i18n/namespaces/commerce';
 import { useExtensionsI18n } from '../../i18n/namespaces/extensions';
 import { useRiskControlI18n } from '../../i18n/namespaces/risk-control';
 import { useStorefrontI18n } from '../../i18n/namespaces/storefront';
@@ -155,8 +156,7 @@ export function ProductCheckoutForm({
     if (guestRequiresLogin) {
       e.preventDefault();
       if (c.groupBuyMode !== 'regular') {
-        void import('../../i18n/namespaces/commerce')
-          .then((m) => m.preloadCommerceI18n(locale))
+        void preloadCommerceI18n(locale)
           .then((cm) => toast.warning(cm.groupBuyLoginHint))
           .catch(() => toast.warning(sf.guestLoginRequiredToast));
       } else {

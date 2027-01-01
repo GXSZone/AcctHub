@@ -1,6 +1,9 @@
 /**
- * 首屏渲染完成后的闲时路由预取与交互意图预热（自动识别省流模式与弱网环境）
+ * 只在聚焦、悬停等明确意图后预取，避免首屏下载整套收银组件。
  */
+
+import { getStoredLocale, loadLocaleMessages } from '../i18n';
+import { preloadCommerceI18n } from '../i18n/namespaces/commerce';
 
 const prefetchedKeys = new Set<string>();
 
@@ -13,7 +16,8 @@ function canPrefetchOnCurrentNetwork(): boolean {
   if (typeof navigator === 'undefined') return false;
   const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (conn?.saveData) return false;
-  if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return false;
+  if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g')
+    return false;
   return true;
 }
 
@@ -25,21 +29,19 @@ function prefetchOnce(key: string, loader: () => Promise<unknown>): void {
   });
 }
 
-import { getStoredLocale, loadLocaleMessages } from '../i18n';
-
 function warmupCheckoutLocaleShard(): void {
+  if (!canPrefetchOnCurrentNetwork()) return;
   const activeLocale = getStoredLocale();
   if (activeLocale === 'zh-CN') return;
   void loadLocaleMessages(activeLocale).catch(() => undefined);
-  void import('../i18n/namespaces/commerce')
-    .then((m) => m.preloadCommerceI18n(activeLocale))
-    .catch(() => undefined);
+  void preloadCommerceI18n(activeLocale).catch(() => undefined);
   void import('../i18n/namespaces/risk-control')
     .then((m) => m.preloadRiskControlI18n(activeLocale))
     .catch(() => undefined);
 }
 
 function warmupAccountLocaleShard(): void {
+  if (!canPrefetchOnCurrentNetwork()) return;
   const activeLocale = getStoredLocale();
   if (activeLocale === 'zh-CN') return;
   void import('../i18n/namespaces/account')
@@ -71,6 +73,7 @@ export function prefetchHelpRoute(): void {
 
 export function prefetchTwoFactorRoute(): void {
   prefetchOnce('route:2fa', () => import('../features/totp/TwoFactorPage'));
+  if (!canPrefetchOnCurrentNetwork()) return;
   const activeLocale = getStoredLocale();
   if (activeLocale !== 'zh-CN') {
     void import('../i18n/namespaces/totp')
@@ -86,6 +89,7 @@ export function prefetchAccountRoute(): void {
 
 export function prefetchDocsRoute(): void {
   prefetchOnce('route:docs', () => import('../features/docs/ApiDocsPage'));
+  if (!canPrefetchOnCurrentNetwork()) return;
   const activeLocale = getStoredLocale();
   if (activeLocale !== 'zh-CN') {
     void import('../i18n/namespaces/docs')
@@ -110,24 +114,4 @@ export function prefetchRouteByPath(path: string): void {
   else if (path.startsWith('/2fa')) prefetchTwoFactorRoute();
   else if (path.startsWith('/account')) prefetchAccountRoute();
   else if (path.startsWith('/docs')) prefetchDocsRoute();
-}
-
-/** 在目录页首屏渲染稳定后利用浏览器空闲帧静默预热高频购买与查单路由 */
-export function scheduleStorefrontIdlePrefetch(): () => void {
-  if (typeof window === 'undefined' || !canPrefetchOnCurrentNetwork()) {
-    return () => undefined;
-  }
-  const win = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-    cancelIdleCallback?: (id: number) => void;
-  };
-  const runWarmup = () => {
-    prefetchProductDetailRoute();
-  };
-  if (typeof win.requestIdleCallback === 'function') {
-    const idleId = win.requestIdleCallback(runWarmup, { timeout: 2500 });
-    return () => win.cancelIdleCallback?.(idleId);
-  }
-  const timerId = window.setTimeout(runWarmup, 1400);
-  return () => window.clearTimeout(timerId);
 }

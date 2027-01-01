@@ -36,18 +36,19 @@ const drafts = new Map<number, Article>();
 subscribeAuthChanges(() => drafts.clear());
 
 export async function content(
-  admin = false,
+  target: 'manage' | 'help' | 'notice',
   signal?: AbortSignal,
   branchToken?: () => string,
   storeSlug?: string
 ) {
+  const admin = target === 'manage';
   const token = branchToken?.();
   const revision = getAuthRevision();
   const slug = admin ? '' : (storeSlug ?? (await shop()));
   const rows = await api(
     z.array(article),
     admin ? (token ?? session()) : '',
-    admin ? '/manage/articles' : `/shops/${slug}/articles`,
+    admin ? '/manage/articles' : `/shops/${slug}/articles?kind=${target}`,
     { signal }
   );
   if (revision !== getAuthRevision() || token !== branchToken?.()) throw new Error('STALE');

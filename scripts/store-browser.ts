@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
 import { expect } from '@playwright/test';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { createApp } from '../apps/api/app.ts';
+import { installWeb } from '../apps/api/web.ts';
 import { platformDatabase, tenantDatabase, withTenant } from '../packages/database/scope.ts';
 import { createTenant, hash } from '../packages/identity/index.ts';
 import { post } from '../packages/ledger/index.ts';
@@ -68,10 +67,7 @@ async function run() {
   const gateway = await localGateway(tenant);
   try {
     const app = createApp(db, { gateways: { alipay: [gateway.merchant], epay: [], stripe: [] } });
-    const root = './apps/web/dist';
-    const index = readFileSync(`${root}/index.html`, 'utf8');
-    app.use('/*', serveStatic({ root }));
-    app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(index)));
+    installWeb(app);
     const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
     try {
       await once(server, 'listening');

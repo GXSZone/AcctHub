@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
-import { serveStatic } from '@hono/node-server/serve-static';
 import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -10,6 +8,7 @@ import { verifyDataKeys } from '../../packages/keys/index.ts';
 import { verifyKeyRing } from '../../packages/store/keyring.ts';
 import { createApp } from './app.ts';
 import { networkPolicy } from './network.ts';
+import { installWeb } from './web.ts';
 
 if (!process.env.DATABASE_URL) throw new Error('缺少 DATABASE_URL');
 const allowed = networkPolicy();
@@ -43,19 +42,7 @@ app.get('/readyz', async (c) => {
   }
   return c.json({ ready: false }, 503);
 });
-app.use('/*', serveStatic({ root: './apps/web/dist' }));
-const document = readFileSync('./apps/web/dist/index.html', 'utf8');
-app.get('*', (c) => {
-  if (
-    c.req.path === '/api' ||
-    c.req.path.startsWith('/api/') ||
-    c.req.path.startsWith('/assets/') ||
-    !c.req.header('accept')?.includes('text/html')
-  )
-    return c.notFound();
-  c.header('Cache-Control', 'no-cache');
-  return c.html(document);
-});
+installWeb(app);
 const server = serve({
   fetch: (request, env) =>
     allowed(request, env.incoming.socket.remoteAddress)

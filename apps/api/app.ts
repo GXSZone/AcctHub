@@ -80,10 +80,11 @@ export function createApp(
   const registrations = options.registrations;
   const platform = platformDatabase(root);
   const db = tenantDatabase(root);
-  const methods = (tenant: string, role?: string) =>
-    pricedMethods(platform, tenant, checkoutMethods.available(tenant, role), checkoutMethods.merchant);
+  const methods = (tenant: string, role?: string, reader = platform) =>
+    pricedMethods(reader, tenant, checkoutMethods.available(tenant, role), checkoutMethods.merchant);
   const app = new Hono<{ Variables: { actor: Actor } }>();
   app.use('/api/*', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
     const visit = c.req.method === 'POST' ? c.req.header('X-Visit') : undefined;
     if (visit && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))
       return withVisit(visit, next, c.req.header('X-Visit-Source'));
@@ -94,7 +95,7 @@ export function createApp(
   installEpayWebhook(app, platform, gateways.epay);
   installWebhook(app, platform, gateways.stripe);
   installAlipayWebhook(app, platform, gateways.alipay);
-  installPublicSites(app, platform);
+  installPublicSites(app, platform, (tenant, tx) => methods(tenant, undefined, tx));
   installMail(app, platform);
   installOidc(app, platform);
   installPublicContent(app, platform);
@@ -201,9 +202,7 @@ export function createApp(
   app.get('/api/store/catalog', async (c) => {
     c.header('Cache-Control', 'private, no-store');
     const actor = c.get('actor');
-    const catalog = await memberCatalog(db, actor);
-    const available = await methods(actor.tenant, actor.role);
-    return c.json({ ...catalog, methods: available });
+    return c.json(await memberCatalog(db, actor, (tx) => methods(actor.tenant, actor.role, tx)));
   });
   app.get('/api/store', async (c) => {
     const { tenant, buyer } = c.get('actor');

@@ -7,6 +7,7 @@ const messages = {
     policy: '请勿填写密码、验证码或密钥。',
     unavailablePrice: '当前价格或优惠组合不可用，请调整优惠或刷新商品后重试。',
     invalid: '请检查购买信息后重试。',
+    formUnavailable: '未能加载结算表单。请检查网络连接后重试。',
     reload: '重新加载购买信息',
     storage: '请允许浏览器存储查单凭据后重试。',
     pending: '未能确认支付状态，请先查单再重试。',
@@ -17,6 +18,7 @@ const messages = {
     policy: '請勿填寫密碼、驗證碼或金鑰。',
     unavailablePrice: '目前價格或優惠組合無法使用，請調整優惠或重新整理商品後再試。',
     invalid: '請檢查購買資訊後重試。',
+    formUnavailable: '無法載入結帳表單。請檢查網路連線後重試。',
     reload: '重新載入購買資訊',
     storage: '請允許瀏覽器儲存查單憑據後重試。',
     pending: '未能確認付款狀態，請先查單再重試。',
@@ -28,6 +30,7 @@ const messages = {
     unavailablePrice:
       'This price or discount combination is unavailable. Adjust your discounts or refresh the product and try again.',
     invalid: 'Check your purchase details and try again.',
+    formUnavailable: 'Checkout could not load. Check your connection and try again.',
     reload: 'Reload purchase details',
     storage: 'Allow browser storage for order access and try again.',
     pending: 'Payment status is unknown. Check your orders before retrying.',
@@ -39,6 +42,7 @@ const messages = {
     unavailablePrice:
       '現在の価格または割引の組み合わせは利用できません。割引を変更するか、商品を再読み込みしてください。',
     invalid: '購入情報を確認して再試行してください。',
+    formUnavailable: '決済フォームを読み込めません。接続を確認して再度お試しください。',
     reload: '購入情報を再読み込み',
     storage: 'ブラウザで注文照会情報の保存を許可して再試行してください。',
     pending: '決済状況を確認できません。再試行前に注文を確認してください。',
@@ -50,6 +54,7 @@ const messages = {
     unavailablePrice:
       '현재 가격 또는 할인 조합을 사용할 수 없습니다. 할인을 변경하거나 상품을 새로고침하세요.',
     invalid: '구매 정보를 확인하고 다시 시도하세요.',
+    formUnavailable: '결제 양식을 불러올 수 없습니다. 연결을 확인하고 다시 시도해 주세요.',
     reload: '구매 정보 새로 고침',
     storage: '주문 조회 정보를 저장할 수 있도록 브라우저 저장소를 허용한 후 다시 시도하세요.',
     pending: '결제 상태를 확인할 수 없습니다. 다시 시도하기 전에 주문을 확인하세요.',

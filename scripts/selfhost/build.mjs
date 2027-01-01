@@ -46,7 +46,7 @@ try {
     copy(`scripts/selfhost/${path}`, path);
   copy('apps/web/dist/index.html');
   copy('apps/web/dist/favicon.svg');
-  copy('apps/web/dist/theme-preload.js');
+  copy('apps/web/dist/fonts-OFL.txt');
   for (const file of readdirSync('apps/web/dist/assets')) {
     if (!/^[\w.-]+\.(css|js|woff2|svg|png)$/.test(file)) throw new Error('出现未核准的前端产物');
     copy(`apps/web/dist/assets/${file}`);
