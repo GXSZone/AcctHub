@@ -221,6 +221,11 @@ export function CatalogPage({
                     style={{ color: 'var(--accent)' }}
                   >
                     {activeCategoryMeta.eyebrow}
+                    {productsQuery.isFetching && productsQuery.data && !productsQuery.dataUpdatedAt && (
+                      <span role="status" title={sf.catSyncingStock} aria-label={sf.catSyncingStock}>
+                        <Loader2 aria-hidden="true" className="ml-2 inline size-3 motion-safe:animate-spin" />
+                      </span>
+                    )}
                   </div>
                   <h1 className="font-editorial text-2xl sm:text-[28px] font-semibold mt-1 leading-tight">
                     {activeCategoryMeta.title}
@@ -374,11 +379,6 @@ export function CatalogPage({
             </div>
 
             {/* 商品列表 / 网格主体 */}
-            {productsQuery.isFetching && productsQuery.data && !productsQuery.dataUpdatedAt && (
-              <p role="status" className="text-xs text-[var(--ink-muted)]">
-                {sf.catSyncingStock}
-              </p>
-            )}
             {productsQuery.isError && productsQuery.data && (
               <div
                 role="alert"
