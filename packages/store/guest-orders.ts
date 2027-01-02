@@ -33,3 +33,7 @@ export async function guestTender(
  and p.provider=${provider} and p.method=${method} and p.state='pending' and c.state='pending' and c.expires_at>clock_timestamp()`);
   return !!row;
 }
+
+export async function purgeUnusedGuests(db: Db) {
+  await db.execute(sql`select purge_unused_guests()`);
+}

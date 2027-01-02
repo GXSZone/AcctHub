@@ -114,7 +114,6 @@ export const docsKo: DocsDict = {
   epSfDetailSum:
     'Markdown 상세 설명, 주의사항, 옵션별 재고(`spec_stock`), 공유 좌석 현황, 사용자 지정 입력 필드 및 FAQ를 반환합니다.',
   epSfDetailP1: '상품 숫자 ID (예: 1) 또는 Slug',
-  epSfDetailP2: '비밀번호 잠금 상품용 접근 코드 (선택, access_code 쿼리 또는 X-Product-Access-Code 헤더)',
   epSfConciergeTitle: 'Claude 자연어 의도 매칭 추천',
   epSfConciergeSum:
     '사용자의 자연어 요청을 분석해 재고 내 최적 상품 조합을 스코어링하고 추천 사유와 함께 반환합니다.',
@@ -130,7 +129,7 @@ export const docsKo: DocsDict = {
   epOrdCreateP5: 'balance | 활성화된 결제 플러그인 ID',
   epOrdCreateP6: '사용자 정의 폼 입력값 (예: 충전 대상 이메일)',
   epOrdCreateOpt:
-    '선택 파라미터: query_password, coupon_code, use_promo_balance, access_code, selected_card_id, group_buy_mode, group_buy_code, idempotency_key, checkout_secret, turnstile_token',
+    '선택 파라미터: query_password, coupon_code, use_promo_balance, selected_card_id, group_buy_mode, group_buy_code, idempotency_key, turnstile_token',
   epOrdLookupTitle: '주문 조회 및 발급 정보 확인',
   epOrdLookupSum:
     '비회원은 공개 조회 번호로 주문을 확인합니다. 로그인 후 `q`를 생략하면 이 사이트의 본인 주문을 페이지당 최대 50개씩 조회할 수 있습니다.',
@@ -173,11 +172,9 @@ export const docsKo: DocsDict = {
   epOrdCreateQueryPwd: '선택적 주문 조회 비밀번호 (최대 64자)',
   epOrdCreateCoupon: '선택적 쿠폰 코드',
   epOrdCreateUsePromo: '홍보 적립금 1:1 차감 적용 여부',
-  epOrdCreateAccessCode: '암호 보호 상품의 접근 암호',
   epOrdCreateCardId: '카드 지정 구매 시 선택한 카드 ID',
   epOrdCreateGbMode: '공동구매 모드: start(개설) 또는 join(참여)',
   epOrdCreateGbCode: '공동구매 세션 코드 (join 시 입력)',
   epOrdCreateIdemKey: '클라이언트 멱등성 키 (ord_<uuid> 권장, 최대 64자)',
-  epOrdCreateSecret: 'idempotency_key와 쌍을 이루는 64자리 16진수 복구 시크릿',
   epOrdCreateTurnstile: 'Cloudflare Turnstile 검증 토큰 (비회원 주문 활성화 시 필수)',
 };

@@ -177,16 +177,24 @@ export function ProductDetailPage({
   const productQuery = useProductQuery(id);
   const base = productQuery.data;
   const group = useQuery({
-    queryKey: ['storefront', 'product', id, 'group', user?.buyer, bootstrap?.tenant.slug],
+    queryKey: [
+      'storefront',
+      'product',
+      id,
+      'group',
+      initialGroupBuyCode,
+      user?.buyer,
+      bootstrap?.tenant.slug,
+    ],
     enabled: !!base && !!user && !base.collector,
-    queryFn: ({ signal }) => (base ? storefrontApi.groupOffer(base, signal) : null),
+    queryFn: ({ signal }) => (base ? storefrontApi.groupOffer(base, signal, initialGroupBuyCode) : null),
     retry: false,
   });
   const product =
-    base && group.data?.group_buy
+    base && !group.isError && group.data?.group_buy
       ? { ...base, group_buy: group.data.group_buy, sale_id: group.data.sale_id }
       : base;
-  const openGroupBuys = group.data?.open_group_buys ?? [];
+  const openGroupBuys = group.isError ? [] : (group.data?.open_group_buys ?? []);
   // 只记录真正展示给买家的详情。管理端读取、预加载和目录刷新都不能制造访问量。
   const store = bootstrap?.tenant.slug;
   const sku = !productQuery.isError ? product?.slug : undefined;
@@ -271,15 +279,23 @@ export function ProductDetailPage({
     );
   }
 
-  if (initialGroupBuyCode && group.isError)
+  if (initialGroupBuyCode && (group.isError || !group.data?.group_buy))
     return (
       <main className="paper-card max-w-lg mx-auto my-8 p-5 space-y-3">
-        <p role="alert">{recoveryText(locale)[4]}</p>
-        <button className="acct-btn-secondary" type="button" onClick={() => void group.refetch()}>
-          {sf.catRetry}
-        </button>
+        <p role="alert">{recoveryText(locale)[7]}</p>
+        {!user ? (
+          <button className="acct-btn-secondary" type="button" onClick={onOpenAuth}>
+            {sf.guestLoginRequiredBtn}
+          </button>
+        ) : (
+          group.isEnabled && (
+            <button className="acct-btn-secondary" type="button" onClick={() => void group.refetch()}>
+              {sf.catRetry}
+            </button>
+          )
+        )}
         <Link className="acct-btn-primary" to={shopPath(`/item/${id}`)}>
-          {product.title}
+          {recoveryText(locale)[8]}
         </Link>
       </main>
     );

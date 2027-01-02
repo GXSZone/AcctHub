@@ -3,7 +3,7 @@ import { cartPlan } from '../../../../../packages/contracts/payment-policy';
 import { api } from '../../../shop';
 import type { CartItem } from '../lib/cart';
 import { type CartSale, cartPayments, guestCartPayments } from './direct-payment';
-import { guestReceipts } from './guest-checkout';
+import { guestReceiptFor } from './guest-checkout';
 import { session } from './orders.api';
 export function checkoutPlan(skus: string[], signal: AbortSignal) {
   return api(cartPlan, session(), `/checkout/cart-plan?skus=${skus.join(',')}`, { signal });
@@ -11,9 +11,7 @@ export function checkoutPlan(skus: string[], signal: AbortSignal) {
 
 export function cartToken(member: boolean, slug: string, row: CartItem) {
   if (member) return session();
-  const token = guestReceipts().find(
-    (g) => g.slug === slug && g.sku === row.sku && g.requestId === row.requestId
-  )?.token;
+  const token = guestReceiptFor(slug, row.requestId, row.sku)?.token;
   if (!token) throw new Error('NOT_FOUND');
   return token;
 }
@@ -39,11 +37,10 @@ export async function cartStatus(member: boolean, slug: string, rows: CartItem[]
     }
     return states;
   }
-  const receipts = guestReceipts().filter((entry) => entry.slug === slug);
   const authorized = rows.flatMap(({ sku, requestId: id }) => {
     if (!id) return [];
     states.set(id, { state: 'unknown' });
-    const token = receipts.find((r) => r.requestId === id && r.sku === sku)?.token;
+    const token = guestReceiptFor(slug, id, sku)?.token;
     return token && z.uuidv4().safeParse(token).success ? [{ id, sku, token }] : [];
   });
   for (let i = 0; i < authorized.length && !signal.aborted; i += 10) {

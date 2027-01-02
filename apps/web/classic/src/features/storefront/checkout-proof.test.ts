@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { command } from '../../../../../../packages/contracts/store';
 import { MAX_CENTS } from '../../../../../../packages/money';
-import { createFreshCheckoutProof, readCheckoutProof, saveCheckoutProof } from './checkout-proof';
+import {
+  clearMatchingProof,
+  createFreshCheckoutProof,
+  readCheckoutProof,
+  saveCheckoutProof,
+} from './checkout-proof';
 
 afterEach(() => vi.unstubAllGlobals());
 it('正式结算按作用域保存请求号，恢复不复制表单、价格、卡密或终态', () => {
@@ -12,9 +17,11 @@ it('正式结算按作用域保存请求号，恢复不复制表单、价格、�
     setItem: (k: string, v: string) => rows.set(k, v),
     removeItem: (k: string) => rows.delete(k),
   });
-  const proof = { ...createFreshCheckoutProof(), guestSecret: randomUUID() };
+  const proof = createFreshCheckoutProof();
   const extra = {
     ...proof,
+    guestSecret: randomUUID(),
+    checkout_secret: '不要保存',
     delivery: '不保存',
     state: 'claimed',
     queryPassword: '不保存',
@@ -25,14 +32,11 @@ it('正式结算按作用域保存请求号，恢复不复制表单、价格、�
   expect(JSON.parse(rows.get('first') ?? 'null')).toEqual(proof);
   expect(readCheckoutProof('first')).toEqual(proof);
   expect(readCheckoutProof('second')).toBeNull();
-  saveCheckoutProof('first', null);
+  clearMatchingProof('first', randomUUID());
+  expect(readCheckoutProof('first')).toEqual(proof);
+  clearMatchingProof('first', proof.idempotency_key.slice(4));
   expect(readCheckoutProof('first')).toBeNull();
-  for (const p of [
-    { idempotency_key: 'ord_' },
-    { idempotency_key: 123 },
-    { checkout_secret: 'invalid' },
-    { guestSecret: 'bad' },
-  ]) {
+  for (const p of [{ idempotency_key: 'ord_' }, { idempotency_key: 123 }]) {
     rows.set('first', JSON.stringify({ ...proof, ...p }));
     expect(readCheckoutProof('first')).toBeNull();
   }

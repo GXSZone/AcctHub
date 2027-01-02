@@ -84,7 +84,8 @@ export const storefrontApi = {
   },
   groupOffer: async (
     product: Product,
-    signal: AbortSignal
+    signal: AbortSignal,
+    requested?: string
   ): Promise<{
     group_buy?: Product['group_buy'];
     sale_id?: string;
@@ -112,7 +113,14 @@ export const storefrontApi = {
       '/groups',
       { signal }
     );
-    const group = items.find((g) => g.sku === slug && g.available && !g.mine && !g.form);
+    const group = items.find(
+      (g) =>
+        g.sku === slug &&
+        (!requested || g.id === requested.toLowerCase()) &&
+        g.available &&
+        !g.mine &&
+        !g.form
+    );
     if (!group) return {};
     const price = yuan(group.price);
     const group_buy = {

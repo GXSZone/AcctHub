@@ -74,13 +74,6 @@ export function buildEndpoints(d: DocsDict): EndpointSpec[] {
           desc: d.epOrdCreateP6,
         },
         {
-          name: 'access_code',
-          in: 'body',
-          type: 'string',
-          required: false,
-          desc: d.epOrdCreateAccessCode,
-        },
-        {
           name: 'selected_card_id',
           in: 'body',
           type: 'number',
@@ -107,13 +100,6 @@ export function buildEndpoints(d: DocsDict): EndpointSpec[] {
           type: 'string',
           required: false,
           desc: d.epOrdCreateIdemKey,
-        },
-        {
-          name: 'checkout_secret',
-          in: 'body',
-          type: 'string',
-          required: false,
-          desc: d.epOrdCreateSecret,
         },
         {
           name: 'turnstile_token',

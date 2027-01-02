@@ -114,8 +114,6 @@ export const docsEn: DocsDict = {
   epSfDetailSum:
     'Returns rich Markdown content, risk guidelines, multi-SKU pricing, per-spec live inventory (`spec_stock`), shared seat matrix, custom fields, and FAQ.',
   epSfDetailP1: 'Numeric product ID (e.g. 1) or slug',
-  epSfDetailP2:
-    'Optional access code for password-protected products (via access_code query or X-Product-Access-Code header)',
   epSfConciergeTitle: 'Smart Intent Catalog Match',
   epSfConciergeSum:
     'Scores active catalog items against natural language prompts and returns the best bundle recommendations with reasoning.',
@@ -131,7 +129,7 @@ export const docsEn: DocsDict = {
   epOrdCreateP5: 'balance | enabled payment plugin ID',
   epOrdCreateP6: 'Custom checkout field values (e.g. target account email)',
   epOrdCreateOpt:
-    'Optional checkout fields: query_password, coupon_code, use_promo_balance, access_code, selected_card_id, group_buy_mode, group_buy_code, idempotency_key, checkout_secret, turnstile_token',
+    'Optional checkout fields: query_password, coupon_code, use_promo_balance, selected_card_id, group_buy_mode, group_buy_code, idempotency_key, turnstile_token',
   epOrdLookupTitle: 'Order Lookup & Credential Retrieval',
   epOrdLookupSum:
     'Guests use their public lookup number. Signed-in users can omit `q` to page through their own orders on this site, up to 50 per page.',
@@ -174,11 +172,9 @@ export const docsEn: DocsDict = {
   epOrdCreateQueryPwd: 'Optional order lookup password (max 64 chars)',
   epOrdCreateCoupon: 'Optional coupon code',
   epOrdCreateUsePromo: 'Whether to apply promo credit 1:1 toward subtotal',
-  epOrdCreateAccessCode: 'Access password for passcode-locked products',
   epOrdCreateCardId: 'Specific card ID when card selection is enabled',
   epOrdCreateGbMode: 'Group-buy mode: start or join',
   epOrdCreateGbCode: 'Group-buy session code (required when group_buy_mode is join)',
   epOrdCreateIdemKey: 'Client idempotency key (e.g. ord_<uuid>, max 64 chars)',
-  epOrdCreateSecret: '64-hex recovery secret paired with idempotency_key',
   epOrdCreateTurnstile: 'Cloudflare Turnstile verification token (required for guests when enabled)',
 };

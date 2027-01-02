@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { journey } from '../../../JourneyText';
 import { RefundQueue } from '../../../RefundQueue';
@@ -11,8 +12,9 @@ import {
   receiptPrefix,
   saveGuestReceipt,
 } from '../api/guest-checkout';
-import { getAuthToken } from '../api/http';
+import { getAuthToken, getCurrentHostScope } from '../api/http';
 import { shop } from '../api/platform';
+import { clearMatchingProof, requestKey } from '../features/storefront/checkout-proof';
 import { host } from '../host';
 import { useI18n } from '../i18n';
 import { cartKey, updateCart } from '../lib/cart';
@@ -83,15 +85,22 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [selected, select] = useState<string>();
-  const active = Math.max(
-    0,
-    entries.findIndex((entry) => entry.token === selected)
-  );
+  const [params] = useSearchParams();
+  const target = member ? null : params.get('request');
+  const active = selected
+    ? entries.findIndex((row) => row.token === selected)
+    : target
+      ? entries.findIndex((row) => row.requestId === target)
+      : 0;
+  const [limit, setLimit] = useState(30);
+  const count = member ? entries.length : limit;
+
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
-    if (epoch) select(undefined);
+    if (epoch) setLimit(30);
     const controller = new AbortController();
 
     const load = async () => {
@@ -105,7 +114,8 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
           setEntries(data.items.map((r) => ({ ...r, slug, token: `${token}.${r.buyer}` })));
         }
       } else if (!controller.signal.aborted) {
-        setEntries(guestReceipts().filter((r) => r.slug === slug));
+        setEntries(guestReceipts(slug));
+        setLoaded(true);
         if (host.orderCode) setMailShop(slug);
         else {
           const policy = await api(z.object({ enabled: z.boolean() }), '', '/auth/mail', {
@@ -128,11 +138,11 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
   useEffect(() => {
     if (member) return;
     const sync = (event: StorageEvent) => {
-      if (event.key !== null && !event.key.startsWith(receiptPrefix)) return;
+      if (event.key !== null && !event.key.startsWith(receiptPrefix())) return;
       const current = entries[active];
       if (!current) return setEpoch((n) => n + 1);
       select(current.token);
-      setEntries(guestReceipts().filter((row) => row.slug === current.slug));
+      setEntries(guestReceipts(current.slug));
     };
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
@@ -218,6 +228,7 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
                     sku: data.sku,
                     requestId: data.requestId ?? undefined,
                   });
+                  select(token);
                   form.reset();
                   refresh();
                 } catch {
@@ -272,19 +283,35 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
           </>
         )}
       </div>
-      {entries.length > 1 && (
+      {loaded && active < 0 && <p role="alert">{w.failed}</p>}
+      {(entries.length > 1 || (active < 0 && entries.length === 1)) && (
         <select
           className="acct-input w-full"
           aria-label={w.id}
           value={active}
           onChange={(e) => select(entries[Number(e.target.value)]?.token)}
         >
-          {entries.map((r, i) => (
+          {active < 0 && (
+            <option value={-1} disabled>
+              {w.id}
+            </option>
+          )}
+          {active >= count && current && (
+            <option value={active}>
+              {current.email} · {current.requestId ?? current.sku}
+            </option>
+          )}
+          {entries.slice(0, count).map((r, i) => (
             <option key={r.token} value={i}>
               {r.email} · {r.requestId ?? r.sku}
             </option>
           ))}
         </select>
+      )}
+      {!member && entries.length > count && (
+        <button type="button" className={button} onClick={() => setLimit(count + 30)}>
+          {w.more}
+        </button>
       )}
       {member && more && entries.length > 0 && (
         <button
@@ -331,6 +358,7 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
                     })
                   ) {
                     forgetGuestReceipt(current.token);
+                    select(entries.find((row) => row.token !== current.token)?.token);
                     refresh();
                   }
                 }
@@ -372,6 +400,13 @@ function Receipt({ entry, forget }: { entry: GuestReceipt; forget?: () => void }
         setAsset(undefined);
       }
       const id = result.requestId ?? entry.requestId;
+      if (
+        id &&
+        (result.orders.length ||
+          result.checkout?.state === 'cancelled' ||
+          result.checkout?.state === 'expired')
+      )
+        clearMatchingProof(requestKey(getCurrentHostScope(), cartKey(result.slug, null), result.sku), id);
       if (id && result.orders.length) updateCart(cartKey(result.slug, null), result.sku, 'paid', id);
       else if (id && (result.checkout?.state === 'cancelled' || result.checkout?.state === 'expired'))
         updateCart(cartKey(result.slug, null), result.sku, 'release', id);

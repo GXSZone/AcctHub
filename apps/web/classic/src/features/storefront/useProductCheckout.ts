@@ -2,7 +2,7 @@ import { type SetStateAction, useEffect, useMemo, useRef, useState } from 'react
 import { useNavigate } from 'react-router-dom';
 import { paymentProvider, paymentRestriction } from '../../../../../../packages/contracts/payment-policy';
 import { OrderRejected } from '../../../../shop';
-import { guestCheckout, guestReceipts } from '../../api/guest-checkout';
+import { guestCheckout, guestReceiptFor } from '../../api/guest-checkout';
 import { getCurrentHostScope } from '../../api/http';
 import { type CheckoutResult, ordersApi } from '../../api/orders.api';
 import { openConfirm } from '../../components/ConfirmDialog';
@@ -16,13 +16,12 @@ import { toast } from '../../lib/toast';
 import { useCreateOrderMutation, useRecoverCheckoutMutation } from '../../queries/orders.queries';
 import type { BootstrapPayload, OrderRecord, PaymentIntentInfo, Product, UserProfile } from '../../types';
 import {
-  type CheckoutParamsSnapshot,
+  clearMatchingProof,
   createFreshCheckoutProof,
-  readCheckoutProof,
+  requestKey,
   resolveCheckoutQtyBounds,
   resolveProductSwitchDefaults,
   resolveSpecStock,
-  saveCheckoutProof,
   useCheckoutProofLifecycle,
 } from './checkout-proof';
 import { guestMessages } from './guest-messages';
@@ -67,6 +66,8 @@ export function useProductCheckout({
   });
   const selectedSpecIdRef = useRef(selectedSpecId);
   selectedSpecIdRef.current = selectedSpecId;
+  const saleIdentity = product.sale_id ? `${product.sale_id}:${product.group_buy?.price}` : undefined;
+  const selectedSale = useRef(initialGroupBuyCode ? saleIdentity : undefined);
   const [groupBuyMode, setGroupBuyMode] = useState<'regular' | 'start' | 'join'>(() =>
     product.group_buy?.enabled && initialGroupBuyCode ? 'join' : 'regular'
   );
@@ -93,19 +94,16 @@ export function useProductCheckout({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const cart = cartKey(bootstrap?.tenant.slug, user);
-  const checkoutKey = `accthub.checkout.${getCurrentHostScope()}.${cart}.${product.slug}`;
+  const checkoutKey = requestKey(getCurrentHostScope(), cart, product.slug);
   const checkoutBusy = useRef(false);
   const checkoutSeqRef = useRef(0);
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileReset, setTurnstileReset] = useState(0);
 
-  const autoFilledEmailRef = useRef<string | null>(null);
   const hasResolvedInitialPaymentRef = useRef(false);
-  const autoInitPaymentRef = useRef<string | null>(null);
   const prevProductIdRef = useRef(product.id);
   const latestScopeRef = useRef(checkoutKey);
   latestScopeRef.current = checkoutKey;
-  const pendingAutoResetRef = useRef<(Partial<CheckoutParamsSnapshot> & { scope: string }) | null>(null);
 
   const {
     couponInput,
@@ -145,36 +143,13 @@ export function useProductCheckout({
     groupBuyMode === 'regular' &&
     !product.allow_card_selection;
   const usePromoBalance = allowCredit && promoSelected;
-  const appliedCouponCode = appliedCoupon?.code ?? '';
-  const customInputsJson = useMemo(
-    () => JSON.stringify(Object.entries(customInputs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
-    [customInputs]
-  );
   const clearSubmitError = useMemo(() => () => setSubmitError(''), []);
 
-  const { canRecover, setCanRecover, proofRef, getProof, persistProof, resetCheckoutProof } =
-    useCheckoutProofLifecycle({
-      checkoutKey,
-      paidResetSignal,
-      snapshot: {
-        scope: checkoutKey,
-        specId: selectedSpecId,
-        quantity,
-        paymentMethod: mixed ? `${paymentMethod}-wallet` : paymentMethod,
-        groupBuyMode,
-        groupBuyCode,
-        selectedCardId,
-        appliedCouponCode,
-        contactEmail,
-        queryPassword,
-        usePromoBalance,
-        customInputsJson,
-      },
-      autoFilledEmailRef,
-      autoInitPaymentRef,
-      pendingAutoResetRef,
-      onPaidResetClearError: clearSubmitError,
-    });
+  const { canRecover, getProof, persistProof, resetCheckoutProof } = useCheckoutProofLifecycle(
+    checkoutKey,
+    paidResetSignal,
+    clearSubmitError
+  );
 
   useEffect(() => {
     if (prevProductIdRef.current === product.id) return;
@@ -186,23 +161,10 @@ export function useProductCheckout({
       initialGroupBuyCode
     );
 
-    proofRef.current = null;
     hasResolvedInitialPaymentRef.current = false;
-    autoInitPaymentRef.current = null;
-    pendingAutoResetRef.current = {
-      scope: checkoutKey,
-      specId: nextSpecId,
-      quantity: nextQuantity,
-      groupBuyMode: nextGroupBuyMode,
-      groupBuyCode: nextGroupBuyCode,
-      selectedCardId: null,
-      appliedCouponCode: '',
-      queryPassword: '',
-      usePromoBalance: false,
-      customInputsJson: '[]',
-    };
 
     setSelectedSpecId(nextSpecId);
+    selectedSale.current = nextGroupBuyMode === 'regular' ? undefined : saleIdentity;
     setGroupBuyMode(nextGroupBuyMode);
     setGroupBuyCode(nextGroupBuyCode);
     setSelectedCardId(null);
@@ -217,16 +179,13 @@ export function useProductCheckout({
     invalidateRestockState(true);
     setTurnstileToken('');
     setTurnstileReset((n) => n + 1);
-    setCanRecover(Boolean(readCheckoutProof(checkoutKey)));
   }, [
-    checkoutKey,
+    saleIdentity,
     initialGroupBuyCode,
     initialSpecId,
     invalidateCouponState,
     invalidateRestockState,
     product,
-    proofRef,
-    setCanRecover,
   ]);
 
   useEffect(() => {
@@ -247,36 +206,22 @@ export function useProductCheckout({
     invalidateCouponState(false);
   }, [checkoutKey, invalidateRestockState, invalidateCouponState]);
 
-  const isProductGroupBuyActive = Boolean(product.group_buy?.enabled && product.group_buy.price);
+  const groupChanged =
+    groupBuyMode !== 'regular' &&
+    (!product.group_buy?.enabled || !product.group_buy.price || selectedSale.current !== saleIdentity);
   const isProductCardSelectionAllowed = Boolean(product.allow_card_selection);
   useEffect(() => {
-    if (pendingAutoResetRef.current?.scope === checkoutKey) return;
     if (product.specs.length > 0 && !product.specs.some((s) => s.id === selectedSpecId)) {
       invalidateRestockState(true);
       setSelectedSpecId(product.specs[0].id);
       setSelectedCardId(null);
       setCardSelectFee(0);
     }
-    if (groupBuyMode !== 'regular' && !isProductGroupBuyActive) {
-      invalidateCouponState(false);
-      setGroupBuyMode('regular');
-      setGroupBuyCode('');
-    }
     if (selectedCardId !== null && !isProductCardSelectionAllowed) {
       setSelectedCardId(null);
       setCardSelectFee(0);
     }
-  }, [
-    checkoutKey,
-    groupBuyMode,
-    invalidateCouponState,
-    invalidateRestockState,
-    isProductCardSelectionAllowed,
-    isProductGroupBuyActive,
-    product.specs,
-    selectedCardId,
-    selectedSpecId,
-  ]);
+  }, [invalidateRestockState, isProductCardSelectionAllowed, product.specs, selectedCardId, selectedSpecId]);
 
   const userId = user?.id ?? null;
   const userEmail = user?.email || '';
@@ -293,7 +238,6 @@ export function useProductCheckout({
         setMixed(false);
         const curEmail = contactEmailRef.current;
         if (!curEmail || curEmail === prevUser.email) {
-          autoFilledEmailRef.current = userEmail || null;
           contactEmailRef.current = userEmail;
           setContactEmail(userEmail);
         }
@@ -303,7 +247,6 @@ export function useProductCheckout({
     }
     if (!userEmail) return;
     if (!contactEmailRef.current) {
-      autoFilledEmailRef.current = userEmail;
       contactEmailRef.current = userEmail;
       setContactEmail(userEmail);
     }
@@ -324,10 +267,9 @@ export function useProductCheckout({
   });
 
   useEffect(() => {
-    if (pendingAutoResetRef.current?.scope === checkoutKey) return;
     if (quantity < minBuyQty) setQuantity(minBuyQty);
     else if (activeSpecStock > 0 && quantity > maxBuyQty) setQuantity(maxBuyQty);
-  }, [activeSpecStock, checkoutKey, maxBuyQty, minBuyQty, quantity]);
+  }, [activeSpecStock, maxBuyQty, minBuyQty, quantity]);
 
   const pricing = useCheckoutPricingPreview({
     product: { ...product, collector },
@@ -361,7 +303,6 @@ export function useProductCheckout({
     const preferred =
       pricing.availablePayments.find((p) => p.id !== 'balance') || pricing.availablePayments[0];
     if (!hasResolvedInitialPaymentRef.current) {
-      autoInitPaymentRef.current = preferred.id;
       hasResolvedInitialPaymentRef.current = true;
     }
     setPaymentMethod(preferred.id);
@@ -435,18 +376,15 @@ export function useProductCheckout({
     toast.clearErrors();
     try {
       if (!user) {
-        const receipt = guestReceipts().find(
-          (row) => row.requestId === proof.idempotency_key.replace(/^ord_/, '') && row.sku === product.slug
-        );
+        const receipt = guestReceiptFor(bootstrap?.tenant.slug, proof.idempotency_key.slice(4), product.slug);
         if (receipt) {
-          clearCheckout();
-          void navigate(`/orders?shop=${encodeURIComponent(receipt.slug)}`);
+          void navigate(`/orders?shop=${encodeURIComponent(receipt.slug)}&request=${receipt.requestId}`);
         } else setSubmitError(sf.checkoutNotFound);
         return;
       }
       const result = await recoverCheckoutMutation.mutateAsync(proof);
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) {
-        if (!result.found) saveCheckoutProof(reqScope, null);
+        if (!result.found) clearMatchingProof(reqScope, proof.idempotency_key.slice(4));
         return;
       }
       if (result.found) {
@@ -459,10 +397,6 @@ export function useProductCheckout({
         toast.error(sf.checkoutNotFound, { alertRole: false });
       }
     } catch (err) {
-      if (err instanceof OrderRejected) {
-        if (latestScopeRef.current === reqScope) resetCheckoutProof();
-        else saveCheckoutProof(reqScope, null);
-      }
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) return;
       const msg =
         err instanceof Error && err.message === 'BELOW_COST'
@@ -481,13 +415,17 @@ export function useProductCheckout({
   const handleCheckout = async (e: React.FormEvent<HTMLFormElement>): Promise<'busy' | 'settled'> => {
     e.preventDefault();
     if (checkoutBusy.current) return 'busy';
-    const existingProof = getProof();
+    if (getProof()) {
+      await handleRecoverCheckout();
+      return 'settled';
+    }
+    if (groupChanged) return 'settled';
     const form = needsForm ? captureAnswers(e.currentTarget, purchaseFields.data) : undefined;
     if (form === null) {
       setSubmitError(guestText.invalid);
       return 'settled';
     }
-    if (!existingProof && activeSpecStock < quantity) {
+    if (activeSpecStock < quantity) {
       const msg = fmt(sf.errLowSpecStock, { stock: activeSpecStock });
       setSubmitError(msg);
       toast.error(msg, { alertRole: false });
@@ -508,18 +446,18 @@ export function useProductCheckout({
     setSubmitError('');
     toast.clearErrors();
     setSubmitting(true);
-    const proof = existingProof ?? createFreshCheckoutProof();
-    if (!user) proof.guestSecret ??= crypto.randomUUID();
+    const proof = createFreshCheckoutProof();
     const groupId = pricing.effectiveGroupBuyMode ? product.sale_id : undefined;
-    if (groupId && !existingProof) proof.idempotency_key = `ord_${groupId}`;
+    if (groupId) proof.idempotency_key = `ord_${groupId}`;
     const requestId = proof.idempotency_key.replace(/^ord_/, '');
+    let submitted = false;
     const line = groupId ? undefined : cartItems(readCart(cart)).find((row) => row.sku === product.slug);
     try {
       if (line?.requestId) {
         void navigate(`/cart?shop=${bootstrap?.tenant.slug}`);
         return 'settled';
       }
-      if (!existingProof && collector?.standby) {
+      if (collector?.standby) {
         const t = collectionText[locale];
         if (
           !(await openConfirm({
@@ -535,15 +473,13 @@ export function useProductCheckout({
           return 'settled';
       }
       persistProof(proof);
-      if (readCheckoutProof(checkoutKey)?.idempotency_key !== proof.idempotency_key)
-        throw new Error(sf.errOrderFailed);
       if (line && !updateCart(cart, product.slug, 'pending', requestId)) {
+        resetCheckoutProof();
         void navigate(`/cart?shop=${bootstrap?.tenant.slug}`);
         return 'settled';
       }
       if (!user) {
         if (
-          !proof.guestSecret ||
           product.require_login ||
           groupId ||
           quantity !== 1 ||
@@ -563,15 +499,18 @@ export function useProductCheckout({
             coupon: appliedCoupon?.code,
             form,
           },
+          onSubmit: () => {
+            submitted = true;
+          },
           method: paymentMethod,
           email: contactEmail,
           password: queryPassword,
-          secret: proof.guestSecret,
+          secret: crypto.randomUUID(),
         });
         if (latestScopeRef.current === reqScope && checkoutSeqRef.current === reqSeq) {
           clearCheckout();
           setQueryPassword('');
-          void navigate(`/orders?shop=${encodeURIComponent(entry.slug)}`);
+          void navigate(`/orders?shop=${encodeURIComponent(entry.slug)}&request=${requestId}`);
         }
         return 'settled';
       }
@@ -607,44 +546,41 @@ export function useProductCheckout({
             : undefined,
       };
       // 购买表单可能包含收货信息，避免在 React Query 的 mutation 记录中保留原文。
+      submitted = true;
       const res = form
         ? await ordersApi.createOrder(payload)
         : await createOrderMutation.mutateAsync(payload);
       if (line && !res.requires_payment) updateCart(cart, product.slug, 'paid', requestId);
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) {
         if (!res.payment_intent || !['pending', 'paid'].includes(res.payment_intent.status)) {
-          saveCheckoutProof(reqScope, null);
+          clearMatchingProof(reqScope, requestId);
         }
         return 'settled';
       }
       acceptCheckout(res);
       return 'settled';
     } catch (err) {
-      if (err instanceof OrderRejected) {
-        if (latestScopeRef.current === reqScope) resetCheckoutProof();
-        else saveCheckoutProof(reqScope, null);
+      if (!submitted || err instanceof OrderRejected) {
+        if (latestScopeRef.current === reqScope && checkoutSeqRef.current === reqSeq) resetCheckoutProof();
+        else clearMatchingProof(reqScope, requestId);
       }
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) return 'settled';
-      if (
-        line &&
-        (err instanceof OrderRejected || (!user && !guestReceipts().some((r) => r.requestId === requestId)))
-      )
+      if (line && (!submitted || err instanceof OrderRejected))
         updateCart(cart, product.slug, 'release', requestId);
       const msg =
-        err instanceof Error && err.message === 'BELOW_COST'
-          ? guestText.unavailablePrice
-          : user ||
-              err instanceof OrderRejected ||
-              (err instanceof Error && err.message === 'FEE_UNAVAILABLE')
-            ? checkoutIssue(err, locale, sf.errOrderFailed)
-            : err instanceof Error && err.message === 'STORAGE'
-              ? guestText.storage
-              : guestReceipts().some(
-                    (row) =>
-                      row.requestId === proof.idempotency_key.replace(/^ord_/, '') && row.sku === product.slug
-                  )
-                ? guestText.pending
-                : guestText.invalid;
+        err instanceof Error && err.message === 'RATE_LIMITED'
+          ? guestText.limited
+          : err instanceof Error && err.message === 'BELOW_COST'
+            ? guestText.unavailablePrice
+            : user ||
+                err instanceof OrderRejected ||
+                (err instanceof Error && err.message === 'FEE_UNAVAILABLE')
+              ? checkoutIssue(err, locale, sf.errOrderFailed)
+              : err instanceof Error && err.message === 'STORAGE'
+                ? guestText.storage
+                : submitted
+                  ? guestText.pending
+                  : guestText.invalid;
       setSubmitError(msg);
       toast.error(msg, { alertRole: false });
       return 'settled';
@@ -671,17 +607,16 @@ export function useProductCheckout({
   };
 
   const handleSetContactEmail = (next: SetStateAction<string>) => {
-    autoFilledEmailRef.current = null;
     setContactEmail(next);
   };
 
   const handleSetPaymentMethod = (next: SetStateAction<string>) => {
-    autoInitPaymentRef.current = null;
     hasResolvedInitialPaymentRef.current = true;
     setPaymentMethod(next);
   };
 
   return {
+    groupChanged,
     needsForm,
     purchaseFields,
     selectedSpecId,
@@ -694,6 +629,7 @@ export function useProductCheckout({
         invalidateCouponState(false);
         setSubmitError('');
       }
+      selectedSale.current = nextMode === 'regular' ? undefined : saleIdentity;
       setGroupBuyMode(nextMode);
       if (nextMode === 'join' && code !== undefined) setGroupBuyCode(code);
       else if (nextMode !== 'join') setGroupBuyCode('');

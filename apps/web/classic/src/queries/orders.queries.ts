@@ -41,8 +41,7 @@ export function useCreateOrderMutation() {
 export function useRecoverCheckoutMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (proof: { idempotency_key: string; checkout_secret: string }) =>
-      ordersApi.recoverCheckout(proof),
+    mutationFn: (proof: { idempotency_key: string }) => ordersApi.recoverCheckout(proof),
     onSuccess: (res) => {
       if (res.found) {
         void qc.invalidateQueries({ queryKey: ['account'] });

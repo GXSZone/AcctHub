@@ -10,6 +10,7 @@ const messages = {
     formUnavailable: '未能加载结算表单。请检查网络连接后重试。',
     reload: '重新加载购买信息',
     storage: '请允许浏览器存储查单凭据后重试。',
+    limited: '请求过于频繁，请稍后再试。',
     pending: '未能确认支付状态，请先查单再重试。',
   },
   'zh-TW': {
@@ -21,6 +22,7 @@ const messages = {
     formUnavailable: '無法載入結帳表單。請檢查網路連線後重試。',
     reload: '重新載入購買資訊',
     storage: '請允許瀏覽器儲存查單憑據後重試。',
+    limited: '請求過於頻繁，請稍後再試。',
     pending: '未能確認付款狀態，請先查單再重試。',
   },
   en: {
@@ -33,6 +35,7 @@ const messages = {
     formUnavailable: 'Checkout could not load. Check your connection and try again.',
     reload: 'Reload purchase details',
     storage: 'Allow browser storage for order access and try again.',
+    limited: 'Too many requests. Please try again later.',
     pending: 'Payment status is unknown. Check your orders before retrying.',
   },
   ja: {
@@ -45,6 +48,7 @@ const messages = {
     formUnavailable: '決済フォームを読み込めません。接続を確認して再度お試しください。',
     reload: '購入情報を再読み込み',
     storage: 'ブラウザで注文照会情報の保存を許可して再試行してください。',
+    limited: '操作が多すぎます。しばらくしてからお試しください。',
     pending: '決済状況を確認できません。再試行前に注文を確認してください。',
   },
   ko: {
@@ -57,6 +61,7 @@ const messages = {
     formUnavailable: '결제 양식을 불러올 수 없습니다. 연결을 확인하고 다시 시도해 주세요.',
     reload: '구매 정보 새로 고침',
     storage: '주문 조회 정보를 저장할 수 있도록 브라우저 저장소를 허용한 후 다시 시도하세요.',
+    limited: '요청이 너무 많습니다. 잠시 후 다시 시도하세요.',
     pending: '결제 상태를 확인할 수 없습니다. 다시 시도하기 전에 주문을 확인하세요.',
   },
 };

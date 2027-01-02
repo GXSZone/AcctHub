@@ -8,8 +8,8 @@ import type { PublicGroupBuySessionDto } from '../../../shared/contracts/commerc
 import { resolveLocalizedField } from '../../../shared/domain/i18n';
 import { discountDisplay, formatYuanPrice } from '../../../shared/domain/money';
 import { openConfirm } from '../../components/ConfirmDialog';
+import { recoveryText } from '../../components/Recovery';
 import { fmt, useI18n } from '../../i18n';
-
 import { collectionText } from '../../i18n/collection';
 import { creditNotice, fundsText } from '../../i18n/funds';
 import { preloadCommerceI18n } from '../../i18n/namespaces/commerce';
@@ -337,6 +337,18 @@ export function ProductCheckoutForm({
             {creditNotice[locale]}
           </p>
         )}
+        {c.groupChanged && (
+          <div role="alert" className="space-y-2 text-sm">
+            <p>{recoveryText(locale)[7]}</p>
+            <button
+              className="acct-btn-secondary"
+              type="button"
+              onClick={() => c.selectGroupBuyMode('regular')}
+            >
+              {recoveryText(locale)[8]}
+            </button>
+          </div>
+        )}
         {c.canRecover && (
           <div className="flex flex-wrap gap-2">
             <button
@@ -530,6 +542,7 @@ export function ProductCheckoutForm({
           restockEmail={c.restockEmail}
           restockDoneMsg={c.restockDoneMsg}
           restockLoading={c.restockLoading}
+          blocked={c.groupChanged || c.canRecover}
           submitting={c.submitting}
           onSelectPayment={c.setPaymentMethod}
           onOpenAuth={onOpenAuth}

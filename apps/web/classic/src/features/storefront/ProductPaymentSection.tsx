@@ -49,6 +49,7 @@ interface ProductPaymentSectionProps {
   restockDoneMsg: string;
   restockLoading: boolean;
   submitting: boolean;
+  blocked: boolean;
   onSelectPayment: (id: string) => void;
   onOpenAuth: () => void;
   onCouponInputChange: (val: string) => void;
@@ -88,6 +89,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
   restockDoneMsg,
   restockLoading,
   submitting,
+  blocked,
   onSelectPayment,
   onOpenAuth,
   onCouponInputChange,
@@ -395,6 +397,7 @@ export const ProductPaymentSection = memo(function ProductPaymentSection({
           data-guest-submit={user ? undefined : ''}
           disabled={
             submitting ||
+            blocked ||
             validatingCoupon ||
             balanceInsufficient ||
             !availablePayments.some((method) => method.id === paymentMethod)

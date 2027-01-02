@@ -121,6 +121,7 @@ it('游客收银不使用会员会话，不将查单口令、表单答案或渠�
 });
 
 it('游客不能使用余额，凭据错配或存储受限时不得发起支付', async () => {
+  browser();
   const params = input();
   const send = vi.fn(async () => Response.json({ token: crypto.randomUUID() }));
   vi.stubGlobal('fetch', send);
@@ -135,7 +136,7 @@ it('游客不能使用余额，凭据错配或存储受限时不得发起支付'
   });
   send.mockResolvedValue(Response.json({ token: params.secret }));
   await expect(guestCheckout(params)).rejects.toThrow('STORAGE');
-  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it('逐笔保留超过 30 笔的查单记录，忽略本地篡改的支付链接', () => {
@@ -200,3 +201,25 @@ it.each(['SOLD_OUT', 'PRICE_CHANGED', 'INSUFFICIENT', 'BELOW_COST', 'INTERNAL'])
     expect(guestReceipts()).toHaveLength(code === 'INTERNAL' ? 1 : 0);
   }
 );
+
+it('同一请求的结果未知时只保留原凭据，不重复建单', async () => {
+  browser();
+  const params = input();
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ token: params.secret }))
+    .mockResolvedValueOnce(Response.json({ code: 'INTERNAL' }, { status: 503 }));
+  vi.stubGlobal('fetch', send);
+  await expect(guestCheckout(params)).rejects.toThrow('INTERNAL');
+  await expect(guestCheckout(params)).rejects.toThrow('CONFLICT');
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(guestReceipts()[0]?.requestId).toBe(params.command.requestId);
+});
+it('游客身份限流发生在建单前，不产生空查单记录', async () => {
+  browser();
+  const send = vi.fn().mockResolvedValue(Response.json({ code: 'RATE_LIMITED' }, { status: 429 }));
+  vi.stubGlobal('fetch', send);
+  await expect(guestCheckout(input())).rejects.toThrow('RATE_LIMITED');
+  expect(guestReceipts()).toHaveLength(0);
+  expect(send).toHaveBeenCalledTimes(1);
+});

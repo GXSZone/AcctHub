@@ -4,8 +4,10 @@ import postgres from 'postgres';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createApp } from '../../apps/api/app.ts';
+import { platformDatabase, tenantDatabase, withTenant } from '../database/scope.ts';
 import { balance } from '../ledger/index.ts';
 import { approve, configureLimit } from './fulfillment.ts';
+import { purgeUnusedGuests } from './guest-orders.ts';
 import { receive } from './tenders.ts';
 
 it('游客按单隔离，支付与查单口令、交付退款及邮箱关联保留原始账本', async () => {
@@ -49,6 +51,22 @@ it('游客按单隔离，支付与查单口令、交付退款及邮箱关联保�
       checkout: { state: 'cancelled' },
       orders: [],
     });
+    const abandoned = randomUUID(),
+      fresh = randomUUID();
+    for (const secret of [abandoned, fresh])
+      await ok('/guest/start', '', {
+        slug,
+        sku,
+        email: secret === fresh ? 'fresh@example.org' : 'abandoned@example.org',
+        secret,
+      });
+    await client`update guest_receipts set created_at=now()-interval '2 days' where tenant=${tenant} and email<>'fresh@example.org'`;
+    await withTenant(tenant, () => purgeUnusedGuests(tenantDatabase(drizzle(runtime))));
+    expect((await call('/guest/receipt', abandoned)).status).toBe(200);
+    await purgeUnusedGuests(platformDatabase(drizzle(runtime)));
+    expect((await call('/guest/receipt', abandoned)).status).toBe(401);
+    expect((await call('/guest/receipt', fresh)).status).toBe(200);
+    expect((await call('/guest/receipt', cancelled)).status).toBe(200);
     const admin = { tenant, buyer: randomUUID(), role: 'admin' as const };
     await client`insert into accounts(tenant,buyer,email,role,password_hash) values(${tenant},${admin.buyer},'approver@example.org','admin','-')`;
     expect(

@@ -86,7 +86,8 @@ export default defineConfig({
           if (file?.type === 'chunk') bytes += gzipSync(file.code).length;
         }
         console.log('首屏同步脚本 gzip 字节', bytes);
-        if (bytes > 236000) this.error('首屏脚本超过 236 kB，请检查新增的同步依赖');
+        if (initial.size > 4 || bytes > 225000)
+          this.error(`首屏有 ${initial.size} 个同步脚本，共 ${bytes} 字节，预算为 4 个和 225 kB`);
       },
     },
   ],
@@ -96,16 +97,7 @@ export default defineConfig({
         // 稳定的框架和校验依赖独立缓存。业务路由仍由动态导入决定加载时机。
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          if (id.includes('/lucide-react/dist/esm/')) {
-            // 编辑、凭据和管理操作图标随业务页加载。
-            if (
-              /\/(?:arrow-left|arrow-right|arrow-up|ban|banknote|book-open|circle-x|clock|code-xml|copy|credit-card|download|eye|eye-off|file-pen|file-text|flame|gift|globe|headphones|list-filter|lock|log-out|minus|package-check|pencil|pin|plug-zap|plus|rotate-ccw|save|send|shield|shield-off|sliders-vertical|tag|terminal|ticket|trash-2|trending-up|upload|wallet|wand-sparkles)\.js$/.test(
-                id
-              )
-            )
-              return 'panel-icons';
-            return 'icons';
-          }
+          if (id.includes('/lucide-react/dist/esm/')) return 'icons';
           if (id.includes('commonjsHelpers.js')) return 'react-runtime';
           if (/\/node_modules\/(?:react|react-dom|scheduler|react-router|react-router-dom)\//.test(id))
             return 'react-runtime';

@@ -115,8 +115,6 @@ export const docsJa: DocsDict = {
   epSfDetailSum:
     'Markdown 詳細、注意事項、仕様別在庫（`spec_stock`）、共有シート占有状況、カスタム入力項目、FAQ を返却します。',
   epSfDetailP1: '商品 ID（例：1）または Slug',
-  epSfDetailP2:
-    'パスコード保護商品のアクセスコード（任意・access_code クエリまたは X-Product-Access-Code ヘッダー）',
   epSfConciergeTitle: 'Claude 自然言語プラン提案マッチ',
   epSfConciergeSum:
     '自然言語の要望を解析して在庫から最適なプラン構成をスコアリングし、推奨理由とともに返却します。',
@@ -132,7 +130,7 @@ export const docsJa: DocsDict = {
   epOrdCreateP5: 'balance | 有効化された決済プラグイン ID',
   epOrdCreateP6: 'カスタム入力フィールド値（対象メールアドレス等）',
   epOrdCreateOpt:
-    '任意パラメータ：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
+    '任意パラメータ：query_password、coupon_code、use_promo_balance、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、turnstile_token',
   epOrdLookupTitle: '注文照会・納品認証情報取得',
   epOrdLookupSum:
     'ゲストは照会番号で注文を確認できます。ログイン後 `q` を省略すると、このサイトの自分の注文を 1 ページ最大 50 件ずつ取得できます。',
@@ -175,11 +173,9 @@ export const docsJa: DocsDict = {
   epOrdCreateQueryPwd: '任意の注文照会パスワード（最大 64 文字）',
   epOrdCreateCoupon: '任意のクーポンコード',
   epOrdCreateUsePromo: '紹介クレジットを 1:1 で充当するかどうか',
-  epOrdCreateAccessCode: 'パスコード保護商品のアクセスコード',
   epOrdCreateCardId: 'カード指定購入時のカード ID',
   epOrdCreateGbMode: 'グループ購入モード：start（開始）または join（参加）',
   epOrdCreateGbCode: 'グループ購入コード（join 時に指定）',
   epOrdCreateIdemKey: 'クライアント冪等キー（ord_<uuid> 推奨、最大 64 文字）',
-  epOrdCreateSecret: 'idempotency_key と対になる 64 桁 16 進シークレット',
   epOrdCreateTurnstile: 'Cloudflare Turnstile 検証トークン（ゲスト購入有効時に必須）',
 };

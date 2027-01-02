@@ -24,6 +24,12 @@ export function subscribeConfirm(listener: ConfirmListener): () => void {
   };
 }
 
+export function cancelPendingConfirm() {
+  const current = currentPending;
+  clearPendingConfirm();
+  current?.resolve(false);
+}
+
 export function clearPendingConfirm(): void {
   currentPending = null;
   for (const fn of listeners) fn(null);

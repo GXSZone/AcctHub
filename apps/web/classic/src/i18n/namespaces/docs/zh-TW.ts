@@ -111,7 +111,6 @@ export const docsZhTW: DocsDict = {
   epSfDetailSum:
     '回傳完整 Markdown 詳情、風控須知、多規格價格與依規格拆分的即時餘卡數（`spec_stock`）、合租車位佔用矩陣、自訂收集欄位與 FAQ。',
   epSfDetailP1: '商品數字 ID（如 1）或 Slug（如 claude-pro-official-topup）',
-  epSfDetailP2: '口令加密商品存取口令（可選，支援 access_code 查詢參數或 X-Product-Access-Code 請求標頭）',
   epSfConciergeTitle: 'Claude 自然語言意圖選品',
   epSfConciergeSum:
     '接收使用者自然語言描述（如「寫程式用 Claude + 看 Netflix」），即時從庫存中評分篩選高匹配組合並給出理由與總價估算。',
@@ -127,7 +126,7 @@ export const docsZhTW: DocsDict = {
   epOrdCreateP5: 'balance | 後台啟用的外掛 ID',
   epOrdCreateP6: '自訂表單鍵值（如代儲目標信箱、企業名）',
   epOrdCreateOpt:
-    '可選參數：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
+    '可選參數：query_password、coupon_code、use_promo_balance、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、turnstile_token',
   epOrdLookupTitle: '訂單查詢與卡密憑證提取',
   epOrdLookupSum: '訪客憑公開查單號查看訂單。登入後留空 `q`，可分頁讀取本站本人的訂單，每頁最多 50 筆。',
   epOrdLookupP1: '結帳時取得的公開查單號（AHQ-…）',
@@ -169,11 +168,9 @@ export const docsZhTW: DocsDict = {
   epOrdCreateQueryPwd: '可選查單保護口令（最多 64 字元）',
   epOrdCreateCoupon: '可選優惠券碼',
   epOrdCreateUsePromo: '是否勾選 1:1 折抵推廣消費金',
-  epOrdCreateAccessCode: '口令加密商品的訪問口令',
   epOrdCreateCardId: '自選卡密模式指定的卡密 ID',
   epOrdCreateGbMode: '拼團模式：start（開團）或 join（參團）',
   epOrdCreateGbCode: '參團團號（group_buy_mode 為 join 時填寫）',
   epOrdCreateIdemKey: '用戶端冪等鍵（建議 ord_<uuid>，最長 64 字元）',
-  epOrdCreateSecret: '64 位十六進位恢復金鑰（與 idempotency_key 配對）',
   epOrdCreateTurnstile: 'Cloudflare Turnstile 人機驗簽權杖（遊客下單啟用時必填）',
 };

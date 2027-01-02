@@ -8,6 +8,7 @@ import { dispatchExpiry } from '../../packages/seats/index.ts';
 import { runListings } from '../../packages/sites/batch.ts';
 import { expireCheckouts } from '../../packages/store/checkout.ts';
 import { purgeForms } from '../../packages/store/forms.ts';
+import { purgeUnusedGuests } from '../../packages/store/guest-orders.ts';
 import { expireBatches } from '../../packages/store/supply.ts';
 import { applyDuePrices } from '../../packages/store/supply-price.ts';
 
@@ -23,6 +24,7 @@ export function commerceTasks(db: Db): CommerceTask[] {
     { name: 'restock', interval: 15000, run: () => dispatchRestock(db) },
     { name: 'prices', interval: 30000, run: () => dispatchPrices(db) },
     { name: 'expiry', interval: 60000, run: () => dispatchExpiry(db) },
+    { name: 'unused-guests', interval: 600000, run: () => purgeUnusedGuests(db) },
     { name: 'forms', interval: 600000, run: () => purgeForms(db) },
     { name: 'visits', interval: 3600000, run: () => expireVisits(db) },
   ];

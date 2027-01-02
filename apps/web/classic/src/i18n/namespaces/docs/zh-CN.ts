@@ -109,7 +109,6 @@ export const docsZhCN = {
   epSfDetailSum:
     '返回完整 Markdown 详情、风控须知、多规格价格与按规格拆分的实时余卡数（`spec_stock`）、合租车位占用矩阵、自定义收集字段与 FAQ。',
   epSfDetailP1: '商品数字 ID（如 1）或 Slug（如 claude-pro-official-topup）',
-  epSfDetailP2: '口令加密商品访问口令（可选，支持 access_code 查询参数或 X-Product-Access-Code 请求头）',
   epSfConciergeTitle: 'Claude 自然语言意图选品',
   epSfConciergeSum:
     '接收用户自然语言描述（如「写代码用 Claude + 看 Netflix」），实时从库存中打分筛选高匹配组合并给出理由与总价估算。',
@@ -125,7 +124,7 @@ export const docsZhCN = {
   epOrdCreateP5: 'balance | 后台启用的插件 ID',
   epOrdCreateP6: '自定义表单键值（如代充目标邮箱、企业名）',
   epOrdCreateOpt:
-    '可选参数：query_password、coupon_code、use_promo_balance、access_code、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、checkout_secret、turnstile_token',
+    '可选参数：query_password、coupon_code、use_promo_balance、selected_card_id、group_buy_mode、group_buy_code、idempotency_key、turnstile_token',
   epOrdLookupTitle: '订单查询与卡密凭证提取',
   epOrdLookupSum: '游客凭公开查单号查看订单。登录后留空 `q`，可按页读取本站本人的订单，每页最多 50 条。',
   epOrdLookupP1: '结账时获得的公开查单号（AHQ-…）',
@@ -167,12 +166,10 @@ export const docsZhCN = {
   epOrdCreateQueryPwd: '可选查单保护口令（最多 64 字符）',
   epOrdCreateCoupon: '可选优惠券码',
   epOrdCreateUsePromo: '是否勾选 1:1 抵扣推广消费金',
-  epOrdCreateAccessCode: '口令加密商品的访问口令',
   epOrdCreateCardId: '自选卡密模式指定的卡密 ID',
   epOrdCreateGbMode: '拼团模式：start（开团）或 join（参团）',
   epOrdCreateGbCode: '参团团号（group_buy_mode 为 join 时填写）',
   epOrdCreateIdemKey: '客户端幂等键（建议 ord_<uuid>，最长 64 字符）',
-  epOrdCreateSecret: '64 位十六进制恢复密钥（与 idempotency_key 配对）',
   epOrdCreateTurnstile: 'Cloudflare Turnstile 人机验签令牌（游客下单启用时必填）',
 } as const;
 

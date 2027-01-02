@@ -293,20 +293,6 @@ export function buildResellerAndStorefrontEndpoints(d: DocsDict): EndpointSpec[]
           required: true,
           desc: d.epSfDetailP1,
         },
-        {
-          name: 'access_code',
-          in: 'query',
-          type: 'string',
-          required: false,
-          desc: d.epSfDetailP2,
-        },
-        {
-          name: 'X-Product-Access-Code',
-          in: 'header',
-          type: 'string',
-          required: false,
-          desc: d.epSfDetailP2,
-        },
       ],
       sampleResponse: {
         product: {

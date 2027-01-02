@@ -27,12 +27,12 @@ import {
   TwoFactorPage,
   WelcomePopupModal,
 } from './AppLazyViews';
-import { getAuthToken } from './api/http';
+import { getAuthRevision, getAuthToken } from './api/http';
 import { PrivateSession } from './app/PrivateSession';
 import { TenantProvider } from './app/TenantContext';
 import { useAppSession } from './app/use-app-session';
 import { useStorefrontEffects, type WelcomePopupState } from './app/use-storefront-effects';
-import { subscribeConfirm } from './components/ConfirmDialog';
+import { cancelPendingConfirm, subscribeConfirm } from './components/ConfirmDialog';
 import { FloatingSupport } from './components/FloatingSupport';
 import { Header } from './components/Header';
 import { Recovery, recoveryText } from './components/Recovery';
@@ -257,10 +257,14 @@ function AppShell() {
   const isSubDomain = Boolean(bootstrap?.tenant?.isSubAgent);
 
   const handleLogout = () => {
-    void actions
-      .logout()
+    const leaving = actions.logout();
+    const revision = getAuthRevision();
+    const atExit = window.location.href;
+    void leaving
       .then((confirmed) => {
+        if (getAuthRevision() !== revision || getAuthToken()) return;
         if (!confirmed) toast.error(recoveryText(locale)[5]);
+        if (window.location.href !== atExit) return;
         const path = window.location.pathname;
         // 仅在私有工作区（会员中心 / 分站工作台 / 总控后台）退出时回到首页，公共工具页（如 /2fa）留原地清空私有态
         if (path.startsWith('/account') || path.startsWith('/agent') || path.startsWith('/admin')) {
@@ -560,14 +564,14 @@ function AppShell() {
           </Suspense>
         </Recovery>
         {confirmHostMounted && (
-          <Recovery>
+          <Recovery onFailure={cancelPendingConfirm} dismiss={() => setConfirmHostMounted(false)}>
             <Suspense fallback={null}>
               <ConfirmDialogHost />
             </Suspense>
           </Recovery>
         )}
         {validationHostMounted && (
-          <Recovery>
+          <Recovery dismiss={() => setValidationHostMounted(false)}>
             <Suspense fallback={null}>
               <FormValidationHost initialInvalidTarget={validationHostTarget} />
             </Suspense>

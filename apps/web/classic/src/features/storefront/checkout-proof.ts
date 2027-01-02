@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { BUSINESS_LIMITS } from '../../../shared/constants/limits';
 import type { Product } from '../../types';
@@ -8,25 +8,8 @@ const checkoutProof = z.object({
     .string()
     .startsWith('ord_')
     .refine((value) => z.uuidv4().safeParse(value.slice(4)).success),
-  checkout_secret: z.string().regex(/^[a-f0-9]{64}$/),
-  guestSecret: z.uuidv4().optional(),
 });
 export type CheckoutProof = z.infer<typeof checkoutProof>;
-
-export type CheckoutParamsSnapshot = {
-  scope: string;
-  specId: string;
-  quantity: number;
-  paymentMethod: string;
-  groupBuyMode: 'regular' | 'start' | 'join';
-  groupBuyCode: string;
-  selectedCardId: number | null;
-  appliedCouponCode: string;
-  contactEmail: string;
-  queryPassword: string;
-  usePromoBalance: boolean;
-  customInputsJson: string;
-};
 
 export function resolveSpecStock(product: Product, spec: Product['specs'][number] | null): number {
   if (product.stock_mode === 'cards' && product.delivery_type !== 'api_key') {
@@ -85,6 +68,11 @@ export function resolveProductSwitchDefaults(
   return { nextSpecId, nextGroupBuyMode, nextGroupBuyCode, nextQuantity };
 }
 
+export const requestKey = (host: string, cart: string, sku: string) =>
+  `accthub.checkout.${host}.${cart}.${sku}`;
+export function clearMatchingProof(key: string, requestId: string) {
+  if (readCheckoutProof(key)?.idempotency_key === `ord_${requestId}`) saveCheckoutProof(key, null);
+}
 export function readCheckoutProof(key: string): CheckoutProof | null {
   try {
     const parsed = checkoutProof.safeParse(JSON.parse(sessionStorage.getItem(key) ?? 'null'));
@@ -107,188 +95,36 @@ export function saveCheckoutProof(key: string, proof: CheckoutProof | null) {
 export function createFreshCheckoutProof(): CheckoutProof {
   return {
     idempotency_key: `ord_${crypto.randomUUID()}`,
-    checkout_secret: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-      byte.toString(16).padStart(2, '0')
-    ).join(''),
   };
 }
 
-/** 管理结账幂等凭据生命周期（支持同实例商品切换、首次默认支付回填豁免及收银台已付清理） */
-export function useCheckoutProofLifecycle(params: {
-  checkoutKey: string;
-  paidResetSignal: number;
-  snapshot: CheckoutParamsSnapshot;
-  autoFilledEmailRef: MutableRefObject<string | null>;
-  autoInitPaymentRef: MutableRefObject<string | null>;
-  pendingAutoResetRef: MutableRefObject<(Partial<CheckoutParamsSnapshot> & { scope: string }) | null>;
-  onPaidResetClearError: () => void;
-}) {
-  const {
-    checkoutKey,
-    paidResetSignal,
-    snapshot,
-    autoFilledEmailRef,
-    autoInitPaymentRef,
-    pendingAutoResetRef,
-    onPaidResetClearError,
-  } = params;
-  const [canRecover, setCanRecover] = useState(() => Boolean(readCheckoutProof(checkoutKey)));
-  const proofRef = useRef<{ scope: string; proof: CheckoutProof } | null>(null);
-  const checkoutParamsSnapshotRef = useRef<CheckoutParamsSnapshot | null>(null);
-  const lastPaidSignalRef = useRef(paidResetSignal);
-
+// 表单编辑不会改变已经发出的请求。只在确认终态、明确拒绝或用户确认另开一单后清理。
+export function useCheckoutProofLifecycle(checkoutKey: string, paidResetSignal: number, onPaid: () => void) {
+  const [canRecover, setCanRecover] = useState(() => !!readCheckoutProof(checkoutKey));
+  const lastPaid = useRef(paidResetSignal);
   useEffect(() => {
-    setCanRecover(Boolean(readCheckoutProof(checkoutKey)));
+    setCanRecover(!!readCheckoutProof(checkoutKey));
   }, [checkoutKey]);
-
   useEffect(() => {
-    if (paidResetSignal > 0 && paidResetSignal !== lastPaidSignalRef.current) {
-      lastPaidSignalRef.current = paidResetSignal;
-      proofRef.current = null;
+    if (paidResetSignal > 0 && lastPaid.current !== paidResetSignal) {
+      lastPaid.current = paidResetSignal;
       saveCheckoutProof(checkoutKey, null);
       setCanRecover(false);
-      onPaidResetClearError();
+      onPaid();
     }
-  }, [checkoutKey, paidResetSignal, onPaidResetClearError]);
-
-  const {
-    scope,
-    specId,
-    quantity,
-    paymentMethod,
-    groupBuyMode,
-    groupBuyCode,
-    selectedCardId,
-    appliedCouponCode,
-    contactEmail,
-    queryPassword,
-    usePromoBalance,
-    customInputsJson,
-  } = snapshot;
-
-  useEffect(() => {
-    const current: CheckoutParamsSnapshot = {
-      scope,
-      specId,
-      quantity,
-      paymentMethod,
-      groupBuyMode,
-      groupBuyCode,
-      selectedCardId,
-      appliedCouponCode,
-      contactEmail,
-      queryPassword,
-      usePromoBalance,
-      customInputsJson,
-    };
-    const prev = checkoutParamsSnapshotRef.current;
-    if (prev === null || prev.scope !== current.scope) {
-      checkoutParamsSnapshotRef.current = current;
-      if (prev !== null && proofRef.current?.scope !== current.scope) {
-        proofRef.current = null;
-      }
-      const pendingReset = pendingAutoResetRef.current;
-      if (pendingReset && pendingReset.scope === current.scope) {
-        const alreadyAligned =
-          current.specId === pendingReset.specId &&
-          current.quantity === pendingReset.quantity &&
-          current.groupBuyMode === pendingReset.groupBuyMode &&
-          current.groupBuyCode === pendingReset.groupBuyCode &&
-          current.selectedCardId === pendingReset.selectedCardId &&
-          current.appliedCouponCode === pendingReset.appliedCouponCode &&
-          current.queryPassword === pendingReset.queryPassword &&
-          current.usePromoBalance === pendingReset.usePromoBalance &&
-          current.customInputsJson === pendingReset.customInputsJson;
-        if (alreadyAligned) {
-          pendingAutoResetRef.current = null;
-        }
-      }
-      return;
-    }
-
-    const autoReset =
-      pendingAutoResetRef.current?.scope === current.scope ? pendingAutoResetRef.current : null;
-    if (autoReset) {
-      pendingAutoResetRef.current = null;
-    }
-
-    const paymentChanged =
-      current.paymentMethod !== prev.paymentMethod && current.paymentMethod !== autoInitPaymentRef.current;
-    if (
-      current.paymentMethod !== prev.paymentMethod &&
-      current.paymentMethod === autoInitPaymentRef.current
-    ) {
-      autoInitPaymentRef.current = null;
-    }
-
-    const emailChanged =
-      current.contactEmail !== prev.contactEmail && current.contactEmail !== autoFilledEmailRef.current;
-    if (current.contactEmail !== prev.contactEmail && current.contactEmail === autoFilledEmailRef.current) {
-      autoFilledEmailRef.current = null;
-    }
-
-    const hasUserParamChange =
-      paymentChanged ||
-      emailChanged ||
-      (current.specId !== prev.specId && current.specId !== autoReset?.specId) ||
-      (current.quantity !== prev.quantity && current.quantity !== autoReset?.quantity) ||
-      (current.groupBuyMode !== prev.groupBuyMode && current.groupBuyMode !== autoReset?.groupBuyMode) ||
-      (current.groupBuyCode !== prev.groupBuyCode && current.groupBuyCode !== autoReset?.groupBuyCode) ||
-      (current.selectedCardId !== prev.selectedCardId &&
-        current.selectedCardId !== autoReset?.selectedCardId) ||
-      (current.appliedCouponCode !== prev.appliedCouponCode &&
-        current.appliedCouponCode !== autoReset?.appliedCouponCode) ||
-      (current.queryPassword !== prev.queryPassword && current.queryPassword !== autoReset?.queryPassword) ||
-      (current.usePromoBalance !== prev.usePromoBalance &&
-        current.usePromoBalance !== autoReset?.usePromoBalance) ||
-      (current.customInputsJson !== prev.customInputsJson &&
-        current.customInputsJson !== autoReset?.customInputsJson);
-
-    checkoutParamsSnapshotRef.current = current;
-    if (hasUserParamChange) {
-      proofRef.current = null;
-      saveCheckoutProof(scope, null);
-      setCanRecover(false);
-    }
-  }, [
-    appliedCouponCode,
-    autoFilledEmailRef,
-    autoInitPaymentRef,
-    contactEmail,
-    customInputsJson,
-    groupBuyCode,
-    groupBuyMode,
-    paymentMethod,
-    pendingAutoResetRef,
-    quantity,
-    queryPassword,
-    scope,
-    selectedCardId,
-    specId,
-    usePromoBalance,
-  ]);
-
-  const getProof = () =>
-    proofRef.current?.scope === checkoutKey ? proofRef.current.proof : readCheckoutProof(checkoutKey);
-
-  const persistProof = (proof: CheckoutProof) => {
-    proofRef.current = { scope: checkoutKey, proof };
-    saveCheckoutProof(checkoutKey, proof);
-    setCanRecover(true);
-  };
-
-  const resetCheckoutProof = () => {
-    proofRef.current = null;
-    saveCheckoutProof(checkoutKey, null);
-    setCanRecover(false);
-  };
-
+  }, [checkoutKey, paidResetSignal, onPaid]);
   return {
     canRecover,
-    setCanRecover,
-    proofRef,
-    getProof,
-    persistProof,
-    resetCheckoutProof,
+    getProof: () => readCheckoutProof(checkoutKey),
+    persistProof(proof: CheckoutProof) {
+      saveCheckoutProof(checkoutKey, proof);
+      if (readCheckoutProof(checkoutKey)?.idempotency_key !== proof.idempotency_key)
+        throw new Error('STORAGE');
+      setCanRecover(true);
+    },
+    resetCheckoutProof() {
+      saveCheckoutProof(checkoutKey, null);
+      setCanRecover(false);
+    },
   };
 }

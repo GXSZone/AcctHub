@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BUSINESS_LIMITS } from '../constants/limits';
 
-// 限制下单自定义字段的键名、键值长度及总键数，防止构造超大 JSON 膨胀 D1 存储
+// 限制下单自定义字段的键名、键值长度及总键数，防止构造超大 JSON 膨胀 存储
 const boundedCustomInputsSchema = z
   .record(z.string().trim().min(1).max(48), z.string().max(500))
   .refine((obj) => Object.keys(obj).length <= 16, '自定义表单字段数量不得超过 16 项')
@@ -18,10 +18,6 @@ export const createOrderInputSchema = z.object({
   use_promo_balance: z.boolean().optional(),
   custom_inputs: boundedCustomInputsSchema,
   idempotency_key: z.string().trim().max(64).optional(),
-  checkout_secret: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
   'cf-turnstile-response': z.string().max(4096).optional(),
   turnstile_token: z.string().max(4096).optional(),
   group_buy_mode: z.enum(['start', 'join']).optional(),
@@ -31,7 +27,6 @@ export const createOrderInputSchema = z.object({
 
 export const recoverCheckoutInputSchema = z.object({
   idempotency_key: z.string().trim().min(1).max(64),
-  checkout_secret: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
 export const resellerOrderInputSchema = z.object({

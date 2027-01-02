@@ -154,6 +154,65 @@ async function checkoutFailure(page: Page, origin: string, sku: string) {
     page.off('request', track);
   }
 }
+// 只在隔离站注入异常。第一次结果未知后，换邮箱、再提交与另一标签新增订单均不能改变恢复目标。
+async function uncertainGuest(page: Page, origin: string, f: Fixture) {
+  const checkout = `${origin}/api/checkout`;
+  let writes = 0;
+  let id = '';
+  const start = `${origin}/api/guest/start`;
+  await page.route(start, (route) =>
+    route.fulfill({ json: { token: route.request().postDataJSON().secret } })
+  );
+  await page.route(checkout, (route) => {
+    writes++;
+    id = route.request().postDataJSON().requestId;
+    return route.fulfill({ status: 503, json: { code: 'INTERNAL' } });
+  });
+  try {
+    await page.goto(`${origin}/item/${f.sku}?gb=expired`);
+    await expect(page.getByText('按普通价购买', { exact: true })).toBeVisible();
+    await expect(page.locator('[data-guest-submit]')).toHaveCount(0);
+    await page.getByText('按普通价购买', { exact: true }).click();
+    const email = page.locator('[data-guest-email]');
+    await email.fill('original@example.invalid');
+    await f.answer?.(page);
+    await page.locator(`[data-payment-method="${f.method}"]`).click();
+    const submit = page.locator('[data-guest-submit]');
+    await submit.click();
+    await expect(page.getByText('未能确认支付状态，请先查单再重试。', { exact: true }).first()).toBeVisible();
+    await email.fill('changed@example.invalid');
+    await expect(submit).toBeDisabled();
+    await page.evaluate((id) => {
+      const key = Object.keys(localStorage).find(
+        (k) => k.startsWith('accthub.guest.receipt.') && k.endsWith(id)
+      );
+      if (!key) throw new Error('未保留恢复凭据');
+      const row = JSON.parse(localStorage.getItem(key) ?? 'null');
+      const next = crypto.randomUUID();
+      localStorage.setItem(
+        key.slice(0, -id.length) + next,
+        JSON.stringify({
+          ...row,
+          email: 'other@example.invalid',
+          token: crypto.randomUUID(),
+          requestId: next,
+          saved: row.saved + 1,
+        })
+      );
+    }, id);
+    await page.route(`${origin}/api/guest/receipt`, (route) =>
+      route.fulfill({ json: { sku: f.sku, slug: 'main', requestId: id, orders: [] } })
+    );
+    await page.getByText('恢复上次结账', { exact: true }).click();
+    await expect(page.locator('[data-guest-orders] option:checked')).toContainText(
+      'original@example.invalid'
+    );
+    assert.equal(new URL(page.url()).searchParams.get('request'), id);
+    assert.equal(writes, 1);
+  } finally {
+    await page.close();
+  }
+}
 async function guest(page: Page, origin: string, f: Fixture) {
   await page.goto(`${origin}/item/${f.sku}`);
   await page.locator('[data-guest-email]').fill('checkout@example.invalid');
@@ -623,6 +682,13 @@ export async function tradeParity(origin: string, setup: Setup) {
       console.log(kind, '游客支付、恢复和退款');
       // 先在冷上下文验证真实断载。跨店浏览会预热同一分块，WebKit 命中内存时不经过路由拦截。
       await checkoutFailure(page, origin, f.sku);
+      if (kind === 'chromium') {
+        const probe = await browser.newPage({ viewport: { width: 1440, height: 940 }, locale: 'zh-CN' });
+        await probe.route('**/*', (r) =>
+          new URL(r.request().url()).origin === origin ? r.continue() : r.abort()
+        );
+        await uncertainGuest(probe, origin, f);
+      }
       await f.visitOtherShop?.(page);
       await guest(page, origin, f);
       console.log(kind, '会话错误恢复');

@@ -17,6 +17,7 @@ export interface HostedCheckout {
   }>;
 }
 interface StorefrontHost {
+  receiptScope?: () => string;
   initialDirectory?: () => { items: Product[]; bootstrap: BootstrapPayload } | undefined;
   Banner?: ComponentType<{ lang: string; session: string; exit: () => void }>;
   Login?: ComponentType<{ signIn: (authenticate: () => Promise<string>) => void }>;

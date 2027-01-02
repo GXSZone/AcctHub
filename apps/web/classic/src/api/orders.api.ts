@@ -78,7 +78,6 @@ export const ordersApi = {
     custom_inputs?: Record<string, string>;
     form?: FormAnswers;
     idempotency_key?: string;
-    checkout_secret?: string;
     turnstile_token?: string;
     group_buy_mode?: 'start' | 'join';
     group_buy_code?: string;
@@ -169,7 +168,6 @@ export const ordersApi = {
   },
   recoverCheckout: async (proof: {
     idempotency_key: string;
-    checkout_secret: string;
   }): Promise<{ found: false } | ({ found: true } & CheckoutResult)> => {
     const data = await api(
       z.object({ order: order.nullable() }),
