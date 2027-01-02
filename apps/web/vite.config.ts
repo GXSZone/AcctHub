@@ -45,10 +45,19 @@ export default defineConfig({
         const source = readFileSync(new URL('./classic/public/theme-preload.js', import.meta.url), 'utf8')
           .replaceAll('\r\n', '\n')
           .trim();
-        return html.replace(
-          '<script src="/theme-preload.js"></script>',
-          () => `${hints.join('\n  ')}\n  <script>${source}</script>`
-        );
+        return html
+          .replace(
+            '<script type="module" crossorigin',
+            '<script type="module" fetchpriority="high" crossorigin'
+          )
+          .replace(
+            '<link rel="modulepreload" crossorigin href="/assets/react-runtime-',
+            '<link rel="modulepreload" fetchpriority="high" crossorigin href="/assets/react-runtime-'
+          )
+          .replace(
+            '<script src="/theme-preload.js"></script>',
+            () => `${hints.join('\n  ')}\n  <script>${source}</script>`
+          );
       },
     },
     tailwindcss(),

@@ -29,6 +29,11 @@ try {
   const home = await fetch(origin);
   assert.equal(home.headers.get('cache-control'), 'no-store');
   const html = await home.text();
+  assert.match(html, /<script type="module" fetchpriority="high"/);
+  assert.match(
+    html,
+    /<link rel="modulepreload" fetchpriority="high" crossorigin href="\/assets\/react-runtime-/
+  );
   assert.doesNotMatch(html, /fonts\.(googleapis|gstatic)\.com|theme-preload\.js/);
   const style = html.match(/href="(\/assets\/[\w.-]+\.css)"/)?.[1];
   assert.ok(style);
