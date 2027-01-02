@@ -8,7 +8,12 @@ import { createApp } from '../apps/api/app.ts';
 
 const base = 'v0.1.0-beta.2';
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
-if (process.argv.includes('--baseline') || process.env.GITHUB_REPOSITORY === 'GXSZone/AcctHub') {
+const hasBaseline = execFileSync('git', ['tag', '--list', base], { encoding: 'utf8' }).trim() === base;
+if (
+  hasBaseline ||
+  process.argv.includes('--baseline') ||
+  process.env.GITHUB_REPOSITORY === 'GXSZone/AcctHub'
+) {
   const previous = git('ls-tree', '-r', '--name-only', base, 'src', 'shared', 'public', 'index.html')
     .trim()
     .split('\n')
@@ -17,11 +22,15 @@ if (process.argv.includes('--baseline') || process.env.GITHUB_REPOSITORY === 'GX
         !p.includes('.test.') &&
         ![
           'shared/build-flags.d.ts',
+          // 真实口令商品在独立的定价面板解锁，旧详情页字段没有后端契约。
+          'src/features/commerce/ProductAccessGate.tsx',
           'src/components/AuthDemoShortcuts.tsx',
           'src/components/DemoCashierModal.tsx',
         ].includes(p)
     );
   const current = (path) => readFileSync(join('apps/web/classic', path), 'utf8');
+  assert.match(readFileSync('apps/web/Pricing.tsx', 'utf8'), /['"]\/pricing\/unlock['"]/);
+  assert.doesNotMatch(current('src/api/storefront.api.ts'), /access_code/);
   for (const p of previous) assert.ok(current(p).length, p);
   for (const [p, re] of [
     ['src/App.tsx', /path="([^"]+)"/g],
