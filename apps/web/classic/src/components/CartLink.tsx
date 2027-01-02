@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { cartText } from '../i18n/cart';
 import { cartItems, cartKey, readCart, subscribeCart, updateCart } from '../lib/cart';
+import { routeIntent } from '../lib/routePrefetch';
 import { toast } from '../lib/toast';
 import type { BootstrapPayload, Product, UserProfile } from '../types';
 
@@ -53,6 +54,7 @@ export function CartLink({ product, ...props }: CartProps & { product?: Product 
       )}
       <Link
         ref={entry}
+        {...routeIntent('/cart')}
         to={`/cart?shop=${slug}`}
         className="inline-flex items-center gap-1.5 py-2 px-3 rounded-full text-xs font-semibold bg-[var(--accent-soft)] text-[var(--accent)] no-underline"
       >

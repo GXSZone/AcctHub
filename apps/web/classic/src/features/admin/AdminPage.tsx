@@ -1,4 +1,5 @@
 import { CommerceTools } from '../../components/CommerceTools';
+import { lazyPanel, warmPanel } from '../../lib/routePrefetch';
 /**
  * AcctHub 运营总控后台主壳容器（基于分域 API + 懒加载按需代码分割）
  */
@@ -30,45 +31,69 @@ import {
 } from './admin.types';
 import { buildAdminNavGroups } from './admin-nav';
 
-const LazyAdminOverviewDashboard = lazy(() =>
+const LazyAdminOverviewDashboard = lazyPanel(() =>
   import('../../components/AdminOverviewDashboard').then((m) => ({ default: m.AdminOverviewDashboard }))
 );
 const LazyNotFoundView = lazy(() =>
   import('../../components/NotFoundView').then((m) => ({ default: m.NotFoundView }))
 );
-const AdminAgentsTab = lazy(() => import('./AdminAgentsTab').then((m) => ({ default: m.AdminAgentsTab })));
-const AdminAiPanel = lazy(() =>
+const AdminAgentsTab = lazyPanel(() =>
+  import('./AdminAgentsTab').then((m) => ({ default: m.AdminAgentsTab }))
+);
+const AdminAiPanel = lazyPanel(() =>
   import('../admin-ai/AdminAiPanel').then((m) => ({ default: m.AdminAiPanel }))
 );
-const AdminMarketingPanel = lazy(() =>
+const AdminMarketingPanel = lazyPanel(() =>
   import('../admin-ops/AdminMarketingPanel').then((m) => ({ default: m.AdminMarketingPanel }))
 );
-const AdminOrdersTab = lazy(() => import('./AdminOrdersTab').then((m) => ({ default: m.AdminOrdersTab })));
-const AdminProductsTab = lazy(() =>
+const AdminOrdersTab = lazyPanel(() =>
+  import('./AdminOrdersTab').then((m) => ({ default: m.AdminOrdersTab }))
+);
+const AdminProductsTab = lazyPanel(() =>
   import('./AdminProductsTab').then((m) => ({ default: m.AdminProductsTab }))
 );
-const AdminSettingsTab = lazy(() =>
+const AdminSettingsTab = lazyPanel(() =>
   import('./AdminSettingsTab').then((m) => ({ default: m.AdminSettingsTab }))
 );
-const AdminTicketsPanel = lazy(() =>
+const AdminTicketsPanel = lazyPanel(() =>
   import('../admin-ops/AdminTicketsPanel').then((m) => ({ default: m.AdminTicketsPanel }))
 );
-const AdminAuditTab = lazy(() => import('./AdminAuditTab').then((m) => ({ default: m.AdminAuditTab })));
-const AdminCategoryManager = lazy(() =>
+const AdminAuditTab = lazyPanel(() => import('./AdminAuditTab').then((m) => ({ default: m.AdminAuditTab })));
+const AdminCategoryManager = lazyPanel(() =>
   import('../admin-catalog/category/AdminCategoryManager').then((m) => ({
     default: m.AdminCategoryManager,
   }))
 );
-const AdminFinancePanel = lazy(() =>
+const AdminFinancePanel = lazyPanel(() =>
   import('../../components/AdminFinancePanel').then((m) => ({ default: m.AdminFinancePanel }))
 );
-const AdminMembersTab = lazy(() => import('./AdminMembersTab').then((m) => ({ default: m.AdminMembersTab })));
-const AdminNoticeCenter = lazy(() =>
+const AdminMembersTab = lazyPanel(() =>
+  import('./AdminMembersTab').then((m) => ({ default: m.AdminMembersTab }))
+);
+const AdminNoticeCenter = lazyPanel(() =>
   import('../admin-notice/AdminNoticeCenter').then((m) => ({ default: m.AdminNoticeCenter }))
 );
-const AdminUpstreamPanel = lazy(() =>
+const AdminUpstreamPanel = lazyPanel(() =>
   import('../admin-upstream/AdminUpstreamPanel').then((m) => ({ default: m.AdminUpstreamPanel }))
 );
+const panels = {
+  overview: LazyAdminOverviewDashboard,
+  agents: AdminAgentsTab,
+  ai: AdminAiPanel,
+  marketing: AdminMarketingPanel,
+  orders: AdminOrdersTab,
+  products: AdminProductsTab,
+  settings: AdminSettingsTab,
+  tickets: AdminTicketsPanel,
+  audit: AdminAuditTab,
+  categories: AdminCategoryManager,
+  finance: AdminFinancePanel,
+  members: AdminMembersTab,
+  announcements: AdminNoticeCenter,
+  help: AdminNoticeCenter,
+  upstreams: AdminUpstreamPanel,
+};
+
 const CardVaultModal = lazy(() =>
   import('../../components/CardVaultModal').then((m) => ({ default: m.CardVaultModal }))
 );
@@ -240,8 +265,8 @@ export function AdminPage({
   const currentNav = allNavItems.find((i) => i.id === tab) || allNavItems[0];
 
   return (
-    <div className="max-w-[1480px] mx-auto px-4 sm:px-6 pt-4 pb-6">
-      <div className="flex flex-col lg:flex-row gap-6 items-start">
+    <div className="@container/workbench max-w-[1480px] mx-auto px-4 sm:px-6 pt-4 pb-6">
+      <div className="flex flex-col @min-[59rem]/workbench:flex-row gap-6 items-start">
         <AdminSidebar
           navGroups={navGroups}
           activeTab={tab}
@@ -249,6 +274,7 @@ export function AdminPage({
           mobileOpen={mobileNavOpen}
           onToggleCollapse={toggleSidebarCollapse}
           onCloseMobile={closeMobileNav}
+          onIntent={(tab) => warmPanel(panels, tab)}
           onSelectTab={switchTab}
         />
 
@@ -260,7 +286,7 @@ export function AdminPage({
                 aria-haspopup="dialog"
                 aria-expanded={mobileNavOpen}
                 onClick={() => setMobileNavOpen(true)}
-                className="lg:hidden p-2 rounded-xl border cursor-pointer shrink-0"
+                className="@min-[59rem]/workbench:hidden p-2 rounded-xl border cursor-pointer shrink-0"
                 style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-surface)' }}
                 aria-label={ac.pageOpenNavAria}
               >

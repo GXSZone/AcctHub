@@ -1,4 +1,5 @@
 import { CommerceTools } from '../../components/CommerceTools';
+import { lazyPanel, warmPanel } from '../../lib/routePrefetch';
 /**
  * 会员中心主壳页：侧栏导航与 7 大功能分栏容器
  */
@@ -15,7 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type React from 'react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { fmt } from '../../i18n';
 import { useAccountI18n } from '../../i18n/namespaces/account';
@@ -25,27 +26,36 @@ import { useIssueSsoMutation } from '../../queries/storefront.queries';
 import type { BootstrapPayload, UserProfile } from '../../types';
 import { AccountHomeTab } from './AccountHomeTab';
 
-const AccountAffiliateTab = lazy(() =>
+const AccountAffiliateTab = lazyPanel(() =>
   import('./AccountAffiliateTab').then((m) => ({ default: m.AccountAffiliateTab }))
 );
-const AccountBillingTab = lazy(() =>
+const AccountBillingTab = lazyPanel(() =>
   import('./AccountBillingTab').then((m) => ({ default: m.AccountBillingTab }))
 );
-const AccountOrdersTab = lazy(() =>
+const AccountOrdersTab = lazyPanel(() =>
   import('./AccountOrdersTab').then((m) => ({ default: m.AccountOrdersTab }))
 );
-const AccountRechargeTab = lazy(() =>
+const AccountRechargeTab = lazyPanel(() =>
   import('./AccountRechargeTab').then((m) => ({ default: m.AccountRechargeTab }))
 );
-const AccountSecurityTab = lazy(() =>
+const AccountSecurityTab = lazyPanel(() =>
   import('./AccountSecurityTab').then((m) => ({ default: m.AccountSecurityTab }))
 );
-const AccountTicketsTab = lazy(() =>
+const AccountTicketsTab = lazyPanel(() =>
   import('./AccountTicketsTab').then((m) => ({ default: m.AccountTicketsTab }))
 );
-const LazyAgentPortalPage = lazy(() =>
+const LazyAgentPortalPage = lazyPanel(() =>
   import('../agent/AgentPortalPage').then((m) => ({ default: m.AgentPortalPage }))
 );
+const panels = {
+  affiliate: AccountAffiliateTab,
+  billing: AccountBillingTab,
+  orders: AccountOrdersTab,
+  recharge: AccountRechargeTab,
+  security: AccountSecurityTab,
+  tickets: AccountTicketsTab,
+  store: LazyAgentPortalPage,
+};
 
 export type AccountSection =
   | 'home'
@@ -321,6 +331,8 @@ export function AccountCenterPage({
                     <button
                       key={item.id}
                       type="button"
+                      onFocus={() => !active && warmPanel(panels, item.id)}
+                      onPointerEnter={() => !active && warmPanel(panels, item.id)}
                       onClick={() => goSection(item.id)}
                       className="w-full h-9 px-2.5 flex items-center gap-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors text-left"
                       style={{

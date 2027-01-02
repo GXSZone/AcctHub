@@ -1,3 +1,4 @@
+import { lazyPanel, warmPanel } from '../../lib/routePrefetch';
 /**
  * 合作代理与分站运营工作台主壳容器（严格分站域名自治：主站/异站一键 SSO 免登直达分站独立域名）
  */
@@ -29,7 +30,7 @@ import { BranchAccess } from './BranchAccess';
 const LazyAdminSidebar = lazy(() =>
   import('../admin/AdminSidebar').then((m) => ({ default: m.AdminSidebar }))
 ) as unknown as typeof AdminSidebarType;
-const LazyAgentOverviewTab = lazy(() =>
+const LazyAgentOverviewTab = lazyPanel(() =>
   import('./AgentOverviewTab').then((m) => ({ default: m.AgentOverviewTab }))
 );
 const LazyAgentPortalHeader = lazy(() =>
@@ -48,35 +49,50 @@ import {
 } from './agent-ticket-unread';
 import { useAgentTierPay } from './useAgentTierPay';
 
-const AdminNoticeCenter = lazy(() =>
+const AdminNoticeCenter = lazyPanel(() =>
   import('../admin-notice/AdminNoticeCenter').then((m) => ({ default: m.AdminNoticeCenter }))
 );
 const CommerceTools = lazy(() =>
   import('../../components/CommerceTools').then((m) => ({ default: m.CommerceTools }))
 );
-const AgentApiTab = lazy(() => import('./AgentApiTab').then((m) => ({ default: m.AgentApiTab })));
-const AgentBrandDomainTab = lazy(() =>
+const AgentApiTab = lazyPanel(() => import('./AgentApiTab').then((m) => ({ default: m.AgentApiTab })));
+const AgentBrandDomainTab = lazyPanel(() =>
   import('./AgentBrandDomainTab').then((m) => ({ default: m.AgentBrandDomainTab }))
 );
-const AgentDistributionTab = lazy(() =>
+const AgentDistributionTab = lazyPanel(() =>
   import('./AgentDistributionTab').then((m) => ({ default: m.AgentDistributionTab }))
 );
-const AgentMarketingHelpTab = lazy(() =>
+const AgentMarketingHelpTab = lazyPanel(() =>
   import('./AgentMarketingHelpTab').then((m) => ({ default: m.AgentMarketingHelpTab }))
 );
-const AgentPricingPanel = lazy(() =>
+const AgentPricingPanel = lazyPanel(() =>
   import('./pricing/AgentPricingPanel').then((m) => ({ default: m.AgentPricingPanel }))
 );
-const AgentPrivateCatalogTab = lazy(() =>
+const AgentPrivateCatalogTab = lazyPanel(() =>
   import('./AgentPrivateCatalogTab').then((m) => ({ default: m.AgentPrivateCatalogTab }))
 );
-const AgentStoreMembersTab = lazy(() =>
+const AgentStoreMembersTab = lazyPanel(() =>
   import('./AgentStoreOrdersMembersTabs').then((m) => ({ default: m.AgentStoreMembersTab }))
 );
-const AgentStoreOrdersTab = lazy(() =>
+const AgentStoreOrdersTab = lazyPanel(() =>
   import('./AgentStoreOrdersMembersTabs').then((m) => ({ default: m.AgentStoreOrdersTab }))
 );
-const AgentTicketsTab = lazy(() => import('./AgentTicketsTab').then((m) => ({ default: m.AgentTicketsTab })));
+const AgentTicketsTab = lazyPanel(() =>
+  import('./AgentTicketsTab').then((m) => ({ default: m.AgentTicketsTab }))
+);
+const panels = {
+  overview: LazyAgentOverviewTab,
+  api: AgentApiTab,
+  brand: AgentBrandDomainTab,
+  distribution: AgentDistributionTab,
+  marketing: AgentMarketingHelpTab,
+  products: AgentPricingPanel,
+  private_catalog: AgentPrivateCatalogTab,
+  store_members: AgentStoreMembersTab,
+  store_orders: AgentStoreOrdersTab,
+  tickets: AgentTicketsTab,
+  notices: AdminNoticeCenter,
+};
 
 interface AgentPortalPageProps {
   embedded?: boolean;
@@ -322,8 +338,14 @@ export function AgentPortalPage({
   );
 
   return (
-    <div className={embedded ? 'space-y-5' : 'max-w-[1480px] mx-auto px-4 sm:px-6 pt-4 pb-6'}>
-      <div className="flex flex-col lg:flex-row gap-6 items-start">
+    <div
+      className={
+        embedded
+          ? '@container/workbench space-y-5'
+          : '@container/workbench max-w-[1480px] mx-auto px-4 sm:px-6 pt-4 pb-6'
+      }
+    >
+      <div className="flex flex-col @min-[59rem]/workbench:flex-row gap-6 items-start">
         <Suspense fallback={null}>
           <LazyAdminSidebar<AgentWorkbenchTab>
             navGroups={navGroups}
@@ -336,6 +358,7 @@ export function AgentPortalPage({
             footerSlot={sidebarBackLink}
             onToggleCollapse={toggleSidebarCollapse}
             onCloseMobile={closeMobileNav}
+            onIntent={(tab) => warmPanel(panels, tab)}
             onSelectTab={switchTab}
           />
         </Suspense>
@@ -348,7 +371,7 @@ export function AgentPortalPage({
                 aria-haspopup="dialog"
                 aria-expanded={mobileNavOpen}
                 onClick={() => setMobileNavOpen(true)}
-                className="lg:hidden p-2 rounded-xl border cursor-pointer shrink-0"
+                className="@min-[59rem]/workbench:hidden p-2 rounded-xl border cursor-pointer shrink-0"
                 style={{ borderColor: 'var(--border-color)', backgroundColor: 'var(--bg-surface)' }}
                 aria-label={ac.pageOpenNavAria}
               >

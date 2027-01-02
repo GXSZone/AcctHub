@@ -1,16 +1,18 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 
 export function MobileDrawer({
   open,
   title,
   onDismiss,
   position,
+  desktop,
   children,
 }: {
   open: boolean;
   title: string;
   onDismiss: () => void;
   position: 'bottom' | 'left';
+  desktop?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -27,11 +29,16 @@ export function MobileDrawer({
     if (!open) return;
     const width = window.innerWidth;
     const resize = () => {
-      if (window.innerWidth !== width && window.matchMedia('(min-width: 64rem)').matches) onDismiss();
+      if (window.innerWidth === width) return;
+      // 工作台按容器宽度布局，商品详情按视口布局。
+      if (
+        desktop ? desktop.current?.getClientRects().length : window.matchMedia('(min-width: 64rem)').matches
+      )
+        onDismiss();
     };
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
-  }, [open, onDismiss]);
+  }, [open, onDismiss, desktop]);
   return (
     <dialog
       ref={ref}

@@ -4,7 +4,7 @@
 
 import { PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import type React from 'react';
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { MobileDrawer } from '../../components/MobileDrawer';
 import { useAdminCoreI18n } from '../../i18n/namespaces/admin-core';
 import type { AdminTab } from './admin.types';
@@ -34,6 +34,7 @@ interface AdminSidebarProps<TTab extends string = AdminTab> {
   footerSlot?: React.ReactNode;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
+  onIntent: (tab: TTab) => void;
   onSelectTab: (tab: TTab) => void;
 }
 
@@ -48,9 +49,11 @@ function AdminSidebarInner<TTab extends string = AdminTab>({
   footerSlot,
   onToggleCollapse,
   onCloseMobile,
+  onIntent,
   onSelectTab,
 }: AdminSidebarProps<TTab>) {
   const ac = useAdminCoreI18n();
+  const desktop = useRef<HTMLElement>(null);
   const renderNav = (isMobile = false) => {
     const isCollapsed = collapsed && !isMobile;
     return (
@@ -84,6 +87,8 @@ function AdminSidebarInner<TTab extends string = AdminTab>({
                 <button
                   key={item.id}
                   data-tab={item.id}
+                  onFocus={() => !active && onIntent(item.id)}
+                  onPointerEnter={() => !active && onIntent(item.id)}
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   aria-label={isCollapsed ? item.label : undefined}
@@ -153,7 +158,8 @@ function AdminSidebarInner<TTab extends string = AdminTab>({
   return (
     <>
       <aside
-        className={`hidden lg:flex flex-col paper-card rounded-2xl p-3 sticky top-[81px] max-h-[calc(100dvh-97px)] shrink-0 overflow-hidden transition-[width] duration-200 ease-out ${
+        ref={desktop}
+        className={`hidden @min-[59rem]/workbench:flex flex-col paper-card rounded-2xl p-3 sticky top-[81px] max-h-[calc(100dvh-97px)] shrink-0 overflow-hidden transition-[width] duration-200 ease-out ${
           collapsed ? 'w-[62px]' : 'w-[236px]'
         }`}
       >
@@ -197,6 +203,7 @@ function AdminSidebarInner<TTab extends string = AdminTab>({
 
       {mobileOpen && (
         <MobileDrawer
+          desktop={desktop}
           open={mobileOpen}
           title={mobileTitle || title || ac.sidebarMobileTitle}
           onDismiss={onCloseMobile}

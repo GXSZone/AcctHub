@@ -1,41 +1,42 @@
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { lazy, type ReactNode, Suspense, useId, useState } from 'react';
+import { type ReactNode, Suspense, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { journey } from '../../../JourneyText';
 import { getAuthToken } from '../api/http';
 import { invalidateOuterStorefrontQueries } from '../app/query-client';
 import { useI18n } from '../i18n';
+import { lazyPanel } from '../lib/routePrefetch';
 import { dictionary } from './commerce-copy';
 import './commerce-tools.css';
 
-const Operations = lazy(() => import('../../../Operations').then((m) => ({ default: m.Operations })));
-const FulfillmentSettings = lazy(() =>
+const Operations = lazyPanel(() => import('../../../Operations').then((m) => ({ default: m.Operations })));
+const FulfillmentSettings = lazyPanel(() =>
   import('../../../Fulfillment').then((m) => ({ default: m.FulfillmentSettings }))
 );
-const Sites = lazy(() => import('../../../Sites').then((m) => ({ default: m.Sites })));
-const Reports = lazy(() => import('../../../Reports').then((m) => ({ default: m.Reports })));
-const Statements = lazy(() => import('../../../Statements').then((m) => ({ default: m.Statements })));
-const Returns = lazy(() => import('../../../Returns').then((m) => ({ default: m.Returns })));
-const RefundQueue = lazy(() => import('../../../RefundQueue').then((m) => ({ default: m.RefundQueue })));
-const Hooks = lazy(() => import('../../../Hooks').then((m) => ({ default: m.Hooks })));
-const Trading = lazy(() => import('../../../Trading').then((m) => ({ default: m.Trading })));
-const Upstream = lazy(() => import('../../../Upstream').then((m) => ({ default: m.Upstream })));
-const Assets = lazy(() => import('../../../Assets'));
-const Notifications = lazy(() => import('../../../Notifications'));
-const Staff = lazy(() => import('../../../Staff'));
-const Desk = lazy(() => import('../../../Desk'));
-const Supply = lazy(() => import('../../../Supply'));
-const SeatSettings = lazy(() => import('../../../Seats').then((m) => ({ default: m.SeatSettings })));
-const Seats = lazy(() => import('../../../Seats').then((m) => ({ default: m.Seats })));
-const Pricing = lazy(() => import('../../../Pricing').then((m) => ({ default: m.Pricing })));
-const Group = lazy(() => import('../../../Group').then((m) => ({ default: m.Group })));
-const Relations = lazy(() => import('../../../finance').then((m) => ({ default: m.Relations })));
-const Wallet = lazy(() => import('../../../finance').then((m) => ({ default: m.Wallet })));
-const Tiers = lazy(() => import('../../../Tiers').then((m) => ({ default: m.Tiers })));
-const Reversal = lazy(() => import('../../../Reversal').then((m) => ({ default: m.Reversal })));
-const Referral = lazy(() => import('../../../Referral').then((m) => ({ default: m.Referral })));
-const Rotation = lazy(() => import('../../../Rotation').then((m) => ({ default: m.Rotation })));
-const Developer = lazy(() => import('../../../Developer'));
+const Sites = lazyPanel(() => import('../../../Sites').then((m) => ({ default: m.Sites })));
+const Reports = lazyPanel(() => import('../../../Reports').then((m) => ({ default: m.Reports })));
+const Statements = lazyPanel(() => import('../../../Statements').then((m) => ({ default: m.Statements })));
+const Returns = lazyPanel(() => import('../../../Returns').then((m) => ({ default: m.Returns })));
+const RefundQueue = lazyPanel(() => import('../../../RefundQueue').then((m) => ({ default: m.RefundQueue })));
+const Hooks = lazyPanel(() => import('../../../Hooks').then((m) => ({ default: m.Hooks })));
+const Trading = lazyPanel(() => import('../../../Trading').then((m) => ({ default: m.Trading })));
+const Upstream = lazyPanel(() => import('../../../Upstream').then((m) => ({ default: m.Upstream })));
+const Assets = lazyPanel(() => import('../../../Assets'));
+const Notifications = lazyPanel(() => import('../../../Notifications'));
+const Staff = lazyPanel(() => import('../../../Staff'));
+const Desk = lazyPanel(() => import('../../../Desk'));
+const Supply = lazyPanel(() => import('../../../Supply'));
+const SeatSettings = lazyPanel(() => import('../../../Seats').then((m) => ({ default: m.SeatSettings })));
+const Seats = lazyPanel(() => import('../../../Seats').then((m) => ({ default: m.Seats })));
+const Pricing = lazyPanel(() => import('../../../Pricing').then((m) => ({ default: m.Pricing })));
+const Group = lazyPanel(() => import('../../../Group').then((m) => ({ default: m.Group })));
+const Relations = lazyPanel(() => import('../../../finance').then((m) => ({ default: m.Relations })));
+const Wallet = lazyPanel(() => import('../../../finance').then((m) => ({ default: m.Wallet })));
+const Tiers = lazyPanel(() => import('../../../Tiers').then((m) => ({ default: m.Tiers })));
+const Reversal = lazyPanel(() => import('../../../Reversal').then((m) => ({ default: m.Reversal })));
+const Referral = lazyPanel(() => import('../../../Referral').then((m) => ({ default: m.Referral })));
+const Rotation = lazyPanel(() => import('../../../Rotation').then((m) => ({ default: m.Rotation })));
+const Developer = lazyPanel(() => import('../../../Developer'));
 const groups = {
   account: ['assets', 'inbox', 'refunds', 'promotions', 'team'],
   agentApi: ['developer'],
@@ -50,6 +51,37 @@ const groups = {
   upstreams: ['upstream'],
 } as const;
 type Tool = (typeof groups)[keyof typeof groups][number];
+const toolCode = {
+  assets: [Assets, Seats],
+  inbox: [Notifications],
+  refunds: [RefundQueue],
+  promotions: [Pricing, Group],
+  team: [Staff],
+  developer: [Developer],
+  walletLines: [Wallet],
+  relations: [Relations],
+  levels: [Tiers],
+  rewards: [Referral],
+  desk: [Desk],
+  operations: [Operations],
+  fulfillment: [FulfillmentSettings],
+  supply: [Supply],
+  rules: [Assets, SeatSettings],
+  sites: [Sites],
+  reports: [Reports],
+  statements: [Statements],
+  returns: [Returns],
+  reversal: [Reversal],
+  hooks: [Hooks],
+  trading: [Trading],
+  rotation: [Rotation],
+  upstream: [Upstream],
+} satisfies Record<Tool, { warm(): void }[]>;
+
+function prepareTool(name: Tool) {
+  for (const panel of toolCode[name]) panel.warm();
+}
+
 export function CommerceTools({
   area,
   children,
@@ -161,6 +193,8 @@ export function CommerceTools({
             type="button"
             key={name}
             data-tool={name}
+            onFocus={() => prepareTool(name)}
+            onPointerEnter={() => prepareTool(name)}
             aria-pressed={selected === name}
             aria-controls={id}
             className={style}

@@ -86,9 +86,21 @@ try {
     assert.equal((await installed).status(), 200);
     await page.waitForURL(`${origin}/admin`);
     await expect(page.locator('aside [data-tab]:visible')).toHaveCount(14);
+    // 聚焦只预取面板代码。未激活前不能读取经营数据。
+    const desk = page.locator('[data-tool="desk"]');
+    const deskScript = page.waitForResponse('**/assets/Desk-*.js');
+    let summaries = 0;
+    page.on('request', (r) => {
+      if (r.url().endsWith('/api/manage/desk/summary')) summaries++;
+    });
+    await desk.focus();
+    assert.equal((await deskScript).status(), 200);
+    assert.equal(summaries, 0);
+    await expect(desk).toHaveAttribute('aria-pressed', 'false');
     const summary = page.waitForResponse((r) => r.url().endsWith('/api/manage/desk/summary'));
-    await page.locator('[data-tool="desk"]').click();
+    await desk.press('Enter');
     assert.equal((await summary).status(), 200);
+    assert.equal(summaries, 1);
     await expect(page.locator('[data-panel="desk"]')).toBeVisible();
     await page.locator('[data-tool="desk"]').click();
     await classicSupply(page);
@@ -207,7 +219,9 @@ try {
           const toggle = page.getByRole('button', { name: '打开后台导航' });
           await expect(page.locator('h1[aria-live]')).toBeVisible();
           const select = async (name: string) => {
-            const mobile = await toggle.isVisible();
+            // 窗口没有缩放时，异步内容和滚动条变化不能切换导航模式。
+            const mobile = width === 390;
+            await expect(toggle).toBeVisible({ visible: mobile });
             if (mobile) {
               await toggle.click();
               await expect(page.getByRole('dialog', { name: '运营总控导航' })).toBeVisible();

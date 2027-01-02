@@ -22,7 +22,7 @@ import { fmt, LOCALE_OPTIONS, type SupportedLocale, useI18n } from '../i18n';
 import { useCommonModalsI18n } from '../i18n/namespaces/common-modals';
 import { useExtensionsI18n } from '../i18n/namespaces/extensions';
 import { CURRENCY_META, syncFxDisplayRates, useDisplayCurrency } from '../lib/currency';
-import { prefetchAuthModalChunk, prefetchRouteByPath, prefetchSmartSearchChunk } from '../lib/routePrefetch';
+import { prefetchAuthModalChunk, prefetchSmartSearchChunk, routeIntent } from '../lib/routePrefetch';
 import { shopPath } from '../lib/shop-path';
 import { toggleColorScheme } from '../lib/theme';
 import { toast } from '../lib/toast';
@@ -182,8 +182,7 @@ export function Header({
               <Link
                 key={item.to}
                 to={shopPath(item.to)}
-                onPointerEnter={() => prefetchRouteByPath(item.to)}
-                onFocus={() => prefetchRouteByPath(item.to)}
+                {...routeIntent(item.to)}
                 aria-current={active ? 'page' : undefined}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors no-underline"
                 style={{
@@ -203,6 +202,7 @@ export function Header({
           {showOpenAgentEntry && (
             <Link
               to="/agent"
+              {...routeIntent('/agent')}
               className={`${backendNavCls} no-underline`}
               style={{
                 backgroundColor: location.pathname.startsWith('/agent')
@@ -223,6 +223,7 @@ export function Header({
             (isAdmin || isOwnerAgent ? (
               <Link
                 to={isAdmin ? '/admin' : '/agent'}
+                {...routeIntent(isAdmin ? '/admin' : '/agent')}
                 className={`${backendNavCls} no-underline`}
                 style={backendNavStyle}
               >
@@ -236,6 +237,7 @@ export function Header({
             ) : (
               <button
                 type="button"
+                {...routeIntent(isAdmin ? '/admin' : '/agent')}
                 onClick={() => void openBackendEntry()}
                 className={`${backendNavCls} cursor-pointer`}
                 style={backendNavStyle}
@@ -307,6 +309,7 @@ export function Header({
 
           <button
             type="button"
+            {...routeIntent('notices')}
             onClick={onOpenAnnouncements}
             className="relative w-9 h-9 rounded-full border inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
             style={utilBtnStyle}
@@ -378,6 +381,7 @@ export function Header({
           <Link
             key={item.to}
             to={shopPath(item.to)}
+            {...routeIntent(item.to)}
             aria-current={item.match(location.pathname) ? 'page' : undefined}
             className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium no-underline"
             style={{
@@ -390,6 +394,7 @@ export function Header({
         ))}
         <button
           type="button"
+          {...routeIntent('notices')}
           onClick={onOpenAnnouncements}
           className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium cursor-pointer"
           style={{ color: 'var(--ink-secondary)' }}
@@ -399,6 +404,7 @@ export function Header({
         {showOpenAgentEntry && (
           <Link
             to="/agent"
+            {...routeIntent('/agent')}
             className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium no-underline"
             style={{
               backgroundColor: location.pathname.startsWith('/agent') ? 'var(--accent-soft)' : 'transparent',
@@ -411,6 +417,7 @@ export function Header({
         {showBackendEntry && (
           <button
             type="button"
+            {...routeIntent(isAdmin ? '/admin' : '/agent')}
             onClick={() => void openBackendEntry()}
             className="shrink-0 whitespace-nowrap px-3 py-1 rounded-full font-medium cursor-pointer"
             style={{ color: 'var(--accent)' }}

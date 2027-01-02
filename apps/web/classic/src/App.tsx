@@ -39,6 +39,7 @@ import { ToastHost } from './components/ToastHost';
 import { host } from './host';
 import { I18nProvider, useI18n } from './i18n';
 import { useCommonModalsI18n } from './i18n/namespaces/common-modals';
+import { routeIntent } from './lib/routePrefetch';
 import { initThemeSync } from './lib/theme';
 import { toast } from './lib/toast';
 import { initDeferredValidationSync } from './lib/uiHelpers';
@@ -450,13 +451,28 @@ function AppShell() {
             <div className="flex flex-wrap items-center gap-3">
               <span>{bootstrap?.tenant?.footerText || m.appDefaultFooter}</span>
               <span aria-hidden="true">·</span>
-              <Link to="/legal/terms" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
+              <Link
+                {...routeIntent('/legal/')}
+                to="/legal/terms"
+                className="hover:underline"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
                 {t.footerTerms}
               </Link>
-              <Link to="/legal/privacy" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
+              <Link
+                {...routeIntent('/legal/')}
+                to="/legal/privacy"
+                className="hover:underline"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
                 {t.footerPrivacy}
               </Link>
-              <Link to="/legal/refund" className="hover:underline" style={{ color: 'var(--ink-secondary)' }}>
+              <Link
+                {...routeIntent('/legal/')}
+                to="/legal/refund"
+                className="hover:underline"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
                 {t.footerRefund}
               </Link>
             </div>

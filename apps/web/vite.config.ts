@@ -9,12 +9,46 @@ export default defineConfig({
     {
       name: 'theme-first-paint',
       apply: 'build',
-      transformIndexHtml(html) {
+      transformIndexHtml(html, { bundle }) {
+        // 只提前取当前地址的入口，静态依赖由浏览器的 modulepreload 和 Vite 处理。
+        const routes = {
+          item: 'ProductDetailPage',
+          cart: 'CartPage',
+          orders: 'OrdersPage',
+          '2fa': 'TwoFactorPage',
+          account: 'AccountCenterPage',
+          agent: 'AgentPortalPage',
+          admin: 'AdminPage',
+          help: 'HelpCenterPage',
+          legal: 'LegalPage',
+          docs: 'ApiDocsPage',
+          setup: 'SetupPage',
+          sso: 'SsoCallbackPage',
+          oauth: 'OAuthCallbackPage',
+        };
+        const files = Object.values(bundle ?? {});
+        const hints = Object.entries(routes).map(([key, name]) => {
+          const chunk = files.find(
+            (f) => f.type === 'chunk' && f.moduleIds.some((id) => id.endsWith(`/${name}.tsx`))
+          );
+          if (chunk?.type !== 'chunk') throw new Error(`缺少路由入口 ${name}`);
+          return `<meta name="acct-route-${key}" content="/${chunk.fileName}">`;
+        });
+        const fonts = files.filter((f) =>
+          /^assets\/(?:(?:inter|jetbrainsmono|newsreader)-latin|noto(?:sans|serif)sc-home)-[\w-]+\.woff2$/.test(
+            f.fileName
+          )
+        );
+        if (fonts.length !== 5) throw new Error('首屏字体分段不完整');
+        for (const font of fonts) hints.push(`<meta name="acct-font" content="/${font.fileName}">`);
         // 在首帧前恢复设置，无需等待另一次回源。只内联仓库中固定的初始化脚本。
         const source = readFileSync(new URL('./classic/public/theme-preload.js', import.meta.url), 'utf8')
           .replaceAll('\r\n', '\n')
           .trim();
-        return html.replace('<script src="/theme-preload.js"></script>', () => `<script>${source}</script>`);
+        return html.replace(
+          '<script src="/theme-preload.js"></script>',
+          () => `${hints.join('\n  ')}\n  <script>${source}</script>`
+        );
       },
     },
     tailwindcss(),
@@ -37,6 +71,8 @@ export default defineConfig({
         // 稳定的框架和校验依赖独立缓存。业务路由仍由动态导入决定加载时机。
         onlyExplicitManualChunks: true,
         manualChunks(id) {
+          if (id.includes('/lucide-react/dist/esm/')) return 'icons';
+          if (id.includes('commonjsHelpers.js')) return 'react-runtime';
           if (/\/node_modules\/(?:react|react-dom|scheduler|react-router|react-router-dom)\//.test(id))
             return 'react-runtime';
           if (id.includes('/node_modules/zod/')) return 'validation';
