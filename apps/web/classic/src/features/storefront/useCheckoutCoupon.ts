@@ -14,7 +14,6 @@ export interface ValidateCouponContext {
   usePromoBalance: boolean;
   effectiveGroupBuyMode?: 'start' | 'join';
   effectiveGroupBuyCode?: string;
-  trimmedAccessCode?: string;
 }
 
 /** 生成在途验券请求去重签名，阻断同参数双击并发重复打接口，同时允许更换券码或规格后立即抢占最新请求 */
@@ -30,7 +29,6 @@ export function buildCouponValidateKey(scope: string, code: string, ctx: Validat
     ctx.usePromoBalance,
     ctx.effectiveGroupBuyMode ?? '',
     ctx.effectiveGroupBuyCode ?? '',
-    ctx.trimmedAccessCode ?? '',
   ]);
 }
 
@@ -124,7 +122,6 @@ export function useCheckoutCoupon(params: {
         use_promo_balance: ctx.usePromoBalance || undefined,
         group_buy_mode: ctx.effectiveGroupBuyMode,
         group_buy_code: ctx.effectiveGroupBuyCode,
-        ...(ctx.trimmedAccessCode ? { access_code: ctx.trimmedAccessCode } : {}),
       });
       if (couponReqSeqRef.current !== reqSeq || latestScopeRef.current !== reqScope) return;
       setAppliedCoupon({

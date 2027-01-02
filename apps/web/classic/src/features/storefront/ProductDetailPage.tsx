@@ -1,8 +1,9 @@
+import { recoveryText } from '../../components/Recovery';
 /**
  * 商品独立详情与结账页容器（基于 TanStack Query v5 管理实时商品、口令解锁、一键复购、桌面双栏与移动端按需结账抽屉）
  */
 
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, RefreshCw, ShoppingBag, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -60,9 +61,6 @@ const LazyProductCheckoutForm = lazy(async () => {
     return { default: CheckoutUnavailable };
   }
 });
-const LazyProductAccessGate = lazy(() =>
-  import('../commerce/ProductAccessGate').then((m) => ({ default: m.ProductAccessGate }))
-);
 const LazyAsyncCashierModal = lazy(() =>
   import('../../components/AsyncCashierModal').then((m) => ({ default: m.AsyncCashierModal }))
 );
@@ -134,8 +132,6 @@ export function ProductDetailPage({
   const initialGroupBuyCode = (searchParams.get('gb') || '').trim().toUpperCase();
   const hasDirectCheckoutIntent = Boolean(isRebuy || initialGroupBuyCode || initialSpecId);
 
-  const [accessCode, setAccessCode] = useState(() => (searchParams.get('code') || '').trim());
-  const [attemptedUnlock, setAttemptedUnlock] = useState(false);
   const [isDesktop, setIsDesktop] = useState<boolean>(detectDesktopViewport);
   const [mobileDrawerMounted, setMobileDrawerMounted] = useState<boolean>(hasDirectCheckoutIntent);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(hasDirectCheckoutIntent && !isDesktop);
@@ -178,13 +174,22 @@ export function ProductDetailPage({
     setMobileDrawerOpen(true);
   }, []);
 
-  const productQuery = useProductQuery(id, accessCode);
-  const product = productQuery.data?.product ?? null;
-  const accessLocked = Boolean(productQuery.data?.access_locked);
-  const openGroupBuys = productQuery.data?.open_group_buys ?? [];
+  const productQuery = useProductQuery(id);
+  const base = productQuery.data;
+  const group = useQuery({
+    queryKey: ['storefront', 'product', id, 'group', user?.buyer, bootstrap?.tenant.slug],
+    enabled: !!base && !!user && !base.collector,
+    queryFn: ({ signal }) => (base ? storefrontApi.groupOffer(base, signal) : null),
+    retry: false,
+  });
+  const product =
+    base && group.data?.group_buy
+      ? { ...base, group_buy: group.data.group_buy, sale_id: group.data.sale_id }
+      : base;
+  const openGroupBuys = group.data?.open_group_buys ?? [];
   // 只记录真正展示给买家的详情。管理端读取、预加载和目录刷新都不能制造访问量。
   const store = bootstrap?.tenant.slug;
-  const sku = !productQuery.isError && !accessLocked ? product?.slug : undefined;
+  const sku = !productQuery.isError ? product?.slug : undefined;
   const viewed = useRef('');
   useEffect(() => {
     if (!store || !sku || navigator.doNotTrack === '1') return;
@@ -220,7 +225,7 @@ export function ProductDetailPage({
     setActivePaymentIntent(intent);
   }, []);
 
-  if (productQuery.isLoading) {
+  if (productQuery.isLoading || (initialGroupBuyCode && group.isLoading)) {
     return (
       <main
         aria-busy="true"
@@ -266,32 +271,40 @@ export function ProductDetailPage({
     );
   }
 
-  if (accessLocked) {
+  if (initialGroupBuyCode && group.isError)
     return (
-      <main className="max-w-[1320px] mx-auto px-4 sm:px-6 py-10">
-        <Suspense
-          fallback={<div className="max-w-md mx-auto h-48 rounded-2xl animate-pulse bg-[var(--bg-subtle)]" />}
-        >
-          <LazyProductAccessGate
-            productTitle={product.title}
-            loading={productQuery.isFetching}
-            hasAttemptedWrong={attemptedUnlock && Boolean(accessCode)}
-            onUnlock={(code) => {
-              setAttemptedUnlock(true);
-              setAccessCode(code);
-            }}
-          />
-        </Suspense>
+      <main className="paper-card max-w-lg mx-auto my-8 p-5 space-y-3">
+        <p role="alert">{recoveryText(locale)[4]}</p>
+        <button className="acct-btn-secondary" type="button" onClick={() => void group.refetch()}>
+          {sf.catRetry}
+        </button>
+        <Link className="acct-btn-primary" to={shopPath(`/item/${id}`)}>
+          {product.title}
+        </Link>
       </main>
     );
-  }
-
   const activeBarPrice = mobileSummary ? mobileSummary.payableAmount : product.price;
   const fmtStartingPrice = currency === 'CNY' ? formatYuanPrice(activeBarPrice) : formatMoney(activeBarPrice);
   const isSoldOut = (mobileSummary ? mobileSummary.stock : product.available_stock) <= 0;
 
   return (
     <main className="max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 lg:pb-8">
+      {group.isError && (
+        <div
+          role="status"
+          className="paper-card mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl p-4 text-sm"
+        >
+          {recoveryText(locale)[4]}
+          <button
+            type="button"
+            className="acct-btn-secondary"
+            disabled={group.isFetching}
+            onClick={() => void group.refetch()}
+          >
+            {sf.catRetry}
+          </button>
+        </div>
+      )}
       {/* 面包屑导航 */}
       <nav
         aria-label="Breadcrumb"
@@ -363,7 +376,6 @@ export function ProductDetailPage({
               bootstrap={bootstrap}
               user={user}
               initialSpecId={initialSpecId}
-              accessCode={accessCode}
               openGroupBuys={openGroupBuys}
               initialGroupBuyCode={initialGroupBuyCode}
               paidResetSignal={paidResetSignal}
@@ -452,7 +464,6 @@ export function ProductDetailPage({
                 bootstrap={bootstrap}
                 user={user}
                 initialSpecId={initialSpecId}
-                accessCode={accessCode}
                 openGroupBuys={openGroupBuys}
                 initialGroupBuyCode={initialGroupBuyCode}
                 paidResetSignal={paidResetSignal}

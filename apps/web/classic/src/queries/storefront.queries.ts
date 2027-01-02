@@ -51,6 +51,7 @@ export function useProductsQuery(params: { category?: string; q?: string; tag?: 
     queryKey: [...queryKeys.products(params), getAuthScope()],
     queryFn: () => storefrontApi.listProducts(params),
     // 初始目录只用于匿名的未筛选列表，立即重新获取库存与购买资格。
+    initialDataUpdatedAt: 0,
     initialData: () => {
       const { category, tag, q } = params;
       if (tag || q || getAuthToken() || (category !== 'featured' && category !== 'all')) return;
@@ -61,14 +62,13 @@ export function useProductsQuery(params: { category?: string; q?: string; tag?: 
         channels: [],
       };
     },
-    initialDataUpdatedAt: 0,
   });
 }
 
-export function useProductQuery(idOrSlug: string | undefined, accessCode = '') {
+export function useProductQuery(idOrSlug: string | number | undefined) {
   return useQuery({
-    queryKey: [...queryKeys.product(idOrSlug || '', accessCode), getAuthScope()],
-    queryFn: () => storefrontApi.getProduct(idOrSlug || '', accessCode),
+    queryKey: [...queryKeys.product(idOrSlug || ''), getAuthScope()],
+    queryFn: () => storefrontApi.getProduct(idOrSlug || ''),
     enabled: Boolean(idOrSlug),
   });
 }
@@ -99,7 +99,6 @@ export function useValidateCouponMutation() {
       use_promo_balance,
       group_buy_mode,
       group_buy_code,
-      access_code,
     }: ValidateCouponInput) =>
       storefrontApi.validateCoupon(code, subtotal, {
         product_id,
@@ -109,7 +108,6 @@ export function useValidateCouponMutation() {
         use_promo_balance,
         group_buy_mode,
         group_buy_code,
-        access_code,
       }),
   });
 }
@@ -239,7 +237,13 @@ export function useAuthActions(scope: string) {
     const token = getAuthToken();
     // 先阻止页面刷新继续使用旧会话，远端注销完成后不再改动新登录状态。
     clearSession();
-    if (token) await authApi.logout(token).catch(() => undefined);
+    if (!token) return true;
+    try {
+      await authApi.logout(token);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const refreshMe = () => qc.invalidateQueries({ queryKey: queryKeys.me(getAuthScope()) });

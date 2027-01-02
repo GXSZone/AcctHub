@@ -80,7 +80,6 @@ export const ordersApi = {
     idempotency_key?: string;
     checkout_secret?: string;
     turnstile_token?: string;
-    access_code?: string;
     group_buy_mode?: 'start' | 'join';
     group_buy_code?: string;
     selected_card_id?: number;

@@ -11,7 +11,7 @@ export const queryKeys = {
   bootstrap: (host?: string) => ['storefront', 'bootstrap', host || 'localhost'] as const,
   products: (params: { category?: string; q?: string; tag?: string }) =>
     ['storefront', 'products', params] as const,
-  product: (idOrSlug: string, accessCode = '') => ['storefront', 'product', idOrSlug, accessCode] as const,
+  product: (idOrSlug: string | number) => ['storefront', 'product', idOrSlug] as const,
   checkoutPreview: (params: StorefrontCheckoutPreviewInput) =>
     ['storefront', 'checkout-preview', params] as const,
   helpArticles: () => ['storefront', 'help'] as const,

@@ -72,6 +72,8 @@ if (typeof window !== 'undefined' && window.addEventListener) {
   window.addEventListener('keydown', resume, true);
 }
 
+// 仅标记建单前明确拒绝。支付渠道错误、冲突、超时和无法解析的响应必须按原请求查单。
+export class OrderRejected extends Error {}
 export async function api<T>(
   schema: z.ZodType<T>,
   session: string,
@@ -97,6 +99,22 @@ export async function api<T>(
     if (!response.ok) {
       const { code } = z.object({ code: z.string() }).parse(result);
       if (response.status >= 500) throw new Error('INTERNAL');
+      if (
+        init?.method === 'POST' &&
+        ['/checkout', '/orders', '/guest/start'].includes(path) &&
+        [400, 403, 409].includes(response.status) &&
+        [
+          'SOLD_OUT',
+          'PRICE_CHANGED',
+          'BELOW_COST',
+          'PAUSED',
+          'INSUFFICIENT',
+          'INVALID',
+          'FORBIDDEN',
+          'FEE_UNAVAILABLE',
+        ].includes(code)
+      )
+        throw new OrderRejected(code);
       throw new Error(code);
     }
     return schema.parse(result);

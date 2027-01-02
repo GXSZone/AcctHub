@@ -181,6 +181,31 @@ try {
       assert.ok(fits, `登录界面溢出 ${width}px`);
     }
     assert.deepEqual(errors, []);
+    for (const name of ['AuthModal', 'HelpCenterPage']) {
+      const isolated = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } });
+      try {
+        const target = `**/${name}-*.js`;
+        await isolated.route(target, (route) => route.abort());
+        await isolated.goto(origin);
+        const login = isolated.getByRole('button', { name: /登录.*注册/ }).first();
+        if (name === 'AuthModal') await login.click();
+        else await isolated.locator('header a[href="/help"]:visible').first().click();
+        const warning = isolated.getByRole('alert').filter({ hasText: '部分内容无法加载' });
+        await expect(warning).toBeVisible();
+        await expect(login).toBeVisible();
+        await isolated.unroute(target);
+        if (name === 'AuthModal') {
+          await warning.getByText('关闭').click();
+          await expect(warning).toHaveCount(0);
+        } else {
+          await warning.getByText('重新加载').click();
+          await expect(warning).toHaveCount(0);
+          await expect(login).toBeVisible();
+        }
+      } finally {
+        await isolated.close();
+      }
+    }
     console.log('正式版空库安装、管理员工作台、重复初始化拒绝、品牌和登录入口验证通过');
   } finally {
     await browser.close();

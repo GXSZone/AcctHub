@@ -8,6 +8,7 @@ import {
   forgetGuestReceipt,
   type GuestReceipt,
   guestReceipts,
+  receiptPrefix,
   saveGuestReceipt,
 } from '../api/guest-checkout';
 import { getAuthToken } from '../api/http';
@@ -82,12 +83,17 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState('');
-  const [active, setActive] = useState(0);
+  const [selected, select] = useState<string>();
+  const active = Math.max(
+    0,
+    entries.findIndex((entry) => entry.token === selected)
+  );
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
+    if (epoch) select(undefined);
     const controller = new AbortController();
-    if (epoch) setActive(0);
+
     const load = async () => {
       const slug = await shop();
       const token = getAuthToken();
@@ -117,9 +123,20 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
     };
   }, [member, w.failed, epoch]);
   const refresh = () => {
-    setActive(0);
     setEpoch((n) => n + 1);
   };
+  useEffect(() => {
+    if (member) return;
+    const sync = (event: StorageEvent) => {
+      if (event.key !== null && !event.key.startsWith(receiptPrefix)) return;
+      const current = entries[active];
+      if (!current) return setEpoch((n) => n + 1);
+      select(current.token);
+      setEntries(guestReceipts().filter((row) => row.slug === current.slug));
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [member, active, entries]);
   const current = entries[active];
   if (member && !enabled && !entries.length) return null;
   return (
@@ -260,7 +277,7 @@ export function GuestOrders({ member = false }: { member?: boolean }) {
           className="acct-input w-full"
           aria-label={w.id}
           value={active}
-          onChange={(e) => setActive(Number(e.target.value))}
+          onChange={(e) => select(entries[Number(e.target.value)]?.token)}
         >
           {entries.map((r, i) => (
             <option key={r.token} value={i}>

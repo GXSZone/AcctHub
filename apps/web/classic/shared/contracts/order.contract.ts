@@ -24,7 +24,6 @@ export const createOrderInputSchema = z.object({
     .optional(),
   'cf-turnstile-response': z.string().max(4096).optional(),
   turnstile_token: z.string().max(4096).optional(),
-  access_code: z.string().trim().max(64).optional(),
   group_buy_mode: z.enum(['start', 'join']).optional(),
   group_buy_code: z.string().trim().max(32).optional(),
   selected_card_id: z.coerce.number().int().positive().optional(),

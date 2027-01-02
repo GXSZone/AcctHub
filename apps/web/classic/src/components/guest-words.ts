@@ -11,7 +11,8 @@ export const words = {
     lookupExpired: '查单已过期，请重新验证邮箱。',
     issueHint: '退款异常，请提供结算号联系商家核对，请勿重复付款。',
     contact: '联系商家',
-    explain: '本机保存最近 30 笔查单凭证。换设备时可用订单号、邮箱和口令找回，或登录后验证邮箱关联历史订单。',
+    explain:
+      '本机逐笔保存查单凭证，请妥善保管。换设备时可用订单号、邮箱和口令找回，或登录后验证邮箱关联历史订单。',
     id: '订单号或结算号',
     email: '下单邮箱',
     password: '查单口令',
@@ -61,7 +62,8 @@ export const words = {
     lookupExpired: '查單已過期，請重新驗證信箱。',
     issueHint: '退款異常，請提供結帳號聯絡商家確認，請勿重複付款。',
     contact: '聯絡商家',
-    explain: '本機儲存最近 30 筆查單憑證。換裝置時可用訂單號、信箱和口令找回，或登入後驗證信箱關聯歷史訂單。',
+    explain:
+      '本機逐筆儲存查單憑證，請妥善保管。換裝置時可用訂單號、信箱和口令找回，或登入後驗證信箱關聯歷史訂單。',
     id: '訂單號或結帳號',
     email: '下單信箱',
     password: '查單口令',
@@ -113,7 +115,7 @@ export const words = {
     issueHint: 'Refund issue. Contact the shop with your checkout ID. Do not pay again.',
     contact: 'Contact shop',
     explain:
-      'This device keeps the last 30 receipts. Recover an order with your email and passphrase, or sign in and verify your email to link past orders.',
+      'This device stores each receipt locally. Recover an order with your email and passphrase, or sign in and verify your email to link past orders.',
     id: 'Order or checkout ID',
     email: 'Order email',
     password: 'Order passphrase',
@@ -165,7 +167,7 @@ export const words = {
     issueHint: '返金に問題があります。再度支払わず、決済番号を添えて店舗までご連絡ください。',
     contact: '店舗に連絡',
     explain:
-      'この端末に直近30件を保存します。別の端末では注文番号・メール・合言葉で検索するか、ログイン後にメールを認証してください。',
+      'この端末に注文ごとの控えを保存します。別の端末では注文番号・メール・合言葉で検索するか、ログイン後にメールを認証してください。',
     id: '注文番号・決済番号',
     email: '注文時のメール',
     password: '注文の合言葉',
@@ -217,7 +219,7 @@ export const words = {
     issueHint: '환불 오류입니다. 다시 결제하지 말고 결제 번호를 상점에 알려 주세요.',
     contact: '상점에 문의',
     explain:
-      '이 기기에 최근 30건을 저장합니다. 주문 번호, 이메일과 암호로 찾거나 로그인 후 이메일 인증으로 연결하세요.',
+      '이 기기에 주문별 영수증을 저장합니다. 주문 번호, 이메일과 암호로 찾거나 로그인 후 이메일 인증으로 연결하세요.',
     id: '주문 또는 결제 번호',
     email: '주문 이메일',
     password: '주문 암호',

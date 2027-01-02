@@ -1,8 +1,9 @@
 import { type SetStateAction, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { paymentProvider, paymentRestriction } from '../../../../../../packages/contracts/payment-policy';
+import { OrderRejected } from '../../../../shop';
 import { guestCheckout, guestReceipts } from '../../api/guest-checkout';
-import { ApiRequestError, getCurrentHostScope } from '../../api/http';
+import { getCurrentHostScope } from '../../api/http';
 import { type CheckoutResult, ordersApi } from '../../api/orders.api';
 import { openConfirm } from '../../components/ConfirmDialog';
 import { checkoutIssue } from '../../components/commerce-copy';
@@ -39,7 +40,6 @@ export function useProductCheckout({
   bootstrap,
   user,
   initialSpecId,
-  accessCode,
   initialGroupBuyCode,
   paidResetSignal = 0,
   onDelivered,
@@ -49,7 +49,6 @@ export function useProductCheckout({
   bootstrap: BootstrapPayload | null;
   user: UserProfile | null;
   initialSpecId?: string;
-  accessCode?: string;
   initialGroupBuyCode?: string;
   paidResetSignal?: number;
   onDelivered: (order: OrderRecord, balance?: number) => void;
@@ -343,7 +342,6 @@ export function useProductCheckout({
     appliedCoupon,
     usePromoBalance,
     paymentMethod,
-    accessCode,
     onServerCouponInvalid: handleServerCouponInvalid,
   });
 
@@ -396,7 +394,6 @@ export function useProductCheckout({
           usePromoBalance,
           effectiveGroupBuyMode: pricing.effectiveGroupBuyMode,
           effectiveGroupBuyCode: pricing.effectiveGroupBuyCode,
-          trimmedAccessCode: pricing.trimmedAccessCode,
         })
       : undefined;
 
@@ -462,10 +459,7 @@ export function useProductCheckout({
         toast.error(sf.checkoutNotFound, { alertRole: false });
       }
     } catch (err) {
-      if (
-        (err instanceof ApiRequestError && err.status >= 400 && err.status < 500) ||
-        (err instanceof Error && err.message === 'BELOW_COST')
-      ) {
+      if (err instanceof OrderRejected) {
         if (latestScopeRef.current === reqScope) resetCheckoutProof();
         else saveCheckoutProof(reqScope, null);
       }
@@ -605,7 +599,6 @@ export function useProductCheckout({
         custom_inputs: customInputs,
         ...proof,
         turnstile_token: !user && turnstileToken ? turnstileToken : undefined,
-        access_code: pricing.trimmedAccessCode,
         group_buy_mode: pricing.effectiveGroupBuyMode,
         group_buy_code: pricing.effectiveGroupBuyCode,
         selected_card_id:
@@ -627,27 +620,22 @@ export function useProductCheckout({
       acceptCheckout(res);
       return 'settled';
     } catch (err) {
-      if (
-        (err instanceof ApiRequestError && err.status >= 400 && err.status < 500) ||
-        (err instanceof Error && err.message === 'BELOW_COST')
-      ) {
+      if (err instanceof OrderRejected) {
         if (latestScopeRef.current === reqScope) resetCheckoutProof();
         else saveCheckoutProof(reqScope, null);
       }
       if (latestScopeRef.current !== reqScope || checkoutSeqRef.current !== reqSeq) return 'settled';
       if (
         line &&
-        ((!user && !guestReceipts().some((r) => r.requestId === requestId)) ||
-          (err instanceof Error &&
-            ['INVALID', 'FORBIDDEN', 'STORAGE', 'OUT_OF_STOCK', 'INSUFFICIENT', 'BELOW_COST'].includes(
-              err.message
-            )))
+        (err instanceof OrderRejected || (!user && !guestReceipts().some((r) => r.requestId === requestId)))
       )
         updateCart(cart, product.slug, 'release', requestId);
       const msg =
         err instanceof Error && err.message === 'BELOW_COST'
           ? guestText.unavailablePrice
-          : user || (err instanceof Error && err.message === 'FEE_UNAVAILABLE')
+          : user ||
+              err instanceof OrderRejected ||
+              (err instanceof Error && err.message === 'FEE_UNAVAILABLE')
             ? checkoutIssue(err, locale, sf.errOrderFailed)
             : err instanceof Error && err.message === 'STORAGE'
               ? guestText.storage

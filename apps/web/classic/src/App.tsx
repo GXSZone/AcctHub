@@ -35,6 +35,7 @@ import { useStorefrontEffects, type WelcomePopupState } from './app/use-storefro
 import { subscribeConfirm } from './components/ConfirmDialog';
 import { FloatingSupport } from './components/FloatingSupport';
 import { Header } from './components/Header';
+import { Recovery, recoveryText } from './components/Recovery';
 import { ToastHost } from './components/ToastHost';
 import { host } from './host';
 import { I18nProvider, useI18n } from './i18n';
@@ -258,7 +259,8 @@ function AppShell() {
   const handleLogout = () => {
     void actions
       .logout()
-      .then(() => {
+      .then((confirmed) => {
+        if (!confirmed) toast.error(recoveryText(locale)[5]);
         const path = window.location.pathname;
         // 仅在私有工作区（会员中心 / 分站工作台 / 总控后台）退出时回到首页，公共工具页（如 /2fa）留原地清空私有态
         if (path.startsWith('/account') || path.startsWith('/agent') || path.startsWith('/admin')) {
@@ -321,109 +323,114 @@ function AppShell() {
                   }}
                 />
               )}
-              <Routes>
-                <Route
-                  path="/"
-                  element={
-                    <CatalogPage
-                      bootstrap={bootstrap}
-                      user={user}
-                      onOpenSearch={() => setSearchOpen(true)}
-                      onOpenAnnouncements={openAnnouncementsDrawer}
-                      onSelectAnnouncement={openSingleAnnouncement}
-                      onOpenWelcomePopup={() => openWelcomePopup()}
-                    />
-                  }
-                />
-                <Route
-                  path="/item/:id"
-                  element={
-                    <ProductDetailPage
-                      bootstrap={bootstrap}
-                      user={user}
-                      onBalanceChange={actions.updateBalanceCache}
-                      onRefreshUser={() => void actions.refreshMe()}
-                      onOpenAuth={() => setAuthOpen(true)}
-                    />
-                  }
-                />
-                <Route
-                  path="/cart"
-                  element={
-                    <CartPage user={user} bootstrap={bootstrap} onPaid={() => void actions.refreshMe()} />
-                  }
-                />
-                <Route path="/orders" element={<OrdersPage user={user} bootstrap={bootstrap} />} />
-                <Route path="/2fa" element={<TwoFactorPage user={user} />} />
-                <Route
-                  path="/account"
-                  element={
-                    <AccountCenterPage
-                      user={user}
-                      bootstrap={bootstrap}
-                      onOpenAuth={() => setAuthOpen(true)}
-                      onRefreshUser={() => void actions.refreshMe()}
-                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                    />
-                  }
-                />
-                <Route
-                  path="/account/:section"
-                  element={
-                    <AccountCenterPage
-                      user={user}
-                      bootstrap={bootstrap}
-                      onOpenAuth={() => setAuthOpen(true)}
-                      onRefreshUser={() => void actions.refreshMe()}
-                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                    />
-                  }
-                />
-                <Route
-                  path="/agent"
-                  element={
-                    <AgentPortalPage
-                      user={user}
-                      bootstrap={bootstrap}
-                      onOpenAuth={() => setAuthOpen(true)}
-                      onRefreshUser={() => void actions.refreshMe()}
-                      onStorefrontUpdated={() => void actions.refreshBootstrap()}
-                    />
-                  }
-                />
-                <Route path="/help" element={<HelpCenterPage />} />
-                <Route path="/legal/:type" element={<LegalPage />} />
-                <Route path="/docs" element={<ApiDocsPage user={user} />} />
-                <Route path="/sso/callback" element={<SsoCallbackPage onSuccess={actions.setUserCache} />} />
-                <Route
-                  path="/oauth/callback"
-                  element={<OAuthCallbackPage onSuccess={actions.setUserCache} />}
-                />
-                <Route
-                  path="/setup"
-                  element={
-                    <SetupPage
-                      onInitialized={async () => {
-                        await Promise.all([actions.refreshMe(), actions.refreshBootstrap()]);
-                      }}
-                    />
-                  }
-                />
-                <Route
-                  path="/admin"
-                  element={
-                    isSubDomain || user?.role !== 'admin' ? (
-                      <NotFoundView homeTo="/" />
-                    ) : (
-                      <AdminPage
+              <Recovery key={pathname}>
+                <Routes>
+                  <Route
+                    path="/"
+                    element={
+                      <CatalogPage
+                        bootstrap={bootstrap}
                         user={user}
+                        onOpenSearch={() => setSearchOpen(true)}
+                        onOpenAnnouncements={openAnnouncementsDrawer}
+                        onSelectAnnouncement={openSingleAnnouncement}
+                        onOpenWelcomePopup={() => openWelcomePopup()}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/item/:id"
+                    element={
+                      <ProductDetailPage
+                        bootstrap={bootstrap}
+                        user={user}
+                        onBalanceChange={actions.updateBalanceCache}
+                        onRefreshUser={() => void actions.refreshMe()}
                         onOpenAuth={() => setAuthOpen(true)}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/cart"
+                    element={
+                      <CartPage user={user} bootstrap={bootstrap} onPaid={() => void actions.refreshMe()} />
+                    }
+                  />
+                  <Route path="/orders" element={<OrdersPage user={user} bootstrap={bootstrap} />} />
+                  <Route path="/2fa" element={<TwoFactorPage user={user} />} />
+                  <Route
+                    path="/account"
+                    element={
+                      <AccountCenterPage
+                        user={user}
+                        bootstrap={bootstrap}
+                        onOpenAuth={() => setAuthOpen(true)}
+                        onRefreshUser={() => void actions.refreshMe()}
                         onStorefrontUpdated={() => void actions.refreshBootstrap()}
                       />
-                    )
-                  }
-                />
-              </Routes>
+                    }
+                  />
+                  <Route
+                    path="/account/:section"
+                    element={
+                      <AccountCenterPage
+                        user={user}
+                        bootstrap={bootstrap}
+                        onOpenAuth={() => setAuthOpen(true)}
+                        onRefreshUser={() => void actions.refreshMe()}
+                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/agent"
+                    element={
+                      <AgentPortalPage
+                        user={user}
+                        bootstrap={bootstrap}
+                        onOpenAuth={() => setAuthOpen(true)}
+                        onRefreshUser={() => void actions.refreshMe()}
+                        onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                      />
+                    }
+                  />
+                  <Route path="/help" element={<HelpCenterPage />} />
+                  <Route path="/legal/:type" element={<LegalPage />} />
+                  <Route path="/docs" element={<ApiDocsPage user={user} />} />
+                  <Route
+                    path="/sso/callback"
+                    element={<SsoCallbackPage onSuccess={actions.setUserCache} />}
+                  />
+                  <Route
+                    path="/oauth/callback"
+                    element={<OAuthCallbackPage onSuccess={actions.setUserCache} />}
+                  />
+                  <Route
+                    path="/setup"
+                    element={
+                      <SetupPage
+                        onInitialized={async () => {
+                          await Promise.all([actions.refreshMe(), actions.refreshBootstrap()]);
+                        }}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/admin"
+                    element={
+                      isSubDomain || user?.role !== 'admin' ? (
+                        <NotFoundView homeTo="/" />
+                      ) : (
+                        <AdminPage
+                          user={user}
+                          onOpenAuth={() => setAuthOpen(true)}
+                          onStorefrontUpdated={() => void actions.refreshBootstrap()}
+                        />
+                      )
+                    }
+                  />
+                </Routes>
+              </Recovery>
               {user?.role === 'agent' && (
                 <Suspense fallback={null}>
                   <AgentSessionBridge
@@ -480,69 +487,91 @@ function AppShell() {
         </footer>
 
         {/* 退场动画完成后原生弹窗已归还焦点。同步卸载，避免快速再次激活时两次状态更新被合并。 */}
-        <Suspense fallback={null}>
-          {searchOpen && (
-            <SmartSearchModal open={searchOpen} onClose={() => flushSync(() => setSearchOpen(false))} />
-          )}
-          {authOpen && (
-            <AuthModal
-              key={authScope}
-              open={authOpen}
-              bootstrap={bootstrap}
-              onClose={() => flushSync(() => setAuthOpen(false))}
-              onSuccess={(user) => {
-                actions.setUserCache(user);
-                setAuthOpen(false);
-              }}
-            />
-          )}
-          {noticeOpen && (
-            <AnnouncementDrawer
-              open={noticeOpen}
-              onClose={() => flushSync(() => setNoticeOpen(false))}
-              announcements={visibleAnnouncements}
-            />
-          )}
-          {popupState.open && (
-            <WelcomePopupModal
-              open={popupState.open}
-              title={popupState.title}
-              content={popupState.content}
-              badge={popupState.badge}
-              showDismissToday={popupState.isWelcome}
-              onClose={() => flushSync(() => setPopupState((prev) => ({ ...prev, open: false })))}
-              onDismissToday={() => {
-                try {
-                  const version = bootstrap?.settings?.popup_version || '1';
-                  localStorage.setItem(
-                    `accthub_popup_dismiss_${version}`,
-                    new Date().toISOString().slice(0, 10)
-                  );
-                } catch (err) {
-                  console.warn('Failed to persist popup dismiss state:', err);
-                }
-              }}
-            />
-          )}
-          {!/^\/admin(?:\/|$)/i.test(pathname) && (
-            <FloatingSupport
-              label={bootstrap?.settings?.support_label}
-              url={bootstrap?.settings?.support_url}
-              note={bootstrap?.settings?.support_note}
-              mediaJson={bootstrap?.settings?.support_media_json}
-              linksJson={bootstrap?.settings?.support_links_json}
-            />
-          )}
-        </Suspense>
-        {confirmHostMounted && (
+        {searchOpen && (
+          <Recovery dismiss={() => setSearchOpen(false)}>
+            <Suspense fallback={null}>
+              <SmartSearchModal open={searchOpen} onClose={() => flushSync(() => setSearchOpen(false))} />
+            </Suspense>
+          </Recovery>
+        )}
+        {authOpen && (
+          <Recovery dismiss={() => setAuthOpen(false)}>
+            <Suspense fallback={null}>
+              <AuthModal
+                key={authScope}
+                open={authOpen}
+                bootstrap={bootstrap}
+                onClose={() => flushSync(() => setAuthOpen(false))}
+                onSuccess={(user) => {
+                  actions.setUserCache(user);
+                  setAuthOpen(false);
+                }}
+              />
+            </Suspense>
+          </Recovery>
+        )}
+        {noticeOpen && (
+          <Recovery dismiss={() => setNoticeOpen(false)}>
+            <Suspense fallback={null}>
+              <AnnouncementDrawer
+                open={noticeOpen}
+                onClose={() => flushSync(() => setNoticeOpen(false))}
+                announcements={visibleAnnouncements}
+              />
+            </Suspense>
+          </Recovery>
+        )}
+        {popupState.open && (
+          <Recovery dismiss={() => setPopupState((prev) => ({ ...prev, open: false }))}>
+            <Suspense fallback={null}>
+              <WelcomePopupModal
+                open={popupState.open}
+                title={popupState.title}
+                content={popupState.content}
+                badge={popupState.badge}
+                showDismissToday={popupState.isWelcome}
+                onClose={() => flushSync(() => setPopupState((prev) => ({ ...prev, open: false })))}
+                onDismissToday={() => {
+                  try {
+                    const version = bootstrap?.settings?.popup_version || '1';
+                    localStorage.setItem(
+                      `accthub_popup_dismiss_${version}`,
+                      new Date().toISOString().slice(0, 10)
+                    );
+                  } catch (err) {
+                    console.warn('Failed to persist popup dismiss state:', err);
+                  }
+                }}
+              />
+            </Suspense>
+          </Recovery>
+        )}
+        <Recovery>
           <Suspense fallback={null}>
-            <ConfirmDialogHost />
+            {!/^\/admin(?:\/|$)/i.test(pathname) && (
+              <FloatingSupport
+                label={bootstrap?.settings?.support_label}
+                url={bootstrap?.settings?.support_url}
+                note={bootstrap?.settings?.support_note}
+                mediaJson={bootstrap?.settings?.support_media_json}
+                linksJson={bootstrap?.settings?.support_links_json}
+              />
+            )}
           </Suspense>
+        </Recovery>
+        {confirmHostMounted && (
+          <Recovery>
+            <Suspense fallback={null}>
+              <ConfirmDialogHost />
+            </Suspense>
+          </Recovery>
         )}
         {validationHostMounted && (
-          <Suspense fallback={null}>
-            <FormValidationHost initialInvalidTarget={validationHostTarget} />
-          </Suspense>
+          <Recovery>
+            <Suspense fallback={null}>
+              <FormValidationHost initialInvalidTarget={validationHostTarget} />
+            </Suspense>
+          </Recovery>
         )}
         <ToastHost />
       </div>
@@ -552,10 +581,12 @@ function AppShell() {
 
 export default function App() {
   return (
-    <I18nProvider>
-      <BrowserRouter>
-        <AppShell />
-      </BrowserRouter>
-    </I18nProvider>
+    <Recovery>
+      <I18nProvider>
+        <BrowserRouter>
+          <AppShell />
+        </BrowserRouter>
+      </I18nProvider>
+    </Recovery>
   );
 }

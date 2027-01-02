@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { type BuyCommand, command } from '../../../../../packages/contracts/store';
-import { api } from '../../../shop';
+import { api, OrderRejected } from '../../../shop';
 import type { PaymentIntentInfo } from '../types';
 import { startCheckout } from './direct-payment';
 import type { CheckoutResult } from './orders.api';
@@ -15,43 +15,54 @@ const receipt = z.object({
   requestId: z.uuid().optional(),
 });
 export type GuestReceipt = z.infer<typeof receipt> & { payment_intent?: PaymentIntentInfo };
-const key = 'accthub.guest.receipts.v1';
+export const receiptPrefix = 'accthub.guest.receipt.';
+const stored = receipt.extend({ saved: z.number().finite() });
 // 只在本次页面跳转中传递渠道返回值。刷新后根据结算编号重新向服务端取支付信息。
 const livePayments = new Map<string, PaymentIntentInfo>();
 
+// 每个请求单独写入，避免两个标签页同时覆盖整份查单记录。密钥不进入键名。
+function records() {
+  const entries = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(receiptPrefix)) continue;
+    try {
+      const parsed = stored.safeParse(JSON.parse(localStorage.getItem(key) ?? 'null'));
+      if (parsed.success) entries.push({ key, row: parsed.data });
+    } catch {
+      /* 单条损坏不影响其他订单 */
+    }
+  }
+  return entries.sort((a, b) => b.row.saved - a.row.saved);
+}
 export function guestReceipts(): GuestReceipt[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
-    if (!Array.isArray(saved)) return [];
-    return saved.slice(0, 30).flatMap((row: unknown) => {
-      const entry = receipt.safeParse(row);
-      if (!entry.success) return [];
-      const current = livePayments.get(entry.data.token);
-      return [
-        { ...entry.data, payment_intent: current?.biz_ref === entry.data.requestId ? current : undefined },
-      ];
+    return records().map(({ row }) => {
+      const current = livePayments.get(row.token);
+      return {
+        ...receipt.parse(row),
+        payment_intent: current?.biz_ref === row.requestId ? current : undefined,
+      };
     });
   } catch {
     return [];
   }
 }
-
-export function saveGuestReceipt(input: GuestReceipt): void {
+export function saveGuestReceipt(input: GuestReceipt) {
   const entry = receipt.parse(input);
-  const rows = [
-    entry,
-    ...guestReceipts()
-      .filter((row) => row.token !== entry.token)
-      .map((row) => receipt.parse(row)),
-  ].slice(0, 30);
   try {
-    localStorage.setItem(key, JSON.stringify(rows));
-    if (guestReceipts().every((row) => row.token !== entry.token)) throw new Error('STORAGE');
+    const existing = records();
+    const key = entry.requestId
+      ? `${receiptPrefix}${entry.slug}.${entry.requestId}`
+      : (existing.find(({ row }) => row.token === entry.token)?.key ?? receiptPrefix + crypto.randomUUID());
+    const value = JSON.stringify({
+      ...entry,
+      saved: Math.max(Date.now(), (existing[0]?.row.saved ?? 0) + 1),
+    });
+    localStorage.setItem(key, value);
+    if (localStorage.getItem(key) !== value) throw new Error('STORAGE');
   } catch {
     throw new Error('STORAGE');
-  }
-  for (const token of livePayments.keys()) {
-    if (!rows.some((row) => row.token === token)) livePayments.delete(token);
   }
   if (input.payment_intent) livePayments.set(entry.token, input.payment_intent);
 }
@@ -91,19 +102,17 @@ export async function guestCheckout(input: {
   const entry = { ...draft, token };
   // 必须先确认单笔凭据已落盘，再发起可能产生资金变动的操作。
   saveGuestReceipt(entry);
-  const result = await guestPayment(token, buy, input.method);
-  saveGuestReceipt({ ...entry, payment_intent: result.payment_intent });
-  return entry;
+  try {
+    const result = await guestPayment(token, buy, input.method);
+    if (result.payment_intent) livePayments.set(token, result.payment_intent);
+    return entry;
+  } catch (error) {
+    if (error instanceof OrderRejected) forgetGuestReceipt(token);
+    throw error;
+  }
 }
 
 export function forgetGuestReceipt(token: string) {
-  localStorage.setItem(
-    key,
-    JSON.stringify(
-      guestReceipts()
-        .filter((r) => r.token !== token)
-        .map((r) => receipt.parse(r))
-    )
-  );
+  for (const { key, row } of records()) if (row.token === token) localStorage.removeItem(key);
   livePayments.delete(token);
 }

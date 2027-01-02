@@ -2,12 +2,11 @@ import { LayoutGrid, LayoutList, Loader2, Search, SlidersHorizontal, Sparkles, X
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveLocalizedField } from '../../shared/domain/i18n';
 import { invalidateOuterStorefrontQueries } from '../app/query-client';
-
 import { AnnouncementTicker } from '../components/AnnouncementTicker';
-
 import { CartLink } from '../components/CartLink';
 import { CategorySidebar } from '../components/CategorySidebar';
 import { ProductCard } from '../components/ProductCard';
+import { recoveryText } from '../components/Recovery';
 import { getStorefrontAgentRate } from '../features/storefront/agent-pricing';
 import { fmt, useI18n } from '../i18n';
 import { useStorefrontI18n } from '../i18n/namespaces/storefront';
@@ -375,6 +374,27 @@ export function CatalogPage({
             </div>
 
             {/* 商品列表 / 网格主体 */}
+            {productsQuery.isFetching && productsQuery.data && !productsQuery.dataUpdatedAt && (
+              <p role="status" className="text-xs text-[var(--ink-muted)]">
+                {sf.catSyncingStock}
+              </p>
+            )}
+            {productsQuery.isError && productsQuery.data && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] px-4 py-3 text-sm"
+              >
+                {recoveryText(locale)[3]}
+                <button
+                  type="button"
+                  className="acct-btn-secondary"
+                  disabled={productsQuery.isFetching}
+                  onClick={() => void invalidateOuterStorefrontQueries({ catalog: true, bootstrap: true })}
+                >
+                  {recoveryText(locale)[6]}
+                </button>
+              </div>
+            )}
             {loading ? (
               <div
                 className="py-20 flex flex-col items-center justify-center gap-3"

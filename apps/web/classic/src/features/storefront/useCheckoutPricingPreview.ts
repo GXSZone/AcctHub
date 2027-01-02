@@ -57,7 +57,6 @@ export function useCheckoutPricingPreview(params: {
   appliedCoupon: AppliedCouponSummary | null;
   usePromoBalance: boolean;
   paymentMethod: string;
-  accessCode?: string;
   onServerCouponInvalid: (errorMsg: string) => void;
 }) {
   const {
@@ -73,7 +72,6 @@ export function useCheckoutPricingPreview(params: {
     appliedCoupon,
     usePromoBalance,
     paymentMethod,
-    accessCode,
     onServerCouponInvalid,
   } = params;
 
@@ -158,8 +156,6 @@ export function useCheckoutPricingPreview(params: {
     !isPrivateProduct &&
     (Boolean(appliedCoupon?.code) || (usePromoBalance && Boolean(user) && availablePromo >= 0.01));
 
-  const trimmedAccessCode = accessCode?.trim() || undefined;
-
   const previewRequestPayload = useMemo(
     () => ({
       product_id: product.id,
@@ -170,7 +166,6 @@ export function useCheckoutPricingPreview(params: {
       selected_card_id: isCardSelectionAllowed ? (selectedCardId ?? undefined) : undefined,
       group_buy_mode: effectiveGroupBuyMode,
       group_buy_code: effectiveGroupBuyCode,
-      ...(trimmedAccessCode ? { access_code: trimmedAccessCode } : {}),
     }),
     [
       product.id,
@@ -182,7 +177,6 @@ export function useCheckoutPricingPreview(params: {
       selectedCardId,
       effectiveGroupBuyMode,
       effectiveGroupBuyCode,
-      trimmedAccessCode,
     ]
   );
 
@@ -371,7 +365,6 @@ export function useCheckoutPricingPreview(params: {
     preCouponTotal,
     effectiveGroupBuyMode,
     effectiveGroupBuyCode,
-    trimmedAccessCode,
     promoUsedPreview,
     totalAmount,
     itemSavings,

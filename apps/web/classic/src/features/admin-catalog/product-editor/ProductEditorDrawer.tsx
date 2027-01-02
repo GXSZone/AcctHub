@@ -85,9 +85,9 @@ export function ProductEditorDrawer({
 
   // 按需门控网络查询：仅切换到「整页预览」时才查询前台实时库存与销量，默认编辑态零额外请求
   const productQuery = useProductQuery(
-    open && drawerMode === 'preview' && product?.id ? String(product.id) : undefined
+    open && drawerMode === 'preview' && product?.id ? product.id : undefined
   );
-  const liveProductMeta = productQuery.data?.product ?? null;
+  const liveProductMeta = productQuery.data ?? null;
 
   useEffect(() => {
     if (!product) return;

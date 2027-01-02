@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
@@ -65,12 +66,27 @@ export default defineConfig({
       name: 'script-size-budget',
       apply: 'build',
       generateBundle(_, bundle) {
+        const initial = new Set<string>();
+        function collect(name: string) {
+          const file = bundle[name];
+          if (initial.has(name) || file?.type !== 'chunk') return;
+          initial.add(name);
+          for (const dependency of file.imports) collect(dependency);
+        }
         for (const file of Object.values(bundle)) {
+          if (file.type === 'chunk' && file.isEntry) collect(file.fileName);
           if (file.type !== 'chunk') continue;
           const size = Buffer.byteLength(file.code);
           if (size > 450000)
             this.error(`脚本 ${file.fileName} 为 ${size} 字节，超过 450 kB，请检查新增的同步依赖`);
         }
+        let bytes = 0;
+        for (const name of initial) {
+          const file = bundle[name];
+          if (file?.type === 'chunk') bytes += gzipSync(file.code).length;
+        }
+        console.log('首屏同步脚本 gzip 字节', bytes);
+        if (bytes > 236000) this.error('首屏脚本超过 236 kB，请检查新增的同步依赖');
       },
     },
   ],
@@ -80,7 +96,16 @@ export default defineConfig({
         // 稳定的框架和校验依赖独立缓存。业务路由仍由动态导入决定加载时机。
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          if (id.includes('/lucide-react/dist/esm/')) return 'icons';
+          if (id.includes('/lucide-react/dist/esm/')) {
+            // 编辑、凭据和管理操作图标随业务页加载。
+            if (
+              /\/(?:arrow-left|arrow-right|arrow-up|ban|banknote|book-open|circle-x|clock|code-xml|copy|credit-card|download|eye|eye-off|file-pen|file-text|flame|gift|globe|headphones|list-filter|lock|log-out|minus|package-check|pencil|pin|plug-zap|plus|rotate-ccw|save|send|shield|shield-off|sliders-vertical|tag|terminal|ticket|trash-2|trending-up|upload|wallet|wand-sparkles)\.js$/.test(
+                id
+              )
+            )
+              return 'panel-icons';
+            return 'icons';
+          }
           if (id.includes('commonjsHelpers.js')) return 'react-runtime';
           if (/\/node_modules\/(?:react|react-dom|scheduler|react-router|react-router-dom)\//.test(id))
             return 'react-runtime';

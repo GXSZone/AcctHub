@@ -76,15 +76,22 @@ export const storefrontApi = {
       keepalive: true,
       body: JSON.stringify({ slug, sku }),
     }),
-  getProduct: async (
-    slug: string,
-    _accessCode?: string
-  ): Promise<{ product: Product; access_locked?: boolean; open_group_buys?: PublicGroupBuySessionDto[] }> => {
+  getProduct: async (slug: string | number) => {
     const { items: directory } = await loadDirectory();
-    const product = directory.find((p) => p.slug === slug);
+    const product = directory.find((p) => p.slug === slug || p.id === slug);
     if (!product) throw new Error('NOT_FOUND');
-    const token = getAuthToken();
-    if (!token || product.collector) return { product };
+    return product;
+  },
+  groupOffer: async (
+    product: Product,
+    signal: AbortSignal
+  ): Promise<{
+    group_buy?: Product['group_buy'];
+    sale_id?: string;
+    open_group_buys?: PublicGroupBuySessionDto[];
+  }> => {
+    const token = session();
+    const slug = product.slug;
     const { items } = await api(
       z.object({
         items: z.array(
@@ -102,10 +109,11 @@ export const storefrontApi = {
         ),
       }),
       token,
-      '/groups'
+      '/groups',
+      { signal }
     );
     const group = items.find((g) => g.sku === slug && g.available && !g.mine && !g.form);
-    if (!group) return { product };
+    if (!group) return {};
     const price = yuan(group.price);
     const group_buy = {
       enabled: true,
@@ -114,7 +122,8 @@ export const storefrontApi = {
       hours: Math.max(1, Math.ceil((Date.parse(group.deadline) - Date.now()) / 3600000)),
     };
     return {
-      product: { ...product, group_buy, sale_id: group.id },
+      group_buy,
+      sale_id: group.id,
       open_group_buys: group.joined
         ? [
             {
@@ -155,7 +164,6 @@ export const storefrontApi = {
       use_promo_balance?: boolean;
       group_buy_mode?: 'regular' | 'start' | 'join';
       group_buy_code?: string;
-      access_code?: string;
     }
   ) => {
     if (

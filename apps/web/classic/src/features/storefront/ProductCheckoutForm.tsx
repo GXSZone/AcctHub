@@ -47,7 +47,6 @@ interface ProductCheckoutFormProps {
   bootstrap: BootstrapPayload | null;
   user: UserProfile | null;
   initialSpecId?: string;
-  accessCode?: string;
   openGroupBuys?: PublicGroupBuySessionDto[];
   initialGroupBuyCode?: string;
   paidResetSignal?: number;
@@ -62,7 +61,6 @@ export function ProductCheckoutForm({
   bootstrap,
   user,
   initialSpecId,
-  accessCode,
   openGroupBuys = [],
   initialGroupBuyCode,
   paidResetSignal = 0,
@@ -85,7 +83,6 @@ export function ProductCheckoutForm({
     bootstrap,
     user,
     initialSpecId,
-    accessCode,
     initialGroupBuyCode,
     paidResetSignal,
     onDelivered,

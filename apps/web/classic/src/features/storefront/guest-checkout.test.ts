@@ -14,14 +14,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 function browser() {
-  let storage = '';
+  const storage = new Map<string, string>();
   vi.stubGlobal('localStorage', {
-    getItem: () => storage,
-    setItem: (_key: string, data: string) => {
-      storage = data;
+    get length() {
+      return storage.size;
     },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   });
-  return () => storage;
+  return () => JSON.stringify([...storage.values()].map((v) => JSON.parse(v)));
 }
 const input = () => ({
   secret: crypto.randomUUID(),
@@ -135,7 +138,7 @@ it('游客不能使用余额，凭据错配或存储受限时不得发起支付'
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-it('查单记录仅保留最近 30 笔，忽略本地篡改的支付链接', () => {
+it('逐笔保留超过 30 笔的查单记录，忽略本地篡改的支付链接', () => {
   const read = browser();
   const entries = Array.from({ length: 31 }, () => ({
     slug: 'main',
@@ -147,12 +150,13 @@ it('查单记录仅保留最近 30 笔，忽略本地篡改的支付链接', () 
   for (const entry of entries) saveGuestReceipt(entry);
   saveGuestReceipt(entries[2]);
   const rows = guestReceipts();
-  expect(rows).toHaveLength(30);
+  expect(rows).toHaveLength(31);
   expect(rows[0].token).toBe(entries[2].token);
-  expect(rows.some((r) => r.token === entries[0].token)).toBe(false);
+  expect(rows.some((r) => r.token === entries[0].token)).toBe(true);
   const injected = JSON.parse(read()) as Array<Record<string, unknown>>;
   injected[0].payment_intent = { pay_url: 'https://example.org/' };
-  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(injected) });
+  localStorage.setItem(localStorage.key(0) ?? '', JSON.stringify(injected[0]));
+  expect(guestReceipts().length).toBe(31);
   expect(guestReceipts()[0].payment_intent).toBeUndefined();
 });
 
@@ -180,3 +184,19 @@ it('游客购物车按店铺分组，十笔恢复只读一个响应，缺少有�
   await cartStatus(false, 'other', rows, new AbortController().signal);
   expect(calls).toHaveLength(1);
 });
+
+it.each(['SOLD_OUT', 'PRICE_CHANGED', 'INSUFFICIENT', 'BELOW_COST', 'INTERNAL'])(
+  '建单失败时按是否明确拒绝保留查单凭据 %s',
+  async (code) => {
+    browser();
+    const params = input();
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ token: params.secret }))
+      .mockResolvedValueOnce(Response.json({ code }, { status: code === 'INTERNAL' ? 503 : 409 }));
+    vi.stubGlobal('fetch', send);
+    await expect(guestCheckout(params)).rejects.toThrow(code);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(guestReceipts()).toHaveLength(code === 'INTERNAL' ? 1 : 0);
+  }
+);

@@ -52,8 +52,8 @@ export function AgentContentOverrideDrawer({
   const [overrideRisk, setOverrideRisk] = useState('');
   const [savingOverride, setSavingOverride] = useState(false);
   const [previewSpecId, setPreviewSpecId] = useState<string>('');
-  const productQuery = useProductQuery(editingProd ? String(editingProd.product_id) : undefined);
-  const previewProduct = productQuery.data?.product ?? null;
+  const productQuery = useProductQuery(editingProd?.product_id);
+  const previewProduct = productQuery.data ?? null;
   const previewLoading = productQuery.isFetching;
 
   useEffect(() => {
